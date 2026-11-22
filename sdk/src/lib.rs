@@ -76,6 +76,9 @@ pub mod alloy {
     pub use alloy_sol_types as sol_types;
 }
 
+#[cfg(feature = "alloy")]
+pub use aomi_sdk_macros::onchain;
+
 /// The contract version this SDK implements; `describe()` reports it.
 pub const CONTRACT: u32 = 1;
 

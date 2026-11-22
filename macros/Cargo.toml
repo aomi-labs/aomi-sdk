@@ -1,0 +1,20 @@
+[package]
+name = "aomi-sdk-macros"
+version = "8.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/aomi-labs/aomi-sdk"
+description = "aomi_sdk::onchain!(): typed calls from an Aomi package's generated descriptor"
+
+[lib]
+proc-macro = true
+# Tested through aomi-sdk (`sdk/tests/onchain.rs`).
+test = false
+doctest = false
+
+[dependencies]
+alloy-json-abi = "=1.5.7"
+proc-macro2 = "1"
+quote = "1"
+serde_json = "1"
+syn = "2"

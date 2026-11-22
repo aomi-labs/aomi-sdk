@@ -16,7 +16,6 @@ default = []
 cli = [
     "dep:clap",
     "dep:reqwest",
-    "dep:toml",
     "dep:inquire",
     "dep:serde_yaml",
     "dep:chrono",
@@ -29,11 +28,11 @@ cli = [
     "dep:toml_edit",
     "dep:eyre",
     "dep:sha2",
-    "dep:roxmltree",
 ]
 # `chain::evm(id).at(view).provider()`: an alloy `RootProvider` over the
 # host's `evm-read`. Pins the alloy core crates to one coherent release.
 alloy = [
+    "dep:aomi-sdk-macros",
     "dep:alloy-json-rpc",
     "dep:alloy-primitives",
     "dep:alloy-provider",
@@ -58,8 +57,9 @@ serde_urlencoded = "0.7"
 wit-bindgen = "=0.63.0"
 wstd = "=0.6.8"
 
-# `alloy` feature. Core crates on 1.5.7 exactly, provider crates on 1.7.3
+# `alloy` feature: `onchain!()`, and alloy. Core crates on 1.5.7 exactly, provider crates on 1.7.3
 # (spike S5a): a newer sol macro or type parser does not build against 1.5.7.
+aomi-sdk-macros = { path = "../macros", version = "8.0.0", optional = true }
 alloy-json-rpc = { version = "=1.7.3", default-features = false, optional = true }
 alloy-primitives = { version = "=1.5.7", default-features = false, optional = true }
 alloy-provider = { version = "=1.7.3", default-features = false, optional = true }
@@ -79,7 +79,6 @@ bs58 = { version = "0.5", optional = true }
 # Optional deps — pulled in only when the `cli` feature is enabled.
 clap = { version = "4", features = ["derive"], optional = true }
 reqwest = { workspace = true, optional = true }
-toml = { version = "0.8", optional = true }
 inquire = { version = "0.7", optional = true }
 serde_yaml = { version = "0.9", optional = true }
 chrono = { workspace = true, features = ["serde"], optional = true }
@@ -93,7 +92,6 @@ toml_edit = { version = "0.22", optional = true }
 base64 = { workspace = true, optional = true }
 eyre = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-roxmltree = { version = "0.21", optional = true }
 
 [[bin]]
 name = "aomi-build"
