@@ -2,8 +2,6 @@ use clap::{Parser, Subcommand};
 use eyre::Result;
 
 mod client;
-mod icon;
-mod init;
 mod new_package;
 mod spec_load;
 mod specs;
@@ -37,11 +35,6 @@ enum Cmd {
     /// Tighten a spec's `additionalProperties: true` response bodies by inferring
     /// schemas from real captured JSON samples in the spec's `.samples/` directory.
     TightenSpec(tighten::TightenSpecArgs),
-    /// Scaffold a package under `packages/<NAME>/` (guest `Tool`, `aomi.toml`). Greenfield counterpart
-    /// to `new-package` (which is OpenAPI-driven).
-    Init(init::InitArgs),
-    /// Check a package folder's `[package] icon` against the Library icon rule the host enforces.
-    CheckIcon(icon::CheckIconArgs),
 }
 
 fn main() -> Result<()> {
@@ -53,7 +46,5 @@ fn main() -> Result<()> {
         Cmd::TestSchema(args) => test_schema::run(args),
         Cmd::NewPackage(args) => new_package::run(args),
         Cmd::TightenSpec(args) => tighten::run(args),
-        Cmd::Init(args) => init::run(args),
-        Cmd::CheckIcon(args) => icon::run(args),
     }
 }

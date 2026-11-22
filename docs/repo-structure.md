@@ -17,7 +17,7 @@ packages/my-package/
   `none`), with no `<script>`, event attributes, `<foreignObject>`, `<image>`, `<style>`,
   processing instructions, DOCTYPE or ENTITY, `href` or `url()` outside the file, or CSS
   escapes. The Library draws it as a mask in the accent colour; without one it shows the
-  generic package icon. `aomi-build check-icon packages/my-package` applies the host's rules.
+  generic package icon. `aomi build doctor` applies the host's rules.
 - `aomi.toml` is the only source of the package's capabilities; code does not widen it.
 
 Guidelines: one package per external product; normalize upstream errors into short
