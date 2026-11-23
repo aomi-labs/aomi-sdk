@@ -9,6 +9,7 @@ use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::quote;
 use serde_json::Value;
+use sha2::Digest;
 
 /// One module per `[onchain.<label>]`, named after the label with `-` as
 /// `_`: `ADDRESS`, the deployments by chain name, and on EVM the call types
@@ -34,6 +35,12 @@ fn expand(folder: &str) -> Result<Tokens, String> {
     let root = PathBuf::from(crate_dir).join(folder);
     let path = root.join("generated/descriptor.json");
     let descriptor: Value = json(&path).map_err(|e| format!("{e}; run `aomi build gen`"))?;
+    // The check at publish refuses a component whose descriptor is not the
+    // release's: its calls would target old contracts.
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let mark = format!("aomi-descriptor-sha256:{:x}", sha2::Sha256::digest(&bytes));
+    let mark_len = mark.len();
+    let mark = proc_macro2::Literal::byte_string(mark.as_bytes());
     let contracts = descriptor["contracts"]
         .as_object()
         .ok_or("descriptor.json lists no contracts")?;
@@ -71,6 +78,11 @@ fn expand(folder: &str) -> Result<Tokens, String> {
     let read = read.iter().map(|p| p.to_string_lossy().into_owned());
     Ok(quote! {
         #(const _: &[u8] = include_bytes!(#read);)*
+        const _: () = {
+            #[cfg_attr(target_family = "wasm", unsafe(link_section = "aomi-descriptor"))]
+            #[used]
+            static DESCRIPTOR: [u8; #mark_len] = *#mark;
+        };
         #(#modules)*
     })
 }

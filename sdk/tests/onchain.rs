@@ -54,6 +54,20 @@ fn onchain_macro_encodes_described_call() {
     assert_eq!(pool::ADDRESS, deployed.as_slice());
 }
 
+/// The build carries the sha256 of the descriptor it compiled from, which
+/// the publish check compares with the release's own.
+#[test]
+fn onchain_macro_marks_its_descriptor() {
+    use sha2::Digest;
+    let descriptor = include_bytes!("fixtures/aave/generated/descriptor.json");
+    let mark = format!(
+        "aomi-descriptor-sha256:{}",
+        hex(&sha2::Sha256::digest(descriptor))
+    );
+    let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    assert!(binary.windows(mark.len()).any(|w| w == mark.as_bytes()));
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
