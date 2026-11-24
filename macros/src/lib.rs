@@ -58,9 +58,9 @@ fn expand(folder: &str) -> Result<Tokens, String> {
                     let address = address.as_str().unwrap_or_default();
                     quote!((#chain, #address))
                 });
-        let calls = match contract["family"].as_str() {
-            Some("evm") => {
-                let interface = contract["interface"].as_str().unwrap_or_default();
+        // An address-only entry has no interface.
+        let calls = match (contract["family"].as_str(), contract["interface"].as_str()) {
+            (Some("evm"), Some(interface)) => {
                 read.push(root.join(interface));
                 evm(&root.join(interface), label, contract)?
             }
