@@ -35,7 +35,7 @@ Before designing anything, read these to ground yourself:
 3. `apps/<platform>/src/tool.rs` (the current generated stub) — what's there now.
 4. `apps/<platform>/src/lib.rs` — current PREAMBLE and tool list.
 5. **One existing well-curated app for reference**: read `apps/binance/src/tool.rs` or `apps/hyperliquid/src/tool.rs` — both are hand-crafted with good naming, descriptions, and composition. Match this quality bar.
-6. **If the platform requires auth**: read one of [ext/src/binance/auth.rs](ext/src/binance/auth.rs), [ext/src/bybit/auth.rs](ext/src/bybit/auth.rs), [ext/src/okx/auth.rs](ext/src/okx/auth.rs), [apps/limitless/src/auth.rs](apps/limitless/src/auth.rs) (HMAC venues) or [apps/krexa/src/auth.rs](apps/krexa/src/auth.rs) (static `X-API-Key`), plus the shared [ext/src/hmac_auth.rs](ext/src/hmac_auth.rs) primitives. See "Auth: per-call shim, not middleware" below.
+6. **If the platform requires auth**: read one of [ext/src/binance/auth.rs](../../../ext/src/binance/auth.rs), [ext/src/bybit/auth.rs](../../../ext/src/bybit/auth.rs), [ext/src/okx/auth.rs](../../../ext/src/okx/auth.rs), [apps/limitless/src/auth.rs](../../../apps/limitless/src/auth.rs) (HMAC venues) or [apps/krexa/src/auth.rs](../../../apps/krexa/src/auth.rs) (static `X-API-Key`), plus the shared [ext/src/hmac_auth.rs](../../../ext/src/hmac_auth.rs) primitives. See "Auth: per-call shim, not middleware" below.
 
 ## Workflow
 
@@ -192,13 +192,13 @@ When a platform requires authentication (API key, HMAC signature, session token,
 
 | File | Auth style | Shape |
 |---|---|---|
-| [ext/src/binance/auth.rs](ext/src/binance/auth.rs) | HMAC-SHA256 over query string, hex | `sign(secret, query) -> Result<String, String>`, `current_timestamp_ms() -> i64`, `build_query(pairs) -> String` |
-| [ext/src/bybit/auth.rs](ext/src/bybit/auth.rs) | HMAC over `ts+key+recv+payload`, hex | `sign_query`, `sign_body`, `current_timestamp_ms`, alphabetical `build_query`, `RECV_WINDOW` constant |
-| [ext/src/okx/auth.rs](ext/src/okx/auth.rs) | HMAC over `ts+method+path+body`, base64 | `sign(secret, ts, method, path, body)`, `iso_timestamp()` |
-| [apps/limitless/src/auth.rs](apps/limitless/src/auth.rs) | HMAC over `ts\nmethod\npath\nbody`, base64 (secret itself base64) | `sign(secret_b64, ts, method, path, body)`, `iso_timestamp()` |
-| [apps/krexa/src/auth.rs](apps/krexa/src/auth.rs) | Static `X-API-Key` (no signing) | `api_key() -> Result<String, String>` only |
+| [ext/src/binance/auth.rs](../../../ext/src/binance/auth.rs) | HMAC-SHA256 over query string, hex | `sign(secret, query) -> Result<String, String>`, `current_timestamp_ms() -> i64`, `build_query(pairs) -> String` |
+| [ext/src/bybit/auth.rs](../../../ext/src/bybit/auth.rs) | HMAC over `ts+key+recv+payload`, hex | `sign_query`, `sign_body`, `current_timestamp_ms`, alphabetical `build_query`, `RECV_WINDOW` constant |
+| [ext/src/okx/auth.rs](../../../ext/src/okx/auth.rs) | HMAC over `ts+method+path+body`, base64 | `sign(secret, ts, method, path, body)`, `iso_timestamp()` |
+| [apps/limitless/src/auth.rs](../../../apps/limitless/src/auth.rs) | HMAC over `ts\nmethod\npath\nbody`, base64 (secret itself base64) | `sign(secret_b64, ts, method, path, body)`, `iso_timestamp()` |
+| [apps/krexa/src/auth.rs](../../../apps/krexa/src/auth.rs) | Static `X-API-Key` (no signing) | `api_key() -> Result<String, String>` only |
 
-All four HMAC variants delegate primitives to shared **[ext/src/hmac_auth.rs](ext/src/hmac_auth.rs)** (`hmac_sha256_hex` / `hmac_sha256_base64`, `current_timestamp_ms` / `iso_timestamp_ms`, `urlencode`, `build_query`, `base64_decode`). Pull it in for any HMAC venue:
+All four HMAC variants delegate primitives to shared **[ext/src/hmac_auth.rs](../../../ext/src/hmac_auth.rs)** (`hmac_sha256_hex` / `hmac_sha256_base64`, `current_timestamp_ms` / `iso_timestamp_ms`, `urlencode`, `build_query`, `base64_decode`). Pull it in for any HMAC venue:
 
 ```toml
 aomi-ext = { path = "../../ext", features = ["hmac-auth"] }
@@ -463,7 +463,7 @@ Suggest the user run **`/aomi-app-e2e-tester <platform>`** to expand the test an
 - ❌ **Returning raw `{ approve_tx, swap_tx, status_url }` JSON for the LLM to orchestrate.** When an off-chain build returns a transaction (or signature payload) the user must sign, wrap the wallet step in a `ToolReturn::route(...)` chain with `host::EvmStageTx` (or `host::EvmCommitMessage` / `host::SvmCommitTxs`) and `.enforce(EvmSimulate + EvmCommitTxs.bind_as("transaction_hash"))`. Use `.after::<NextTool>(args).awaits("transaction_hash")` for the off-chain confirm step. The LLM should never see "now stage these txs in this order" instructions in your tool description — that's exactly what the route handles. See "Wallet handoff" section above.
 - ❌ **Wrapping `reqwest::Client` with auth middleware.** Even if `Client::new_with_client(...)` would let you, don't. Auth is per-call: resolve the secret in `tool.rs`, compute any signature via `apps/<platform>/src/auth.rs` helpers, and pass headers positionally into the generated client method. See "Auth: per-call shim, not middleware" above.
 - ❌ **Declaring auth only under `securitySchemes`.** Progenitor ignores `securitySchemes` for arg generation — the header has to appear in each authed operation's `parameters:` list (typically via `$ref: '#/components/parameters/ApiKeyHeader'`). Otherwise the generated client has nowhere to plug the key in.
-- ❌ **Reimplementing HMAC, base64, or timestamps in a per-app `auth.rs`.** Those primitives live in shared [ext/src/hmac_auth.rs](ext/src/hmac_auth.rs); the per-app shim owns only the venue-specific prehash format + quirks.
+- ❌ **Reimplementing HMAC, base64, or timestamps in a per-app `auth.rs`.** Those primitives live in shared [ext/src/hmac_auth.rs](../../../ext/src/hmac_auth.rs); the per-app shim owns only the venue-specific prehash format + quirks.
 - ❌ **Exposing API keys / secrets as LLM-callable tool args.** The LLM should never see a credential. Resolve from env or SDK secrets store inside the tool body.
 - ❌ **Unbounded loops.** Every poll loop has a deadline AND an iteration cap. No `loop { … sleep(2).await }` without an exit condition that fires on a wall-clock deadline.
 - ❌ **PREAMBLE drift.** Don't write tool descriptions and forget to update PREAMBLE. After each tool change, re-read PREAMBLE and confirm it still describes what you shipped.

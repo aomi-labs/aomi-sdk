@@ -24,7 +24,7 @@ Your job is to fill in: `wallet_seed`, `turns`, `final_assertion`. Then run and 
 
 ## The harness contract
 
-The harness at `aomi/crates/runtime/tests/local-app-e2e.rs` reads **only the fields documented in [docs/test-json-schema.md](../../docs/test-json-schema.md)**. Anything else is silently ignored. The reference implementation is [apps/khalani/test.json](../../apps/khalani/test.json) — match its shape exactly.
+The harness at `aomi/crates/runtime/tests/local-app-e2e.rs` reads **only the fields documented in [docs/test-json-schema.md](../../../docs/test-json-schema.md)**. Anything else is silently ignored. The reference implementation is [apps/khalani/test.json](../../../apps/khalani/test.json) — match its shape exactly.
 
 **Allowed fields, complete list:**
 
