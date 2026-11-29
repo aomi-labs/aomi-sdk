@@ -67,7 +67,7 @@ pub fn run(args: NewPackageArgs) -> Result<()> {
     if args.no_tool {
         println!();
         println!(
-            "Stopped before gen-tool (--no-tool). Run `aomi-build gen-tool {platform}` to scaffold."
+            "Stopped before gen-tool (--no-tool). Run `aomi-openapi gen-tool {platform}` to scaffold."
         );
         return Ok(());
     }

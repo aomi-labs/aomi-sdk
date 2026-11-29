@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![CI](https://github.com/aomi-labs/aomi-sdk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aomi-labs/aomi-sdk/actions/workflows/ci.yml)
 
-The guest SDK for Aomi packages and the `aomi-build` CLI. A package is a
+The guest SDK for Aomi packages and the `aomi-openapi` CLI. A package is a
 `wasm32-wasip2` component that implements the `aomi:package@1.0.0` world; the
 Aomi runtime loads it, calls its tools and enforces the capabilities its
 `aomi.toml` declares. Start with [`sdk/README.md`](./sdk/README.md).
@@ -11,7 +11,7 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 ## What lives here
 
 - `sdk`: the `aomi-sdk` crate (the `Tool` trait, `package!`, `http`, `secrets`, `testing`) and its WIT in `sdk/wit`
-- `sdk/bin/build`: the `aomi-build` CLI, which generates clients and tools from OpenAPI specs. See [`docs/aomi-build.md`](./docs/aomi-build.md)
+- `sdk/bin/openapi`: the `aomi-openapi` CLI, which generates clients and tools from OpenAPI specs. See [`docs/aomi-openapi.md`](./docs/aomi-openapi.md)
 - `macros`: `aomi_sdk::onchain!()`, typed calls from a package's `[onchain]` descriptor
 - `sdk/examples/hello-reader`, `sdk/examples/keyed-header`: example packages
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator and its runtime

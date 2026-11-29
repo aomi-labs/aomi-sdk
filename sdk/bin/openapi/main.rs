@@ -11,9 +11,9 @@ mod tool;
 
 #[derive(Parser)]
 #[command(
-    name = "aomi-build",
+    name = "aomi-openapi",
     version,
-    about = "Build Aomi packages: spec → client → tool → component"
+    about = "Generate Aomi package API clients and tool stubs from OpenAPI specs"
 )]
 struct Cli {
     #[command(subcommand)]

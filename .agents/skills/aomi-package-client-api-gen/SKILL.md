@@ -1,15 +1,15 @@
 ---
 name: aomi-package-client-api-gen
-description: Draft an OpenAPI 3.0 spec for a third-party platform (e.g. Binance, Dune, DefiLlama) by reading its public documentation. By default writes to `packages/<platform>/openapi.yaml` (package-local mode); writes to `crates/clients/<platform>/openapi.yaml` when the platform is a shared client (Binance, Bybit, etc. — several packages may wrap it). Use when the user wants to add or update an Aomi package for a platform that does NOT have an official OpenAPI spec discoverable via `aomi-build gen-specs`. Output feeds `aomi-build gen-client` downstream. Triggers include "draft openapi spec for X", "/aomi-package-client-api-gen", "no spec found, run the skill", or asking to add an Aomi package for an API without a discoverable OpenAPI surface.
+description: Draft an OpenAPI 3.0 spec for a third-party platform (e.g. Binance, Dune, DefiLlama) by reading its public documentation. By default writes to `packages/<platform>/openapi.yaml` (package-local mode); writes to `crates/clients/<platform>/openapi.yaml` when the platform is a shared client (Binance, Bybit, etc. — several packages may wrap it). Use when the user wants to add or update an Aomi package for a platform that does NOT have an official OpenAPI spec discoverable via `aomi-openapi gen-specs`. Output feeds `aomi-openapi gen-client` downstream. Triggers include "draft openapi spec for X", "/aomi-package-client-api-gen", "no spec found, run the skill", or asking to add an Aomi package for an API without a discoverable OpenAPI surface.
 ---
 
 # aomi-package-client-api-gen
 
-You are drafting an OpenAPI 3.1 spec for a third-party platform from its docs. The output feeds the `aomi-build gen-client` step downstream — quality matters because Rust client codegen will rely on it.
+You are drafting an OpenAPI 3.1 spec for a third-party platform from its docs. The output feeds the `aomi-openapi gen-client` step downstream — quality matters because Rust client codegen will rely on it.
 
 ## Scope
 
-This skill is the FALLBACK for when `aomi-build gen-specs <platform>` fails (no APIs.guru / GitHub / Postman match). It is for HTTP REST APIs. **Do not use it for**:
+This skill is the FALLBACK for when `aomi-openapi gen-specs <platform>` fails (no APIs.guru / GitHub / Postman match). It is for HTTP REST APIs. **Do not use it for**:
 
 - GraphQL APIs (different paradigm — say so and stop)
 - WebSocket-only APIs
@@ -74,7 +74,7 @@ Do not invent OpenAPI extensions unless absolutely necessary.
 Before writing the file, sanity-check yourself:
 - Does it parse as YAML? (Mentally: are colons + indentation correct?)
 - Does it have `openapi: 3.0.3`, `info: { title, version }`, and `paths`?
-  **Use 3.0.3, not 3.1.x.** The downstream codegen (progenitor) only supports OpenAPI 3.0.x. If you write 3.1, `aomi-build gen-client` will downgrade it textually with a warning, but you should produce 3.0.3 directly.
+  **Use 3.0.3, not 3.1.x.** The downstream codegen (progenitor) only supports OpenAPI 3.0.x. If you write 3.1, `aomi-openapi gen-client` will downgrade it textually with a warning, but you should produce 3.0.3 directly.
 - Does every operation have at least a 200 response with a schema?
 - Are response schemas defined inline or referenced from `components/schemas`? Prefer `components/schemas` for any type used by more than one operation.
 - Does every signed endpoint declare its `security` requirement?
@@ -119,7 +119,7 @@ Use `mkdir -p` on the parent dir as needed before writing.
 Print a short summary: how many endpoints, what was skipped, what's rough. End with the suggested next command:
 
 ```
-Next: aomi-build gen-client <platform>
+Next: aomi-openapi gen-client <platform>
 ```
 
 ## Naming components — avoid progenitor enum-name collisions
@@ -136,7 +136,7 @@ To stay safe:
 
 - **Don't fabricate.** If the docs are unclear about a response field's type, mark it `type: object` with `additionalProperties: true` and note it in `completeness.notes`. Never guess.
 - **Don't over-spec.** This is a starting point for codegen, not a contract. 80% accurate covering the endpoints the user wants is better than 95% accurate covering endpoints they don't.
-- **Don't run `cargo build` or codegen here.** This skill ends at the spec file. The user will run `aomi-build gen-client` (and `gen-tool`) next.
+- **Don't run `cargo build` or codegen here.** This skill ends at the spec file. The user will run `aomi-openapi gen-client` (and `gen-tool`) next.
 - **Don't co-locate when shared, don't centralize when package-local.** A spec in the wrong place breaks gen-client's path resolution.
 
 ## Example invocations

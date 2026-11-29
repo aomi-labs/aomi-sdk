@@ -1,4 +1,4 @@
-//! `aomi-build tighten-spec <platform>` — turn `additionalProperties: true`
+//! `aomi-openapi tighten-spec <platform>` — turn `additionalProperties: true`
 //! response bodies into concrete schemas inferred from real captured JSON
 //! samples.
 //!
@@ -7,10 +7,10 @@
 //! 1. Capture real responses from the live API (curl + redirect to file). Drop
 //!    them under `packages/<platform>/openapi.samples/<operationId>.<status>.json`,
 //!    e.g. `packages/khalani/openapi.samples/getQuote.200.json`.
-//! 2. Run `aomi-build tighten-spec khalani` to preview the diff.
-//! 3. Run `aomi-build tighten-spec khalani --in-place` to write the tightened
+//! 2. Run `aomi-openapi tighten-spec khalani` to preview the diff.
+//! 3. Run `aomi-openapi tighten-spec khalani --in-place` to write the tightened
 //!    schemas back into `packages/khalani/openapi.yaml`.
-//! 4. `aomi-build gen-client khalani --force` to regenerate the typed Rust
+//! 4. `aomi-openapi gen-client khalani --force` to regenerate the typed Rust
 //!    client. The previously `Map<String, Value>` responses now become typed
 //!    structs.
 //!
@@ -120,7 +120,7 @@ pub fn run(args: TightenSpecArgs) -> Result<()> {
         std::fs::write(&spec_path, &new_text)
             .with_context(|| format!("failed to write {}", spec_path.display()))?;
         println!("\n✓ wrote {}", spec_path.display());
-        println!("\nNext: aomi-build gen-client {} --force", args.platform);
+        println!("\nNext: aomi-openapi gen-client {} --force", args.platform);
     } else {
         // Cheap diff: just count lines changed. Avoids pulling in a diff crate.
         let before_lines = spec_text.lines().count();

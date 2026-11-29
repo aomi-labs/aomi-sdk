@@ -84,7 +84,7 @@ body)` an HTTP reply to decode.
 
 ## Generated clients
 
-`aomi-build gen-client` turns an OpenAPI 3.0 spec into a typed client whose
+`aomi-openapi gen-client` turns an OpenAPI 3.0 spec into a typed client whose
 async methods send through `http` and return
 `aomi_progenitor_client::ResponseValue<T>`. Read `.record()` on it before
 `.into_inner()` when the reply is evidence; `?` converts its error into a

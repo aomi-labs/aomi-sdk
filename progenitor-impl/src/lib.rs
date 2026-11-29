@@ -1,7 +1,7 @@
 // Copyright 2025 Oxide Computer Company
 // Modified for Aomi: generated clients send through `aomi_sdk::http`.
 
-//! The OpenAPI client generator behind `aomi-build gen-client`, forked from
+//! The OpenAPI client generator behind `aomi-openapi gen-client`, forked from
 //! progenitor 0.14. It emits positional async methods whose requests go
 //! through `aomi_sdk::http` and whose replies decode through
 //! `aomi_progenitor_client`. Operations that need a transport the sandbox

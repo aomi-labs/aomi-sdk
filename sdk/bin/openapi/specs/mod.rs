@@ -162,7 +162,7 @@ fn skill_handoff_message(platform: &str) -> String {
     format!(
         "no spec found for `{platform}` from any source.\n\n\
          If you know the spec's URL, retry with --from-url:\n\n  \
-         aomi-build gen-specs {platform} --from-url https://example.com/openapi.json\n\n\
+         aomi-openapi gen-specs {platform} --from-url https://example.com/openapi.json\n\n\
          Otherwise, draft one from docs via the `aomi-package-client-api-gen` skill in Claude Code:\n\n  \
          /aomi-package-client-api-gen {platform} <docs-url>\n\n\
          The skill will produce packages/{platform}/openapi.yaml from the platform's docs."
@@ -225,7 +225,7 @@ pub(crate) fn fetch_text(url: &str) -> Result<String> {
 
 pub(crate) fn http_client() -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
-        .user_agent("aomi-build/0.1")
+        .user_agent("aomi-openapi/0.1")
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .context("failed to build HTTP client")

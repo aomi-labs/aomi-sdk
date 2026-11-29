@@ -8,11 +8,14 @@
 - `aomi-progenitor-impl` and `aomi-progenitor-client`: a progenitor 0.14 fork
   whose generated clients send through `aomi_sdk::http`, compile for
   `wasm32-wasip2` and keep each reply's status, headers and record number.
-  `aomi-build gen-client` uses them instead of progenitor and reqwest.
+  `aomi-openapi gen-client` uses them instead of progenitor and reqwest.
 
 ### Changed
 
-- `aomi-build tighten-spec` and `test-schema` default to
+- The `aomi-build` binary is now `aomi-openapi`: it generates API clients and
+  tool stubs from OpenAPI specs. The `aomi build` command of the npm CLI is a
+  different tool.
+- `aomi-openapi tighten-spec` and `test-schema` default to
   `packages/<platform>/openapi.yaml`, like `gen-specs`.
 
 ### Removed

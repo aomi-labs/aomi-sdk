@@ -1,4 +1,4 @@
-# aomi-build
+# aomi-openapi
 
 CLI for scaffolding Aomi packages and generating API clients and tools.
 
@@ -7,7 +7,7 @@ gen-specs ──▶ gen-client ──▶ gen-tool ──▶ curate ──▶ car
    (1)          (2)            (3)         (4)          (5)
 ```
 
-Each stage is independently runnable; `aomi-build new-package` is the one-shot orchestrator for stages 1–3 + 5.
+Each stage is independently runnable; `aomi-openapi new-package` is the one-shot orchestrator for stages 1–3 + 5.
 
 ---
 
@@ -40,16 +40,16 @@ Files marked `--shared` live in a client crate under `crates/clients/` and are r
 
 ```sh
 # One-shot orchestrator. Chains gen-specs → gen-client → gen-tool → cargo build.
-aomi-build new-package petstore
+aomi-openapi new-package petstore
 
 # With explicit URL when discovery doesn't find the spec:
-aomi-build new-package petstore --from-url https://example.com/openapi.json
+aomi-openapi new-package petstore --from-url https://example.com/openapi.json
 
 # Stop after gen-client (skip tool scaffolding):
-aomi-build new-package petstore --no-tool
+aomi-openapi new-package petstore --no-tool
 
 # Treat as shared (client crate under crates/clients/):
-aomi-build new-package binance --shared
+aomi-openapi new-package binance --shared
 ```
 
 After `new-package` finishes, the package **compiles** but has mechanical one-tool-per-endpoint stubs. Bring it to "actually useful" with stage (4) — see [Curating the tool layer](#4-curating-the-tool-layer).
@@ -59,12 +59,12 @@ After `new-package` finishes, the package **compiles** but has mechanical one-to
 ## CLI surface
 
 ```
-aomi-build gen-specs    <p>   # discover/fetch OpenAPI → write YAML spec
-aomi-build gen-client   <p>   # OpenAPI YAML → progenitor → typed Rust client
-aomi-build gen-tool     <p>   # generated client → scaffold package + stub tools
-aomi-build new-package  <p>   # orchestrator: all three above + cargo build
-aomi-build tighten-spec <p>   # sharpen additionalProperties:true from real samples
-aomi-build test-schema  <p>   # schemathesis validation against live API
+aomi-openapi gen-specs    <p>   # discover/fetch OpenAPI → write YAML spec
+aomi-openapi gen-client   <p>   # OpenAPI YAML → progenitor → typed Rust client
+aomi-openapi gen-tool     <p>   # generated client → scaffold package + stub tools
+aomi-openapi new-package  <p>   # orchestrator: all three above + cargo build
+aomi-openapi tighten-spec <p>   # sharpen additionalProperties:true from real samples
+aomi-openapi test-schema  <p>   # schemathesis validation against live API
 cargo build --target wasm32-wasip2 --release   # build a package component
 ```
 
@@ -94,7 +94,7 @@ If discovery fails, **draft a spec by hand** using the [`aomi-package-client-api
 packages/<platform>/openapi.yaml      ← source-of-truth (you/skill edit this)
         │
         ▼
-   load_and_preprocess()              ← in sdk/bin/build/spec_load
+   load_and_preprocess()              ← in sdk/bin/openapi/spec_load
    (7 normalisation passes)
         │
         ├──▶  --preprocessed <path>   ← optional debug dump
@@ -129,7 +129,7 @@ Every pass that fires prints a line like `dropped 209 duplicate success response
 
 ### Workflow
 
-- Edit `openapi.yaml` → run `aomi-build gen-client neynar --force` → the client regenerates from the in-memory preprocessed spec.
+- Edit `openapi.yaml` → run `aomi-openapi gen-client neynar --force` → the client regenerates from the in-memory preprocessed spec.
 - When progenitor errors, rerun with `--preprocessed /tmp/neynar.pre.yaml` and `diff` it against `openapi.yaml` to see what the preprocessor did, then either patch the spec or add a new preprocessing pass to `spec_load` if it's a generic problem.
 
 ---
@@ -184,8 +184,8 @@ Many APIs ship specs with `additionalProperties: true` everywhere, which makes t
 ```sh
 mkdir -p packages/khalani/openapi.samples
 curl ... > packages/khalani/openapi.samples/getQuote.200.json
-aomi-build tighten-spec khalani
-aomi-build gen-client khalani --force   # regenerate with tighter types
+aomi-openapi tighten-spec khalani
+aomi-openapi gen-client khalani --force   # regenerate with tighter types
 ```
 
 ---
@@ -195,7 +195,7 @@ aomi-build gen-client khalani --force   # regenerate with tighter types
 Validates the spec against the live API to catch schema drift:
 
 ```sh
-aomi-build test-schema khalani --base-url https://api.hyperstream.dev
+aomi-openapi test-schema khalani --base-url https://api.hyperstream.dev
 ```
 
 Auto-detects whether `schemathesis` is installed; otherwise prints install instructions.
@@ -217,9 +217,9 @@ The component exports `describe` and `call-tool` through `aomi_sdk::package!`; s
 
 ```
 1. aomi-package-client-api-gen        ─▶  packages/<p>/openapi.yaml      (when no public spec exists)
-2. aomi-build gen-specs           ─▶  packages/<p>/openapi.yaml      (when one does)
-3. aomi-build gen-client          ─▶  packages/<p>/src/client/
-4. aomi-build gen-tool            ─▶  package crate + stub tools
+2. aomi-openapi gen-specs           ─▶  packages/<p>/openapi.yaml      (when one does)
+3. aomi-openapi gen-client          ─▶  packages/<p>/src/client/
+4. aomi-openapi gen-tool            ─▶  package crate + stub tools
 5. curate by hand                 ─▶  curated tool.rs
 6. cargo build                    ─▶  <p>.wasm
 ```
@@ -227,7 +227,7 @@ The component exports `describe` and `call-tool` through `aomi_sdk::package!`; s
 Or, in one line for a happy-path platform:
 
 ```sh
-aomi-build new-package <platform>             # 2 + 3 + 4 + cargo build
+aomi-openapi new-package <platform>             # 2 + 3 + 4 + cargo build
 # then curate the tools
 ```
 

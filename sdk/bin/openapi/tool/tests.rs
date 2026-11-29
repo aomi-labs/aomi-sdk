@@ -53,7 +53,7 @@ impl Tool for GetPrice {
             .get_price(args.coin.as_str(), args.days)
             .await
             .map_err(|e| err("request_failed", format!("[demo] get_price: {e}")))?;
-        // Reply: loose JSON (`additionalProperties: true`); tighten the spec with `aomi-build tighten-spec`.
+        // Reply: loose JSON (`additionalProperties: true`); tighten the spec with `aomi-openapi tighten-spec`.
         Ok(Outcome::data(reply.into_inner()))
     }
 }

@@ -11,7 +11,7 @@ packages/my-package/
 ```
 
 - `Tool` impls hold typed args (`JsonSchema`, documented fields) and the behaviour.
-- A generated client from `aomi-build gen-client` lives in `src/client/` or a shared `crates/clients/<name>`.
+- A generated client from `aomi-openapi gen-client` lives in `src/client/` or a shared `crates/clients/<name>`.
 - `icon.svg` is optional. It is an SVG of at most 32 KB with a square `viewBox`, drawn only
   in `currentColor` (every `fill`, `stroke`, `color` and `stop-color` is `currentColor` or
   `none`), with no `<script>`, event attributes, `<foreignObject>`, `<image>`, `<style>`,

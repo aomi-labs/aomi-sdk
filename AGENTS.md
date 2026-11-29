@@ -1,6 +1,6 @@
 # Aomi SDK Agent Guide
 
-This repository holds the `aomi-sdk` guest SDK, the `aomi-build` CLI and example packages. When a package breaks, use this process.
+This repository holds the `aomi-sdk` guest SDK, the `aomi-openapi` CLI and example packages. When a package breaks, use this process.
 
 ## Structure
 

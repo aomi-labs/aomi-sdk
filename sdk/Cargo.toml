@@ -4,11 +4,11 @@ version = "8.0.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/aomi-labs/aomi-sdk"
-description = "Guest SDK for Aomi packages (aomi:package@1.0.0 WebAssembly components) and the aomi-build CLI"
+description = "Guest SDK for Aomi packages (aomi:package@1.0.0 WebAssembly components) and the aomi-openapi CLI"
 
 [features]
 default = []
-# Compile the `aomi-build` binary and its supporting
+# Compile the `aomi-openapi` binary and its supporting
 # modules. Off by default so library consumers don't drag in
 # clap/reqwest/progenitor/syn just to depend on the SDK. Enable via
 # `cargo install aomi-sdk --features cli` or
@@ -94,8 +94,8 @@ eyre = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 
 [[bin]]
-name = "aomi-build"
-path = "bin/build/main.rs"
+name = "aomi-openapi"
+path = "bin/openapi/main.rs"
 required-features = ["cli"]
 
 [package.metadata.docs.rs]
