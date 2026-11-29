@@ -15,7 +15,7 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 - `macros`: `aomi_sdk::onchain!()`, typed calls from a package's `[onchain]` descriptor
 - `sdk/examples/hello-reader`, `sdk/examples/keyed-header`: example packages
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator and its runtime
-- `docs/`: [`repo-structure.md`](./docs/repo-structure.md) (package layout), [`host-interop.md`](./docs/host-interop.md) (host capabilities), authoring guides
+- `docs/`: [`repo-structure.md`](./docs/repo-structure.md) (package layout) and [`aomi-openapi.md`](./docs/aomi-openapi.md)
 
 The runtime and loader are not in this repository.
 

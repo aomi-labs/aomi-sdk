@@ -1,244 +1,128 @@
 # aomi-openapi
 
-CLI for scaffolding Aomi packages and generating API clients and tools.
+Generates API clients and tool stubs for Aomi packages from OpenAPI specs. Install it with
+`cargo install aomi-sdk --features cli`. The `aomi build` command of the npm CLI is a
+different tool: it scaffolds, tests and publishes packages.
 
 ```
 gen-specs ──▶ gen-client ──▶ gen-tool ──▶ curate ──▶ cargo build
    (1)          (2)            (3)         (4)          (5)
 ```
 
-Each stage is independently runnable; `aomi-openapi new-package` is the one-shot orchestrator for stages 1–3 + 5.
-
----
-
-## Pipeline at a glance
+Each stage runs on its own; `aomi-openapi new-package` runs stages 1–3 and 5.
 
 ```
-External docs / OpenAPI
-        │
-        ▼
-(1) gen-specs           crates/clients/<platform>/openapi.yaml   — OR — packages/<platform>/openapi.yaml
-        │                  (--shared)                                    (default, package-local)
-        ▼
-(2) gen-client          crates/clients/<platform>/src/            — OR — packages/<platform>/src/client/
-        │
-        ▼
-(3) gen-tool            packages/<platform>/src/{lib.rs, tool.rs, Cargo.toml}    ← mechanical stubs
-        │
-        ▼
-(4) curate              packages/<platform>/src/tool.rs                           ← user-centric tools
-        │               packages/<platform>/src/lib.rs (PREAMBLE)
-        ▼
-(5) cargo build         packages/<platform>/ --target wasm32-wasip2           ← package component
+aomi-openapi gen-specs    <p>   # discover or fetch an OpenAPI spec, write YAML
+aomi-openapi gen-client   <p>   # OpenAPI YAML → typed Rust client
+aomi-openapi gen-tool     <p>   # generated client → package crate with one stub tool per operation
+aomi-openapi new-package  <p>   # gen-specs + gen-client + gen-tool + cargo build
+aomi-openapi tighten-spec <p>   # replace additionalProperties: true with schemas inferred from samples
+aomi-openapi test-schema  <p>   # check the spec against the live API with Schemathesis
 ```
 
-Files marked `--shared` live in a client crate under `crates/clients/` and are reusable across several packages that wrap the same upstream (e.g. several packages wrapping Binance). The default is **package-local** — every artefact lives under `packages/<platform>/`.
+## Where files go
 
----
+The default is **package-local**: the spec, client and tools live in `packages/<p>/`.
+With `--shared`, the spec and client are a crate `crates/clients/<p>` named `<p>-client`
+that several packages can depend on (for a large API such as an exchange).
 
-## Quick start: new package from scratch
-
-```sh
-# One-shot orchestrator. Chains gen-specs → gen-client → gen-tool → cargo build.
-aomi-openapi new-package petstore
-
-# With explicit URL when discovery doesn't find the spec:
-aomi-openapi new-package petstore --from-url https://example.com/openapi.json
-
-# Stop after gen-client (skip tool scaffolding):
-aomi-openapi new-package petstore --no-tool
-
-# Treat as shared (client crate under crates/clients/):
-aomi-openapi new-package binance --shared
-```
-
-After `new-package` finishes, the package **compiles** but has mechanical one-tool-per-endpoint stubs. Bring it to "actually useful" with stage (4) — see [Curating the tool layer](#4-curating-the-tool-layer).
-
----
-
-## CLI surface
+`gen-specs`, `gen-client` and `new-package` are package-local unless `--shared` is passed.
+`gen-tool` uses the package-local client when `packages/<p>/src/client/` exists and the
+shared crate otherwise; `--shared` forces the shared crate.
 
 ```
-aomi-openapi gen-specs    <p>   # discover/fetch OpenAPI → write YAML spec
-aomi-openapi gen-client   <p>   # OpenAPI YAML → progenitor → typed Rust client
-aomi-openapi gen-tool     <p>   # generated client → scaffold package + stub tools
-aomi-openapi new-package  <p>   # orchestrator: all three above + cargo build
-aomi-openapi tighten-spec <p>   # sharpen additionalProperties:true from real samples
-aomi-openapi test-schema  <p>   # schemathesis validation against live API
-cargo build --target wasm32-wasip2 --release   # build a package component
+packages/<p>/openapi.yaml       crates/clients/<p>/openapi.yaml    (1) spec
+packages/<p>/src/client/        crates/clients/<p>/src/            (2) client
+packages/<p>/{Cargo.toml, aomi.toml, src/lib.rs, src/tool.rs}      (3) package and stubs
 ```
 
-All stage-1/2/3 commands accept `--shared` (default off → package-local). `gen-tool` auto-detects the shared/package-local mode by checking for `packages/<p>/src/client/`; `--shared` forces it.
+## (1) `gen-specs`
 
----
+Tries, in order: well-known paths on the platform's API origin, the
+[APIs.guru](https://apis.guru) directory, and a GitHub search for `openapi.yaml` or
+`swagger.json`. `--source` picks one; `--from-url <URL>` fetches a spec directly.
 
-## (1) `gen-specs` — produce an OpenAPI spec
+When nothing is found, draft the spec from the platform's docs with the
+[`aomi-package-client-api-gen`](../.agents/skills/aomi-package-client-api-gen/SKILL.md) skill.
 
-Discovers an OpenAPI 3.x YAML/JSON for the platform from one of:
+## (2) `gen-client`
 
-- `--from-url <URL>` — direct fetch
-- `apis.guru` — community OpenAPI directory
-- `github` — search repos for `openapi.yaml`/`swagger.json`
-- `well-known` — try `/openapi.yaml`, `/swagger.json` etc. on the platform's docs origin
-- `postman` — search Postman public API network
+`openapi.yaml` is the only file you edit. `gen-client` loads it, normalises it in memory so
+the generator accepts it, and writes the client. `--preprocessed <path>` also writes the
+normalised spec; `diff` it against `openapi.yaml` when generation fails. `--check` writes
+nothing and fails if a generated file or manifest entry is out of date.
 
-Outputs to `packages/<p>/openapi.yaml` (or `crates/clients/<p>/openapi.yaml` with `--shared`).
+The 13 normalisation passes, each printing a line when it changes something:
 
-If discovery fails, **draft a spec by hand** using the [`aomi-package-client-api-gen`](../.claude/skills/aomi-package-client-api-gen/SKILL.md) skill — it reads platform docs and produces an OpenAPI 3.0 YAML.
-
----
-
-## (2) `gen-client` — typed Rust client via progenitor
-
-```
-packages/<platform>/openapi.yaml      ← source-of-truth (you/skill edit this)
-        │
-        ▼
-   load_and_preprocess()              ← in sdk/bin/openapi/spec_load
-   (7 normalisation passes)
-        │
-        ├──▶  --preprocessed <path>   ← optional debug dump
-        │
-        ▼
-   in-memory openapiv3::OpenAPI       ← passed to progenitor
-        │
-        ▼
-   packages/<platform>/src/client/    ← typed Rust client
-```
-
-### Source vs. debug dump
-
-- **`openapi.yaml`** — the **only** file you (or the skill) ever edit. `tighten-spec`, `gen-specs`, the `aomi-package-client-api-gen` skill, and you-by-hand all write to this file.
-- **the preprocessed dump** — a **byproduct** `gen-client --preprocessed <path>` writes after `load_and_preprocess` runs. When progenitor blows up cryptically, `diff` the two to see exactly what the preprocessor rewrote, then debug from there. Don't edit it (overwritten on every `gen-client` run) and don't commit it (it's regenerable).
-
-### The 7 preprocessing passes
-
-Real-world OpenAPI specs frequently violate progenitor's strict expectations. Each pass is a small named patch:
-
-| Pass | Why progenitor needs it |
+| Pass | What it fixes |
 |---|---|
-| `downgrade_to_30` | progenitor only supports OpenAPI 3.0.x — auto-downgrades `openapi: 3.1.x` headers |
-| `fill_missing_operation_ids` | progenitor requires `operationId` on every op; synthesizes from `<method>_<path>` if missing |
-| `rename_wildcard_content_types` | `'*/*'` content types (Spring/Java artefact) → `application/json` |
-| `dedupe_success_responses` | progenitor allows only one response *type* per op; drops typed 4xx/5xx + extra 2xx with bodies |
-| `drop_param_name_collisions` | If path `{queryId}` + query `queryID` both snake_case to `query_id`, drops the non-path one |
-| `drop_multipart_ops` | progenitor doesn't support multipart bodies; skips those whole operations |
-| `collapse_request_body_to_json` / `collapse_response_content_to_json` | progenitor allows one media type per body; keeps JSON, drops XML/CSV/etc. |
+| `downgrade_to_30` | rewrites an `openapi: 3.1.x` header to 3.0.3; the generator reads 3.0 only |
+| `fill_missing_operation_ids` | names operations without an `operationId` from method and path |
+| `rename_wildcard_content_types` | `*/*` content types become `application/json` |
+| `dedupe_success_responses` | keeps one success response type per operation |
+| `drop_param_name_collisions` | drops a parameter whose snake_case name equals a path parameter's |
+| `drop_multipart_ops` | skips operations with multipart request bodies |
+| `force_path_params_required` | marks every path parameter required |
+| `stub_missing_schema_refs` | turns a dangling schema `$ref` into a loose object |
+| `inject_missing_path_params` | declares `{name}` path placeholders the spec left out |
+| `retype_path_params_as_string` | gives untyped path parameters the type `string` |
+| `retype_pagination_as_integer` | `limit`, `page`, `offset` and similar become integers |
+| `collapse_request_body_to_json` | keeps only the JSON media type of a request body |
+| `collapse_response_content_to_json` | keeps only one media type per response |
 
-Every pass that fires prints a line like `dropped 209 duplicate success response(s)` so you see exactly what changed.
+The client's async methods send through `aomi_sdk::http` and return
+`aomi_progenitor_client::ResponseValue<T>`; see [`sdk/README.md`](../sdk/README.md#generated-clients).
+`gen-client` adds `aomi-sdk`, `aomi-progenitor-client` and `serde` to the manifests, plus
+`chrono`, `uuid` or `regress` when the client uses them, and leaves entries you wrote alone.
 
-### Workflow
+## (3) `gen-tool`
 
-- Edit `openapi.yaml` → run `aomi-openapi gen-client neynar --force` → the client regenerates from the in-memory preprocessed spec.
-- When progenitor errors, rerun with `--preprocessed /tmp/neynar.pre.yaml` and `diff` it against `openapi.yaml` to see what the preprocessor did, then either patch the spec or add a new preprocessing pass to `spec_load` if it's a generic problem.
+Writes `Cargo.toml`, `aomi.toml` (with the spec's server host under `[network]`),
+`src/lib.rs` (the `package!` list) and `src/tool.rs` (one stub `Tool` per chosen
+operation). It asks which operations to expose; `--all` takes every one. Operations with a
+request body, enum or array parameters, a required credential parameter or a non-JSON reply
+are skipped with the reason printed: write those tools by hand.
 
----
+## (4) Curate the tools
 
-## (3) `gen-tool` — scaffold the package crate
+The stubs compile but mirror the API, one tool per endpoint. Rewrite `src/tool.rs` into a
+small set of tools a user would ask for:
 
-Package-local layout (the default; verified end-to-end on petstore):
+- Verb-led names (`get_token_price`, `quote_swap`); the host prefixes the package name.
+- One tool per user goal, even when it calls several endpoints.
+- Drop admin, internal and niche endpoints.
+- At most about six arguments; compute what can be derived.
+- Descriptions that say what the tool really does; the model reads them.
 
-```
-packages/petstore/
-├── openapi.yaml + openapi.meta.json
-├── Cargo.toml          # progenitor-client, chrono, reqwest 0.13 directly
-└── src/
-    ├── lib.rs                         # Tool impls + aomi_sdk::package!
-    ├── client/{mod.rs, client.rs}     # generated
-    └── tool.rs                        # use crate::client::Client as GenClient;
-```
+Test the tool logic natively with `aomi_sdk::testing`.
 
-Shared layout (when `--shared`):
-
-```
-crates/clients/<platform>/      ← shared client crate `<platform>-client`
-packages/<platform>/
-├── Cargo.toml                  # depends on <platform>-client
-└── src/
-    ├── lib.rs
-    └── tool.rs                 # uses the shared client crate
-```
-
-`gen-tool` writes **one stub per OpenAPI operationId**, names like `dune_getv1_query_queryid_results`. The stubs compile, but they're not user-facing — every `--all` op becomes a tool. Curate them next.
-
----
-
-## (4) Curating the tool layer
-
-Rewrite the stubs in `packages/<p>/src/tool.rs` by hand into a curated set of 5–12 user-centric tools:
-
-- Map user stories to tools, with verb-led names (`defillama_get_token_price`, `lifi_quote_swap`).
-- Compose endpoints into one tool when one user goal needs several.
-- Drop endpoints that aren't valuable as tools (admin, internal, niche).
-- Trim arg surfaces (≤6 args/tool) and compute derivable values in Rust.
-- Keep tool descriptions true to behaviour; they are model-facing.
-
-Verify with `cargo build -p <p> --target wasm32-wasip2` and test the tool logic natively with `aomi_sdk::testing`.
-
----
-
-## (Optional) `tighten-spec` — sharpen response schemas from samples
-
-Many APIs ship specs with `additionalProperties: true` everywhere, which makes the generated client return `serde_json::Map<String, Value>` for every body — usable but typeless. `tighten-spec` infers concrete schemas from real captured JSON in `packages/<p>/openapi.samples/`:
+## (5) Build the component
 
 ```sh
-mkdir -p packages/khalani/openapi.samples
-curl ... > packages/khalani/openapi.samples/getQuote.200.json
-aomi-openapi tighten-spec khalani
-aomi-openapi gen-client khalani --force   # regenerate with tighter types
+cargo build -p <p> --target wasm32-wasip2 --release
+# target/wasm32-wasip2/release/<p>.wasm
 ```
 
----
+## Optional: `tighten-spec` and `test-schema`
 
-## (Optional) `test-schema` — schemathesis validation
-
-Validates the spec against the live API to catch schema drift:
+Many specs declare reply bodies as `additionalProperties: true`, which gives an untyped
+JSON map. Save real replies under `packages/<p>/openapi.samples/` and let `tighten-spec`
+infer schemas from them:
 
 ```sh
-aomi-openapi test-schema khalani --base-url https://api.hyperstream.dev
+curl ... > packages/<p>/openapi.samples/getQuote.200.json
+aomi-openapi tighten-spec <p>             # preview the change
+aomi-openapi tighten-spec <p> --in-place
+aomi-openapi gen-client <p> --force
 ```
 
-Auto-detects whether `schemathesis` is installed; otherwise prints install instructions.
-
----
-
-## (5) `cargo build`: produce the component
-
-```sh
-cargo build -p <platform> --target wasm32-wasip2 --release
-# → target/wasm32-wasip2/release/<platform>.wasm
-```
-
-The component exports `describe` and `call-tool` through `aomi_sdk::package!`; see [`sdk/README.md`](../sdk/README.md).
-
----
-
-## End-to-end author workflow (skills + CLI together)
-
-```
-1. aomi-package-client-api-gen        ─▶  packages/<p>/openapi.yaml      (when no public spec exists)
-2. aomi-openapi gen-specs           ─▶  packages/<p>/openapi.yaml      (when one does)
-3. aomi-openapi gen-client          ─▶  packages/<p>/src/client/
-4. aomi-openapi gen-tool            ─▶  package crate + stub tools
-5. curate by hand                 ─▶  curated tool.rs
-6. cargo build                    ─▶  <p>.wasm
-```
-
-Or, in one line for a happy-path platform:
-
-```sh
-aomi-openapi new-package <platform>             # 2 + 3 + 4 + cargo build
-# then curate the tools
-```
-
----
+`test-schema <p> --base-url <url>` runs Schemathesis against the live API to find where the
+spec and the API disagree; it prints install instructions when Schemathesis is missing.
 
 ## Troubleshooting
 
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| `progenitor` panics during `gen-client` | Spec violation not yet covered by a preprocessing pass | Diff the spec against the `--preprocessed` dump to see what the preprocessor did, then either patch the spec or add a pass to `spec_load.rs` |
-| `gen-tool` produces a tool with a wildly long name | Spec's `operationId` is path-derived | Pre-rewrite the operationId in the spec, or curate the name in stage (4) |
-| `cargo build` errors on a package | Args struct mismatch with progenitor's positional API | Look at `client.rs` signature for the method; adjust the `client.method(...)` call in `tool.rs` |
-
-For deeper runtime issues (routed enforcement not firing, alias binding, namespace mismatches), see the runtime test fixtures and route handling in `product-mono/aomi/crates/core/src/internal_action.rs` and `product-mono/aomi/crates/runtime/src/pending.rs`.
+| Symptom | Fix |
+|---|---|
+| `gen-client` fails to generate | Write the normalised spec with `--preprocessed`, find the construct the generator rejects, then fix the spec or add a pass in `sdk/bin/openapi/spec_load` |
+| A stub has a very long tool name | The spec's `operationId` is derived from the path: rename it in the spec or when curating |
+| A package does not compile after curating | Compare the call in `tool.rs` with the method's signature in the generated `client.rs` |

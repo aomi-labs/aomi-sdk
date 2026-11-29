@@ -1,4 +1,4 @@
-//! An alloy provider over `evm-read` (spike S5a). [`Evm`] is the transport:
+//! An alloy provider over `evm-read`. [`Evm`] is the transport:
 //! each JSON-RPC request becomes one host read at the view, keeping its id.
 //! Only the host's allowlisted methods succeed, and a block argument must be
 //! "latest" or absent; the view decides the block. alloy's `call` asks for

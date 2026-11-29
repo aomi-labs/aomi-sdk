@@ -8,7 +8,7 @@ description: Build, check and publish an Aomi package or agent with the `aomi bu
 A package is a folder with `aomi.toml`: skills (`skills/*.md`, the model's
 instructions), optional `[onchain.<label>]` contract facts with their ABI or
 IDL, and optional Rust tools in `src/` (built to a `wasm32-wasip2`
-component). No `src/` means a text-only package with no tools (D1). A
+component). No `src/` means a text-only package with no tools. A
 project root `aomi.toml` lists packages and agents under one publisher.
 
 ## The loop

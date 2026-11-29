@@ -69,6 +69,26 @@ code. See the two examples:
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
 
+## Host imports and outcomes
+
+The contract is [`wit/package.wit`](wit/package.wit). A package imports only what the
+host provides and checks:
+
+- `wasi:http/outgoing-handler`: HTTPS to hosts listed in `aomi.toml` `[network]`, with
+  declared secret slots injected and every reply recorded. Use `http`.
+- `secrets`, `chain`, `simulation`, `log`: the modules of the same names.
+- WASI clocks, random and the `cli` interfaces Rust std links; the environment is empty and
+  stdout and stderr are discarded.
+
+It exports `describe` (the manifest, read at publish) and `call-tool`, which returns one
+outcome or a package error. `package!` writes both. The outcomes:
+
+- `Outcome::data`: JSON (and images) for the model.
+- `Outcome::prepared`: transactions the host stages, reviews and simulates before the
+  user signs them. A package never signs or broadcasts.
+- `Outcome::sign`: one signature request; the host calls the `then` tool with the
+  signature and the package's state.
+
 ## Build and test
 
 ```sh

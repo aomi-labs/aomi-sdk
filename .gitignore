@@ -8,3 +8,4 @@
 
 # Claude Code worktrees (transient, must never be committed)
 .claude/worktrees/
+.claude/scheduled_tasks.lock

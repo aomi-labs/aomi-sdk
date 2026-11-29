@@ -21,5 +21,6 @@ packages/my-package/
 - `aomi.toml` is the only source of the package's capabilities; code does not widen it.
 
 Guidelines: one package per external product; normalize upstream errors into short
-actionable `err(code, message)` values; depend only on the host functions in
-`host-interop.md`. The full author guide is [`sdk/README.md`](../sdk/README.md).
+actionable `err(code, message)` values; use only the host imports in
+[`sdk/wit/package.wit`](../sdk/wit/package.wit). The full author guide is
+[`sdk/README.md`](../sdk/README.md).
