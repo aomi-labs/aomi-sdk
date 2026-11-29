@@ -86,15 +86,22 @@ pub fn run(args: NewPackageArgs) -> Result<()> {
 
     if !args.no_build {
         println!();
-        println!("=== [verify] cargo build -p {platform} --target wasm32-wasip2 ===");
-        let root = workspace_root()?;
+        let manifest = workspace_root()?
+            .join("packages")
+            .join(&platform)
+            .join("Cargo.toml");
+        println!(
+            "=== [verify] cargo build --manifest-path {} --target wasm32-wasip2 ===",
+            manifest.display()
+        );
         let status = Command::new("cargo")
-            .args(["build", "-p", &platform, "--target", "wasm32-wasip2"])
-            .current_dir(&root)
+            .args(["build", "--manifest-path"])
+            .arg(&manifest)
+            .args(["--target", "wasm32-wasip2"])
             .status()
             .with_context(|| "failed to spawn cargo")?;
         if !status.success() {
-            eyre::bail!("cargo build -p {platform} --target wasm32-wasip2 failed");
+            eyre::bail!("wasm32-wasip2 build failed for {}", manifest.display());
         }
     }
 
