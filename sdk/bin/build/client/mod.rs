@@ -229,8 +229,11 @@ fn wire_manifests(
     Ok(())
 }
 
-const SDK_REPO: &str = "https://github.com/aomi-labs/aomi-sdk";
-const SDK_BRANCH: &str = "feat/unified-packages";
+/// Registry requirement for `aomi-sdk`: the major version of this crate.
+const SDK_VERSION: &str = env!("CARGO_PKG_VERSION_MAJOR");
+/// Registry requirement for `aomi-progenitor-client`; a test keeps it in step
+/// with `progenitor-client/Cargo.toml`.
+pub(crate) const PROGENITOR_CLIENT_VERSION: &str = "0.14";
 
 /// Makes sure the workspace declares `aomi-sdk` and `aomi-progenitor-client`
 /// once, and (for shared crates) that `crates/clients/*` is a member.
@@ -243,16 +246,14 @@ fn ensure_workspace(text: &str, mode: Mode) -> Result<String> {
         .and_then(Item::as_table_mut)
         .ok_or_else(|| eyre::eyre!("Cargo.toml has no [workspace] table"))?;
     let deps = table_in(ws, "dependencies");
-    for (name, off) in [("aomi-sdk", true), ("aomi-progenitor-client", false)] {
-        if !deps.contains_key(name) {
-            let mut git = toml_edit::InlineTable::new();
-            git.insert("git", SDK_REPO.into());
-            git.insert("branch", SDK_BRANCH.into());
-            if off {
-                git.insert("default-features", false.into());
-            }
-            deps.insert(name, value(git));
-        }
+    if !deps.contains_key("aomi-sdk") {
+        let mut sdk = toml_edit::InlineTable::new();
+        sdk.insert("version", SDK_VERSION.into());
+        sdk.insert("default-features", false.into());
+        deps.insert("aomi-sdk", value(sdk));
+    }
+    if !deps.contains_key("aomi-progenitor-client") {
+        deps.insert("aomi-progenitor-client", value(PROGENITOR_CLIENT_VERSION));
     }
     if mode == Mode::Shared {
         const GLOB: &str = "crates/clients/*";

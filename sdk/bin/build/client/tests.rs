@@ -87,7 +87,25 @@ fn shared_run_writes_a_crate_and_wires_the_workspace() {
     assert!(cargo.contains("aomi-progenitor-client = { workspace = true }"));
     let root = std::fs::read_to_string(fx.path("Cargo.toml")).unwrap();
     assert!(root.contains("\"crates/clients/*\""));
-    assert!(root.contains("aomi-progenitor-client = { git = "));
+    assert!(root.contains("aomi-sdk = { version = \"8\", default-features = false }"));
+    assert!(root.contains(&format!(
+        "aomi-progenitor-client = \"{PROGENITOR_CLIENT_VERSION}\""
+    )));
+    assert!(!root.contains("git ="));
+}
+
+#[test]
+fn progenitor_client_requirement_matches_its_manifest() {
+    let manifest = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../progenitor-client/Cargo.toml"),
+    )
+    .unwrap();
+    let doc: DocumentMut = manifest.parse().unwrap();
+    let version = doc["package"]["version"].as_str().unwrap();
+    assert!(
+        version.starts_with(&format!("{PROGENITOR_CLIENT_VERSION}.")),
+        "progenitor-client is {version}; update PROGENITOR_CLIENT_VERSION"
+    );
 }
 
 #[test]
