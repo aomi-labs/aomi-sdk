@@ -1,8 +1,9 @@
 [package]
 name = "aomi-progenitor-fixture"
 version = "0.0.0"
-edition = "2024"
+edition.workspace = true
 license = "MPL-2.0"
+rust-version.workspace = true
 publish = false
 description = "Clients generated from small specs at build time; proves the generator output compiles natively and for wasm32-wasip2"
 

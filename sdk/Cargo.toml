@@ -1,9 +1,10 @@
 [package]
 name = "aomi-sdk"
 version = "8.0.0"
-edition = "2024"
-license = "MIT"
-repository = "https://github.com/aomi-labs/aomi-sdk"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "Guest SDK for Aomi packages (aomi:package@1.0.0 WebAssembly components) and the aomi-openapi CLI"
 
 [features]
@@ -29,8 +30,8 @@ cli = [
     "dep:eyre",
     "dep:sha2",
 ]
-# `chain::evm(id).at(view).provider()`: an alloy `RootProvider` over the
-# host's `evm-read`. Pins the alloy core crates to one coherent release.
+# `onchain!()` and `chain::evm(id).at(view).provider()`, an alloy `RootProvider`
+# over the host's `evm-read`.
 alloy = [
     "dep:aomi-sdk-macros",
     "dep:alloy-json-rpc",
@@ -57,8 +58,9 @@ serde_urlencoded = "0.7"
 wit-bindgen = "=0.63.0"
 wstd = "=0.6.8"
 
-# `alloy` feature: `onchain!()`, and alloy. Core crates on 1.5.7 exactly, provider crates on 1.7.3
-# (spike S5a): a newer sol macro or type parser does not build against 1.5.7.
+# `alloy` feature. The core crates (primitives, sol-*) are pinned to exactly 1.5.7 and the
+# provider crates to exactly 1.7.3: newer sol-macro and sol-type-parser releases do not build
+# against primitives 1.5.7, so these versions move together.
 aomi-sdk-macros = { path = "../macros", version = "8.0.0", optional = true }
 alloy-json-rpc = { version = "=1.7.3", default-features = false, optional = true }
 alloy-primitives = { version = "=1.5.7", default-features = false, optional = true }
@@ -74,6 +76,7 @@ alloy-transport = { version = "=1.7.3", default-features = false, optional = tru
 tower = { version = "0.5", default-features = false, optional = true }
 
 # `svm` feature.
+base64 = { workspace = true, optional = true }
 bs58 = { version = "0.5", optional = true }
 
 # Optional deps — pulled in only when the `cli` feature is enabled.
@@ -89,7 +92,6 @@ prettyplease = { version = "0.2", optional = true }
 syn = { version = "2", features = ["full"], optional = true }
 proc-macro2 = { version = "1", optional = true }
 toml_edit = { version = "0.22", optional = true }
-base64 = { workspace = true, optional = true }
 eyre = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 

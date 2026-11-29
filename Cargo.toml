@@ -13,19 +13,17 @@ resolver = "2"
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.91"
+repository = "https://github.com/aomi-labs/aomi-sdk"
+# The toolchain CI tests.
+rust-version = "1.98"
 
 [workspace.dependencies]
 aomi-sdk = { path = "sdk" }
 base64 = "0.22"
 chrono = "0.4"
 eyre = "0.6.12"
-hmac = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "http2", "json", "query", "rustls"] }
 schemars = "1.0.4"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.141"
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-tracing = "0.1"
-uuid = { version = "1.0", features = ["v4"] }

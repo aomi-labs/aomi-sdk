@@ -1,9 +1,10 @@
 [package]
 name = "aomi-sdk-macros"
 version = "8.0.0"
-edition = "2024"
-license = "MIT"
-repository = "https://github.com/aomi-labs/aomi-sdk"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "aomi_sdk::onchain!(): typed calls from an Aomi package's generated descriptor"
 
 [lib]
