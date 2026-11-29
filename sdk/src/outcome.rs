@@ -147,6 +147,7 @@ impl Outcome {
     }
 
     /// The WIT outcome, or the first error a builder kept.
+    #[doc(hidden)]
     pub fn wit(self) -> Result<WitOutcome> {
         let o = self.0?;
         if let WitOutcome::Sign(s) = &o

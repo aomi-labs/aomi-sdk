@@ -58,11 +58,29 @@ pub use bindings::aomi::package::log;
 pub use ctx::Continuation;
 pub use outcome::Outcome;
 pub use tool::Tool;
-pub use types::{
-    Attachment as Image, CallContext as Ctx, Chain, ChainFamily as Family, Erc191Domain,
-    PreparedTx as StageTx, SignRequest, SvmMessageDomain, ToolAudience as Audience,
-    ToolError as Error, Wallet, WalletKind,
-};
+pub use types::{Chain, Erc191Domain, SignRequest, SvmMessageDomain, Wallet, WalletKind};
+
+// The contract's types under the names packages use. Each is the WIT record
+// itself, so these are names, not wrappers.
+
+/// An image for the model, attached with [`Outcome::image`]: `Image::png(bytes).caption(..)`.
+#[doc(inline)]
+pub use types::Attachment as Image;
+/// The context of one tool call: ids, wallets and chains in scope, the continuation.
+#[doc(inline)]
+pub use types::CallContext as Ctx;
+/// A chain family: EVM or SVM. [`Ctx::wallet`] takes one.
+#[doc(inline)]
+pub use types::ChainFamily as Family;
+/// One transaction of an [`Outcome::prepared`]: `StageTx::evm(args)`, `svm_ix` or `svm_tx`.
+#[doc(inline)]
+pub use types::PreparedTx as StageTx;
+/// Who can call a tool: the model, or only direct callers ([`Tool::AUDIENCE`]).
+#[doc(inline)]
+pub use types::ToolAudience as Audience;
+/// A package error; build one with [`err`].
+#[doc(inline)]
+pub use types::ToolError as Error;
 
 pub use schemars;
 pub use serde_json;
