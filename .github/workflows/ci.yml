@@ -44,11 +44,9 @@ jobs:
       - name: Test (native)
         run: cargo test --workspace --all-features
 
-      - name: Build SDK and examples (wasm32-wasip2)
-        run: cargo build -p aomi-sdk -p hello-reader -p keyed-header --target wasm32-wasip2 --release
-
-      - name: Build generator crates and fixture (wasm32-wasip2)
-        run: cargo build -p aomi-progenitor-client -p aomi-progenitor-fixture --target wasm32-wasip2
+      # One wasm profile (dev) for clippy and build.
+      - name: Build SDK, examples, generator runtime and fixture (wasm32-wasip2)
+        run: cargo build -p aomi-sdk -p hello-reader -p keyed-header -p aomi-progenitor-client -p aomi-progenitor-fixture --target wasm32-wasip2
 
       - name: Package the published crates (dry run)
         run: cargo publish --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client
