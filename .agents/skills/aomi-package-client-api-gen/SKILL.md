@@ -9,7 +9,7 @@ You are drafting an OpenAPI 3.1 spec for a third-party platform from its docs. T
 
 ## Scope
 
-This skill is the FALLBACK for when `aomi-openapi gen-specs <platform>` fails (no APIs.guru / GitHub / Postman match). It is for HTTP REST APIs. **Do not use it for**:
+This skill is the FALLBACK for when `aomi-openapi gen-specs <platform>` fails (no well-known path, APIs.guru or GitHub match). It is for HTTP REST APIs. **Do not use it for**:
 
 - GraphQL APIs (different paradigm — say so and stop)
 - WebSocket-only APIs

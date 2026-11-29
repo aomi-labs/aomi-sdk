@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 mod apis_guru;
 mod github;
 mod meta;
-mod postman;
 mod well_known;
 
 pub use meta::SpecMeta;
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
 pub enum Source {
-    /// Try every source in order: well-known → apis-guru → github → postman.
+    /// Try every source in order: well-known → apis-guru → github.
     All,
     /// Well-known paths (e.g. https://api.<platform>.com/openapi.json).
     WellKnown,
@@ -21,8 +20,6 @@ pub enum Source {
     ApisGuru,
     /// Search GitHub for openapi.yaml/swagger.json files.
     Github,
-    /// Postman public collections (not yet implemented).
-    Postman,
 }
 
 #[derive(Args, Debug)]
@@ -76,7 +73,7 @@ pub struct SpecHit {
     pub format: SpecFormat,
     /// Source URL the body was fetched from (provenance).
     pub source_url: String,
-    /// Human-friendly source label ("apis-guru", "github", "postman").
+    /// Human-friendly source label ("well-known", "apis-guru", "github").
     pub source_kind: &'static str,
     /// Optional API version string from upstream metadata.
     pub version: Option<String>,
@@ -124,7 +121,6 @@ fn cascade(platform: &str, source: Source, from_url: Option<&str>) -> Result<Spe
     let try_well_known = matches!(source, Source::All | Source::WellKnown) || from_url.is_some();
     let try_apis_guru = from_url.is_none() && matches!(source, Source::All | Source::ApisGuru);
     let try_github = from_url.is_none() && matches!(source, Source::All | Source::Github);
-    let try_postman = from_url.is_none() && matches!(source, Source::All | Source::Postman);
 
     if try_well_known {
         match well_known::find(platform, from_url) {
@@ -145,13 +141,6 @@ fn cascade(platform: &str, source: Source, from_url: Option<&str>) -> Result<Spe
             Ok(Some(hit)) => return Ok(hit),
             Ok(None) => println!("  github: no match"),
             Err(e) => println!("  github: error: {e:#}"),
-        }
-    }
-    if try_postman {
-        match postman::find(platform) {
-            Ok(Some(hit)) => return Ok(hit),
-            Ok(None) => println!("  postman: no match"),
-            Err(e) => println!("  postman: error: {e:#}"),
         }
     }
 
@@ -208,7 +197,6 @@ pub(crate) fn workspace_root() -> Result<PathBuf> {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn fetch_text(url: &str) -> Result<String> {
     let client = http_client()?;
     let resp = client
@@ -225,7 +213,7 @@ pub(crate) fn fetch_text(url: &str) -> Result<String> {
 
 pub(crate) fn http_client() -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
-        .user_agent("aomi-openapi/0.1")
+        .user_agent(concat!("aomi-openapi/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .context("failed to build HTTP client")
@@ -238,8 +226,4 @@ pub(crate) fn detect_format(body: &str) -> SpecFormat {
     } else {
         SpecFormat::Yaml
     }
-}
-
-pub(crate) fn _path_to_string(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
 }

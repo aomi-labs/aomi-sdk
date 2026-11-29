@@ -32,7 +32,7 @@ pub struct NewPackageArgs {
     #[arg(long)]
     pub no_build: bool,
 
-    /// Treat as a shared library (lives under ext/). Default is package-local.
+    /// Put the spec and client in a shared crate under crates/clients/. Default is package-local.
     #[arg(long)]
     pub shared: bool,
 }
