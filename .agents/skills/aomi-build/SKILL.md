@@ -58,3 +58,7 @@ Run from the project root unless a step says `--package`.
   and `tags` from the fixed list; publish refuses unknown words.
 - Never weaken a `check` to make a stage pass: fix the call instead.
 - Doctor in CI is not set up yet; run it before every publish.
+- `aomi build publish` runs the build scripts of a package's dependencies with
+  the builder key in the environment. Use a builder key that can only publish
+  and promote that publisher's packages, keep it in CI secrets, and pin and
+  review dependencies: their build scripts can read the environment.
