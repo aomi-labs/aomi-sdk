@@ -49,6 +49,12 @@ alloy = [
 ]
 # `svm`: decode unsigned Solana transactions and resolve their lookup tables.
 svm = ["dep:base64", "dep:bs58"]
+# `fixture`: the package fixture format (serde types, JSON Schema, strict matching),
+# shared by the native mock host and the sandbox runner.
+fixture = ["dep:base64", "dep:hmac", "dep:sha2"]
+# `testing`: run a tool natively against a fixture file (`testing::run_fixture!`).
+# Enable it in a package's `[dev-dependencies]`.
+testing = ["fixture", "dep:toml"]
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -78,6 +84,10 @@ tower = { version = "0.5", default-features = false, optional = true }
 # `svm` feature.
 base64 = { workspace = true, optional = true }
 bs58 = { version = "0.5", optional = true }
+
+# `fixture` and `testing` features.
+hmac = { version = "0.12", optional = true }
+toml = { version = "0.8", optional = true, default-features = false, features = ["parse"] }
 
 # Optional deps — pulled in only when the `cli` feature is enabled.
 clap = { version = "4", features = ["derive"], optional = true }

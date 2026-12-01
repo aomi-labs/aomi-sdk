@@ -47,3 +47,12 @@ impl Tool for Price {
 }
 
 aomi_sdk::package!(Price);
+
+#[cfg(test)]
+mod tests {
+    // The host injects the key as `x-api-key`; the fixture checks the header.
+    #[test]
+    fn fixtures() {
+        aomi_sdk::testing::run_fixtures!("fixtures");
+    }
+}

@@ -106,9 +106,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::bindings::aomi::package::types::HostError;
-    use crate::chain::fake::{self, ready};
+    use crate::chain::fake;
     use crate::chain::{self, View};
+    use crate::testing::ready;
 
     const WETH: Address = address!("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2");
 
@@ -172,10 +172,7 @@ mod tests {
             View::Block(5),
             "eth_getTransactionReceipt",
             json!(["0x0000000000000000000000000000000000000000000000000000000000000001"]),
-            Err(HostError {
-                code: "view_unsupported".into(),
-                message: "receipts read latest only".into(),
-            }),
+            Err(err("view_unsupported", "receipts read latest only")),
         );
         let p = chain::evm(1).at(View::Block(5)).provider();
         let e: Error = ready(

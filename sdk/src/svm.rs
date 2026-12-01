@@ -460,8 +460,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::chain::fake::{self, ready};
+    use crate::chain::fake;
     use crate::chain::svm;
+    use crate::testing::ready;
 
     /// A v0 swap as a venue returns it, unsigned: compute budget, then a
     /// Raydium AMM swap whose token program, pool, vaults and market come from

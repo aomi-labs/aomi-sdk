@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::bindings::aomi::package::chain as host;
 
-#[cfg(test)]
-use fake::{evm_read, svm_read};
-#[cfg(not(test))]
+#[cfg(not(target_arch = "wasm32"))]
+use crate::testing::host::{evm_read, svm_read};
+#[cfg(target_arch = "wasm32")]
 use host::{evm_read, svm_read};
 
 pub use host::View;
 
-#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fake;
 #[cfg(feature = "alloy")]
 mod provider;
@@ -138,8 +138,9 @@ impl Svm {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{self, ready};
+    use super::fake;
     use super::*;
+    use crate::testing::ready;
 
     #[test]
     fn helpers_send_their_method_params_and_view() {

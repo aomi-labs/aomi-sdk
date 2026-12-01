@@ -1,0 +1,23 @@
+{
+  "tool": "price",
+  "args": { "ids": ["So11111111111111111111111111111111111111112"] },
+  "secrets": { "JUPITER_API_KEY": "test-key" },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET", "host": "api.jup.ag", "path": "/price/v3",
+        "query": { "ids": "So11111111111111111111111111111111111111112" },
+        "headers": { "x-api-key": "test-key" }
+      },
+      "reply": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": { "So11111111111111111111111111111111111111112": { "usdPrice": 150.25 } }
+      }
+    }
+  ],
+  "expect": { "data": {
+    "prices": { "So11111111111111111111111111111111111111112": { "usdPrice": 150.25 } },
+    "record": 0
+  } }
+}

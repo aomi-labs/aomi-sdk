@@ -25,13 +25,19 @@
 //! aomi_sdk::package!(Price);
 //! ```
 //!
-//! The crate compiles natively too, so tool logic can be unit-tested with
-//! `cargo test`; host imports (`http`, `chain`, `simulation`, `secrets`, `log`) panic when
-//! called outside the sandbox. [`testing::ctx`] builds a call context.
+//! The crate compiles natively too, so tools can be tested with `cargo test`.
+//! Off the sandbox the host imports (`http`, `chain`, `simulation`, `secrets`,
+//! `log`) are served by a mock on the test's thread: with feature `testing`,
+//! `testing::run_fixture!("fixtures/<case>.json")` runs a whole call against a
+//! recorded fixture (the format in `fixture`, the same file the sandbox runs).
+//! Called natively with no mock in place, they panic. [`testing::ctx`] builds a
+//! call context.
 #![allow(async_fn_in_trait)]
 
 pub mod chain;
 mod ctx;
+#[cfg(feature = "fixture")]
+pub mod fixture;
 pub mod http;
 mod outcome;
 pub mod secrets;
@@ -54,7 +60,18 @@ pub mod bindings {
 
 use bindings::aomi::package::types;
 
-pub use bindings::aomi::package::log;
+/// Log lines for the operator (not the model): at most 64 per call, 1 KiB each.
+pub mod log {
+    pub use crate::bindings::aomi::package::log::Level;
+
+    /// Emits one line. Natively it goes to the test's mock host, or stderr.
+    pub fn emit(level: Level, message: &str) {
+        #[cfg(target_arch = "wasm32")]
+        crate::bindings::aomi::package::log::emit(level, message);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::testing::host::log(level, message);
+    }
+}
 pub use ctx::Continuation;
 pub use outcome::Outcome;
 pub use tool::Tool;
@@ -125,7 +142,10 @@ impl From<serde_json::Error> for Error {
 
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::testing::block_on;
     pub use crate::tool::call;
+    #[cfg(target_arch = "wasm32")]
     pub use wstd::runtime::block_on;
 }
 

@@ -11,7 +11,11 @@ use crate::bindings::aomi::package::simulation as host;
 
 /// Runs one simulation; the host allows four per call.
 pub async fn run(request: &Request) -> Result<Report> {
-    Ok(host::run(&request.wit())?.into())
+    #[cfg(target_arch = "wasm32")]
+    let result = host::run(&request.wit());
+    #[cfg(not(target_arch = "wasm32"))]
+    let result = crate::testing::host::simulate(&request.wit());
+    Ok(result?.into())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

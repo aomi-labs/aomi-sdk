@@ -34,5 +34,7 @@ aomi build doctor && aomi build test
 aomi build publish --promote
 ```
 
-Test the tool logic natively with `aomi_sdk::testing`; the examples show the
-pattern.
+Test tools natively with `aomi_sdk::testing`: with feature `testing`,
+`aomi_sdk::testing::run_fixture!("fixtures/<case>.json")` runs a recorded
+fixture case under `cargo test` (see [`sdk/README.md`](./sdk/README.md#fixture-cases));
+the examples show the pattern.

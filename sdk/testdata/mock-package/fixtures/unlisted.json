@@ -1,0 +1,6 @@
+{
+  "tool": "ping",
+  "args": {},
+  "unlisted": ["other.example.com"],
+  "expect": { "refused": "http_host_not_allowed" }
+}

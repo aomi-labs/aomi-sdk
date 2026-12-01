@@ -1,0 +1,453 @@
+//! The mock host against the cases in `testdata/mock-package`, run through a
+//! small test package written the way `package!` writes one.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{Case, run_dir};
+use crate::bindings::Guest;
+use crate::bindings::aomi::package::types::{Manifest as WitManifest, Outcome as WitOutcome};
+use crate::simulation::{self, Call, Read, Status};
+use crate::{
+    Ctx, Family, Outcome, Result, SignRequest, StageTx, Tool, chain, err, http, log, secrets,
+};
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/mock-package");
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct QuoteArgs {
+    amount: String,
+}
+
+struct Quote;
+
+impl Tool for Quote {
+    const NAME: &'static str = "quote";
+    const DESCRIPTION: &'static str = "A keyed quote.";
+    type Args = QuoteArgs;
+
+    async fn run(args: QuoteArgs, _: &Ctx) -> Result<Outcome> {
+        if !secrets::has("API_KEY") {
+            return Err(err("secret_missing", "no API key"));
+        }
+        let reply = http::get("https://api.example.com/v1/quote")
+            .query(&[("amount", args.amount)])
+            .send()
+            .await?;
+        let body: Value = reply.json()?;
+        Ok(Outcome::data(
+            json!({ "price": body["price"], "record": reply.record()? }),
+        ))
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct BalancesArgs {
+    chain_id: u64,
+    address: String,
+    cluster: String,
+    key: String,
+}
+
+struct Balances;
+
+impl Tool for Balances {
+    const NAME: &'static str = "balances";
+    const DESCRIPTION: &'static str = "An EVM and a Solana balance.";
+    type Args = BalancesArgs;
+
+    async fn run(args: BalancesArgs, _: &Ctx) -> Result<Outcome> {
+        let svm = chain::svm(&args.cluster).balance(&args.key).await?;
+        let evm = chain::evm(args.chain_id).balance(&args.address).await?;
+        Ok(Outcome::data(json!({ "evm": evm, "svm": svm["value"] })))
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct ApproveArgs {
+    token: String,
+}
+
+struct Approve;
+
+impl Tool for Approve {
+    const NAME: &'static str = "approve";
+    const DESCRIPTION: &'static str = "A simulated approval.";
+    type Args = ApproveArgs;
+
+    async fn run(args: ApproveArgs, ctx: &Ctx) -> Result<Outcome> {
+        let from = ctx
+            .wallet(Family::Evm)
+            .ok_or_else(|| err("no_wallet", "connect an EVM wallet"))?
+            .address
+            .clone();
+        let mut request = simulation::Request::new(8453, from.clone());
+        request
+            .calls
+            .push(Call::new(&args.token, [0x09, 0x5e, 0xa7, 0xb3]));
+        request.reads.push(Read::Balance(from));
+        let report = simulation::run(&request).await?;
+        let call = &report.calls[0];
+        if call.status != Status::Succeeded {
+            return Err(err("would_revert", "the approval reverts"));
+        }
+        let summary = json!({ "action": "approve", "gas": call.gas_used, "logs": call.logs.len() });
+        Ok(Outcome::prepared(summary)
+            .tx(StageTx::evm(json!({
+                "chain_id": 8453, "to": args.token, "data": "0x095ea7b3", "value": "0"
+            })))
+            .follow_up("status", "check the approval", &json!({ "token": "usdc" })))
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct NoArgs {}
+
+struct StatusTool;
+
+impl Tool for StatusTool {
+    const NAME: &'static str = "status";
+    const DESCRIPTION: &'static str = "Reads the continuation.";
+    const CONTINUATION: bool = true;
+    type Args = NoArgs;
+
+    async fn run(_: NoArgs, ctx: &Ctx) -> Result<Outcome> {
+        let c = ctx.continuation::<Value>()?;
+        Ok(Outcome::data(json!({
+            "commit_state": c.commit_state, "state": c.state, "tx_hash": c.tx_hash
+        })))
+    }
+}
+
+struct Sign;
+
+impl Tool for Sign {
+    const NAME: &'static str = "sign";
+    const DESCRIPTION: &'static str = "A signed order, then a signature request.";
+    type Args = NoArgs;
+
+    async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let query = format!("symbol=BTCUSDT&timestamp={now}");
+        let mac = secrets::hmac_sha256("SIGNER", query.as_bytes())?;
+        let signature: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        let url = format!("https://api.example.com/v1/order?{query}&signature={signature}");
+        let reply = http::post(url)
+            .json(&json!({ "side": "buy", "at": now as u64 }))
+            .send()
+            .await?;
+        let id = reply.json::<Value>()?["id"].clone();
+        log::emit(log::Level::Info, &format!("order {id}"));
+        let request = SignRequest::typed_data(
+            json!({ "primaryType": "Order" }),
+            format!("Sign order {id}"),
+        );
+        Ok(Outcome::sign(json!({ "order": id }), request)
+            .then("status", "after signing", &json!({ "order": id }))
+            .expires_at(1_700_000_000))
+    }
+}
+
+struct Ping;
+
+impl Tool for Ping {
+    const NAME: &'static str = "ping";
+    const DESCRIPTION: &'static str = "One request to the second host.";
+    type Args = NoArgs;
+
+    async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
+        // A refused request: the package swallows the error, the refusal still wins.
+        let status = match http::get("https://other.example.com/ping").send().await {
+            Ok(reply) => reply.status(),
+            Err(_) => 0,
+        };
+        Ok(Outcome::data(json!({ "status": status })))
+    }
+}
+
+struct Reveal;
+
+impl Tool for Reveal {
+    const NAME: &'static str = "reveal";
+    const DESCRIPTION: &'static str = "Leaks a revealed key into its error.";
+    type Args = NoArgs;
+
+    async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
+        let key = secrets::reveal("PRIVATE")?;
+        Err(err("leak", format!("the key is {key}")))
+    }
+}
+
+struct Panics;
+
+impl Tool for Panics {
+    const NAME: &'static str = "panics";
+    const DESCRIPTION: &'static str = "Traps.";
+    type Args = NoArgs;
+
+    async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
+        panic!("boom")
+    }
+}
+
+/// What `package!(..)` generates, without the export.
+struct TestPackage;
+
+impl Guest for TestPackage {
+    fn describe() -> WitManifest {
+        unreachable!("the mock host does not call describe")
+    }
+
+    fn call_tool(name: String, args: String, ctx: Ctx) -> Result<WitOutcome> {
+        use crate::__private::call;
+        crate::__private::block_on(async move {
+            match name.as_str() {
+                "quote" => call::<Quote>(&args, &ctx).await,
+                "balances" => call::<Balances>(&args, &ctx).await,
+                "approve" => call::<Approve>(&args, &ctx).await,
+                "status" => call::<StatusTool>(&args, &ctx).await,
+                "sign" => call::<Sign>(&args, &ctx).await,
+                "ping" => call::<Ping>(&args, &ctx).await,
+                "reveal" => call::<Reveal>(&args, &ctx).await,
+                "panics" => call::<Panics>(&args, &ctx).await,
+                _ => Err(err("unknown_tool", format!("no tool named `{name}`"))),
+            }
+        })
+    }
+}
+
+fn case(name: &str) -> Case {
+    Case::load(DIR, format!("fixtures/{name}.json")).unwrap()
+}
+
+/// Runs `name` after `vary` rewrites its JSON; returns the failure text.
+fn run(name: &str, vary: impl FnOnce(&mut Value)) -> std::result::Result<(), String> {
+    let mut case = case(name);
+    vary(case.json_mut());
+    case.run::<TestPackage>()
+}
+
+#[test]
+fn every_case_in_the_directory_passes() {
+    assert_eq!(run_dir::<TestPackage>(DIR, "fixtures").unwrap(), 7);
+}
+
+#[test]
+fn the_secret_header_and_query_are_injected() {
+    // Without the person slot's value no `key` is appended, so nothing matches.
+    let err = run("quote", |f| {
+        f["secrets"].as_object_mut().unwrap().remove("QUERY_KEY");
+    })
+    .unwrap_err();
+    assert!(err.starts_with("unexpected requests:"), "{err}");
+    // A header the case says must be absent.
+    let err = run("quote", |f| {
+        f["exchanges"][0]["request"]["headers"]["authorization"] = Value::Null;
+    })
+    .unwrap_err();
+    assert!(err.starts_with("unexpected requests:"), "{err}");
+}
+
+#[test]
+fn a_missing_secret_is_the_packages_error() {
+    let err = run("quote", |f| {
+        f["secrets"] = json!({});
+    })
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "expected requests not made: GET api.example.com/v1/quote"
+    );
+    run("quote", |f| {
+        f["secrets"] = json!({});
+        f["exchanges"] = json!([]);
+        f["expect"] = json!({ "error": "secret_missing" });
+    })
+    .unwrap();
+}
+
+#[test]
+fn chain_reads_are_strict() {
+    let err = run("balances", |f| {
+        f["evm_reads"][0]["params"][0] = json!("0x0000000000000000000000000000000000000001");
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("unexpected evm read: chain 8453 eth_getBalance"),
+        "{err}"
+    );
+    assert!(
+        err.contains("expected chain call not made: evm read chain 8453"),
+        "{err}"
+    );
+    let err = run("balances", |f| {
+        f["evm_reads"][0]["view"] = json!({ "block": 5 });
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("view Latest") && err.contains("Block(5)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_chain_outside_the_case_is_refused() {
+    run("balances", |f| {
+        f["args"]["chain_id"] = json!(1);
+        f["evm_reads"] = json!([]);
+        f["expect"] = json!({ "refused": "chain_not_allowed" });
+    })
+    .unwrap();
+    // The refusal fails the call even though the package handled the error.
+    let err = run("balances", |f| {
+        f["args"]["chain_id"] = json!(1);
+        f["evm_reads"] = json!([]);
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("got refusal [chain_not_allowed] chain 1"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_recorded_read_failure_reaches_the_package() {
+    run("balances", |f| {
+        let read = &mut f["svm_reads"][0];
+        read.as_object_mut().unwrap().remove("result");
+        read["error"] = json!("rpc down");
+        f["evm_reads"] = json!([]);
+        f["expect"] = json!({ "error": "chain_read_failed" });
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_simulation_needs_the_sender_in_scope_and_its_whole_request() {
+    let err = run("approve-ready", |f| {
+        f["evm_wallet"] = json!("0x0000000000000000000000000000000000000001");
+        f["simulations"][0]["request"]["from"] =
+            json!("0x0000000000000000000000000000000000000001");
+        f["simulations"][0]["request"]["reads"][0]["balance"] =
+            json!("0x0000000000000000000000000000000000000002");
+    })
+    .unwrap_err();
+    assert!(err.contains("unexpected simulation"), "{err}");
+    let err = run("approve-ready", |f| {
+        f["simulations"][0]["request"]["calls"][0]["value"] = json!("1");
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("unexpected simulation") && err.contains("\"value\":\"1\""),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_different_outcome_names_what_came_back() {
+    let err = run("approve-ready", |f| {
+        f["expect"]["prepared"]["txs"][0]["args"]["value"] = json!("1");
+    })
+    .unwrap_err();
+    assert!(err.starts_with("expected {\"prepared\""), "{err}");
+    assert!(
+        err.contains("got prepared {") && err.contains("\"value\":\"0\""),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_redirect_is_refused_and_recorded() {
+    let err = run("quote", |f| {
+        f["exchanges"][0]["reply"]["status"] = json!(302);
+    })
+    .unwrap_err();
+    assert!(err.contains("got refusal [http_redirect_refused]"), "{err}");
+}
+
+#[test]
+fn records_count_every_reply() {
+    // A second, unrecorded request: the mock answers 501 and the case fails.
+    let err = run("quote", |f| {
+        f["exchanges"][0]["request"]["path"] = json!("/v2/quote");
+    })
+    .unwrap_err();
+    assert!(
+        err.starts_with("unexpected requests:") && err.contains("/v1/quote"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_revealed_key_is_redacted_from_the_error() {
+    let mut case = case("status");
+    *case.json_mut() = json!({
+        "tool": "reveal", "args": {}, "secrets": { "PRIVATE": "hunter2" },
+        "expect": { "error": "other" }
+    });
+    let err = case.run::<TestPackage>().unwrap_err();
+    assert!(
+        err.contains("[leak] the key is [redacted]") && !err.contains("hunter2"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_panic_is_a_trap() {
+    let mut case = case("status");
+    *case.json_mut() =
+        json!({ "tool": "panics", "args": {}, "expect": { "refused": "package_trap" } });
+    case.run::<TestPackage>().unwrap();
+}
+
+#[test]
+fn the_continuation_reaches_the_tool() {
+    let err = run("status", |f| {
+        f["continuation"]["commit_state"] = json!("expired");
+    })
+    .unwrap_err();
+    assert!(err.contains("\"commit_state\":\"expired\""), "{err}");
+}
+
+#[test]
+fn bad_args_are_the_packages_error() {
+    run("quote", |f| {
+        f["args"] = json!({ "amount": 5 });
+        f["exchanges"] = json!([]);
+        f["expect"] = json!({ "error": "invalid_args" });
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_queued_chain_fake_still_works_without_a_fixture() {
+    use crate::chain::View;
+    use crate::testing::{chain as fake, ready};
+    fake::evm(
+        1,
+        View::Latest,
+        "eth_blockNumber",
+        json!([]),
+        Ok(json!("0x10")),
+    );
+    assert_eq!(ready(chain::evm(1).block_number()).unwrap(), json!("0x10"));
+    fake::evm(
+        1,
+        View::Block(3),
+        "eth_getTransactionReceipt",
+        json!(["0x01"]),
+        Err(err("view_unsupported", "receipts read latest only")),
+    );
+    let e = ready(chain::evm(1).at(View::Block(3)).receipt("0x01")).unwrap_err();
+    assert_eq!(e.code, "view_unsupported");
+    fake::done();
+}
+
+#[test]
+#[should_panic(expected = "host import `wasi:http` called outside the sandbox")]
+fn http_without_a_mock_panics_with_a_pointer() {
+    let _ = crate::testing::block_on(http::get("https://api.example.com/").send());
+}

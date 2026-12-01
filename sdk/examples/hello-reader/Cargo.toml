@@ -14,3 +14,6 @@ aomi-sdk.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+aomi-sdk = { workspace = true, features = ["testing"] }

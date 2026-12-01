@@ -3,7 +3,14 @@
 //! the host into requests to the slot's hosts.
 
 use crate::Result;
+#[cfg(target_arch = "wasm32")]
 use crate::bindings::aomi::package::secrets as host;
+
+/// Natively the slots come from the test's mock host.
+#[cfg(not(target_arch = "wasm32"))]
+mod host {
+    pub(crate) use crate::testing::host::{has_secret as has, hmac_sha256, reveal};
+}
 
 /// True if the slot is declared and has a value for this call.
 pub fn has(slot: &str) -> bool {

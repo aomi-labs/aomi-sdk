@@ -1,0 +1,670 @@
+{
+  "$defs": {
+    "Continuation": {
+      "additionalProperties": false,
+      "description": "The call's `ctx.continuation`.",
+      "properties": {
+        "commit_id": {
+          "type": "string"
+        },
+        "commit_state": {
+          "type": "string"
+        },
+        "signature": {
+          "description": "A confirmed signature request's signature (EVM 0x hex).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_tx_id": {
+          "description": "The staged transaction the follow-up belongs to, for a batch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "The package's state from the follow-up's `data`."
+        },
+        "tx_hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "commit_id",
+        "state",
+        "commit_state"
+      ],
+      "type": "object"
+    },
+    "EvmRead": {
+      "additionalProperties": false,
+      "description": "A recorded `evm-read`: the case's agent chains include `chain_id`.",
+      "properties": {
+        "at": {
+          "description": "The block it says it was served at.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "chain_id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "description": "A failed read, reported to the package as `chain_read_failed`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": {
+          "description": "The exact JSON-RPC params the guest sends."
+        },
+        "result": {
+          "description": "The JSON-RPC `result`; exactly one of `result` and `error`."
+        },
+        "view": {
+          "$ref": "#/$defs/View"
+        }
+      },
+      "required": [
+        "chain_id",
+        "view",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    "Exchange": {
+      "additionalProperties": false,
+      "properties": {
+        "reply": {
+          "$ref": "#/$defs/Reply"
+        },
+        "request": {
+          "$ref": "#/$defs/Request"
+        }
+      },
+      "required": [
+        "request",
+        "reply"
+      ],
+      "type": "object"
+    },
+    "Expect": {
+      "description": "The call's expected result.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A `data` outcome with exactly this value.",
+          "properties": {
+            "data": true
+          },
+          "required": [
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `prepared` outcome: `{summary, txs: [{stage, args, evidence, follow_up}]}`,\n`stage` being the WIT name (`evm-stage-tx`), and `evidence` and\n`follow_up` (`{tool, note, data}`) omitted when absent.",
+          "properties": {
+            "prepared": true
+          },
+          "required": [
+            "prepared"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A `sign` outcome: `{summary, request, then: {tool, note, state}}`;\n`request` is `{typed_data, description}`, `{personal, description,\ndomain, request_kind}` or `{svm_message, description, domain, kind}`,\nand `then.expires_at` is omitted when absent.",
+          "properties": {
+            "sign": true
+          },
+          "required": [
+            "sign"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The package's own error with this code.",
+          "properties": {
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A host refusal with this code (CONTRACT §9).",
+          "properties": {
+            "refused": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "refused"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Reply": {
+      "additionalProperties": false,
+      "description": "The recorded upstream reply. A string body is sent as is, any other JSON\nvalue serialized.",
+      "properties": {
+        "body": true,
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "status": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "body"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "additionalProperties": false,
+      "description": "What the package must send. Path and query are compared as sent (encoded),\nafter the host injected secret slots.",
+      "properties": {
+        "any": {
+          "description": "JSON pointers into `body` whose sent value is not compared (a clock\nreading such as a deadline); each must still be present.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "body": {
+          "description": "A JSON body; absent means no body."
+        },
+        "header_signed_by": {
+          "description": "A header-signed request (`lmts-*`): the secret slot (base64 key) whose\nHMAC-SHA256 the `lmts-signature` header must equal, as base64, over\n`{lmts-timestamp}\\n{METHOD}\\n{path and query}\\n{body}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Headers the request must carry (a string) or must not carry (null), by\nlowercase name; other headers are not checked.",
+          "type": "object"
+        },
+        "host": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "query": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "raw_query": {
+          "description": "The exact query string after `?` (order and encoding), in place of `query`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signed_by": {
+          "description": "A signed Binance-style request: the secret slot (from the case's\n`secrets`) whose HMAC-SHA256 the query's trailing `signature` must\nequal, as hex, over the literal query bytes before `&signature=`. The\n`timestamp` must be digits; `signature` and `timestamp` are left out of\nthe `query` comparison.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "method",
+        "host",
+        "path"
+      ],
+      "type": "object"
+    },
+    "SimCall": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "description": "0x hex calldata.",
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Wei as a decimal string; empty means zero.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "to",
+        "data"
+      ],
+      "type": "object"
+    },
+    "SimLog": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "data": {
+          "default": "",
+          "description": "0x hex data.",
+          "type": "string"
+        },
+        "topics": {
+          "default": [],
+          "description": "0x hex topics.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
+    "SimOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "gas_used": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "logs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SimLog"
+          },
+          "type": "array"
+        },
+        "return_data": {
+          "default": "",
+          "description": "0x hex.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SimStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "SimRead": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "call": {
+              "$ref": "#/$defs/SimCall"
+            }
+          },
+          "required": [
+            "call"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "balance": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "balance"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SimReadResult": {
+      "description": "One result of a simulation's `reads`: hex return data or an error text.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ok": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "err": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "err"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SimRequest": {
+      "additionalProperties": false,
+      "description": "The `simulation.run` request a recorded result answers. Addresses and hex\ncompare case-insensitively.",
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/SimCall"
+          },
+          "type": "array"
+        },
+        "chain_id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "from": {
+          "type": "string"
+        },
+        "prefix": {
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "reads": {
+          "items": {
+            "$ref": "#/$defs/SimRead"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "chain_id",
+        "from"
+      ],
+      "type": "object"
+    },
+    "SimResult": {
+      "additionalProperties": false,
+      "properties": {
+        "block": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "block_hash": {
+          "type": "string"
+        },
+        "calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SimOutcome"
+          },
+          "type": "array"
+        },
+        "reads": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SimReadResult"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "block",
+        "block_hash"
+      ],
+      "type": "object"
+    },
+    "SimStatus": {
+      "enum": [
+        "succeeded",
+        "reverted",
+        "halted",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "Simulation": {
+      "additionalProperties": false,
+      "description": "A recorded `simulation.run`: the request it answers and its result.",
+      "properties": {
+        "request": {
+          "$ref": "#/$defs/SimRequest"
+        },
+        "result": {
+          "$ref": "#/$defs/SimResult"
+        }
+      },
+      "required": [
+        "request",
+        "result"
+      ],
+      "type": "object"
+    },
+    "SvmRead": {
+      "additionalProperties": false,
+      "description": "A recorded `svm-read`: the case's agent chains include `cluster`.",
+      "properties": {
+        "at": {
+          "description": "The slot it says it was served at.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cluster": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "params": true,
+        "result": true
+      },
+      "required": [
+        "cluster",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    "View": {
+      "description": "The state an EVM read asks for: `\"latest\"`, `{\"block\": n}` or\n`{\"staged\": [ids]}`.",
+      "oneOf": [
+        {
+          "enum": [
+            "latest"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "block": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "block"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "staged": {
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "staged"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One case: a tool call, what it must ask of the host, and its outcome.",
+  "properties": {
+    "$schema": {
+      "description": "A JSON Schema reference for editors; not read.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "args": true,
+    "continuation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Continuation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The continuation the host resolved, for a tool that declared `continuation`."
+    },
+    "evm_reads": {
+      "description": "Recorded EVM chain reads, matched on chain, view, method and exact\nparams; each answers one call. Every chain named here (and in\n`svm_reads` and `simulations`) is one of the agent's chains for the case.",
+      "items": {
+        "$ref": "#/$defs/EvmRead"
+      },
+      "type": "array"
+    },
+    "evm_wallet": {
+      "description": "EVM wallet address in the call's scope, when the tool needs one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "exchanges": {
+      "description": "Expected requests with their recorded replies, matched in any order;\neach answers once.",
+      "items": {
+        "$ref": "#/$defs/Exchange"
+      },
+      "type": "array"
+    },
+    "expect": {
+      "$ref": "#/$defs/Expect"
+    },
+    "secrets": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Dummy secret slot values the host supplies, by slot name.",
+      "type": "object"
+    },
+    "simulations": {
+      "description": "Recorded `simulation.run` results, each matched on its whole request.",
+      "items": {
+        "$ref": "#/$defs/Simulation"
+      },
+      "type": "array"
+    },
+    "svm_reads": {
+      "description": "Recorded SVM reads, matched on cluster, method and exact params.",
+      "items": {
+        "$ref": "#/$defs/SvmRead"
+      },
+      "type": "array"
+    },
+    "svm_wallet": {
+      "description": "SVM wallet address in the call's scope, when the tool needs one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tool": {
+      "description": "The short tool name.",
+      "type": "string"
+    },
+    "unlisted": {
+      "description": "Hosts taken off the package's allowlist for this case.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "version": {
+      "description": "The format version; absent means 1.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "tool",
+    "args",
+    "expect"
+  ],
+  "title": "Aomi package fixture (format 1)",
+  "type": "object"
+}

@@ -7,7 +7,9 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use wstd::http::{Body, Client, Method, Request};
+use wstd::http::Method;
+#[cfg(target_arch = "wasm32")]
+use wstd::http::{Body, Client, Request};
 
 pub use wstd::http::HeaderMap;
 
@@ -100,6 +102,19 @@ impl RequestBuilder {
         if let Some(e) = self.error {
             return Err(e);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        return crate::testing::host::http(crate::testing::host::Outbound {
+            method: self.method.as_str().to_owned(),
+            url: self.url,
+            headers: self.headers,
+            body: self.body,
+        });
+        #[cfg(target_arch = "wasm32")]
+        self.send_wasi().await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn send_wasi(self) -> Result<Response> {
         let mut request = Request::builder().method(self.method).uri(&self.url);
         for (name, value) in &self.headers {
             request = request.header(name, value);
@@ -131,6 +146,7 @@ impl RequestBuilder {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 fn failed(e: wstd::http::Error) -> Error {
     err("http_failed", format!("{e:#}"))
 }

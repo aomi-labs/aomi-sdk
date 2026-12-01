@@ -1,0 +1,20 @@
+{
+  "tool": "sign",
+  "args": {},
+  "secrets": { "SIGNER": "s3cret" },
+  "exchanges": [
+    {
+      "request": { "method": "POST", "host": "api.example.com", "path": "/v1/order",
+                   "query": { "symbol": "BTCUSDT" }, "signed_by": "SIGNER",
+                   "body": { "side": "buy", "at": 0 }, "any": ["/at"] },
+      "reply": { "status": 200, "body": { "id": 7 } }
+    }
+  ],
+  "expect": {
+    "sign": {
+      "summary": { "order": 7 },
+      "request": { "typed_data": { "primaryType": "Order" }, "description": "Sign order 7" },
+      "then": { "tool": "status", "note": "after signing", "state": { "order": 7 }, "expires_at": 1700000000 }
+    }
+  }
+}

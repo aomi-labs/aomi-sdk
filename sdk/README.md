@@ -97,10 +97,53 @@ cargo build -p hello-reader --target wasm32-wasip2 --release
 cargo test -p aomi-sdk
 ```
 
-The crate compiles natively, so tool logic is unit-tested with `cargo test`.
-Host imports (`http`, `chain`, `secrets`, `log`) panic outside the sandbox;
+The crate compiles natively, so tools are tested with `cargo test`.
 `testing::ctx()` builds a call context and `testing::reply(status, headers,
 body)` an HTTP reply to decode.
+
+### Fixture cases
+
+A fixture (`packages/<name>/fixtures/<case>.json`) is one tool call: its
+arguments, the HTTP exchanges, chain reads and simulations it must make with
+their recorded replies, and its exact outcome (`data`, `prepared`, `sign`,
+`error` or a host refusal). The format is `aomi_sdk::fixture` (feature
+`fixture`), version 1, with its JSON Schema in
+[`schema/fixture-v1.schema.json`](./schema/fixture-v1.schema.json). The same
+file runs natively under `cargo test` and as the compiled component in the real
+sandbox (`aomi build test`).
+
+With feature `testing` in the package's dev-dependencies, a case is one line:
+
+```toml
+[dev-dependencies]
+aomi-sdk = { version = "8", features = ["testing"] }
+```
+
+```rust
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn price() {
+        aomi_sdk::testing::run_fixture!("fixtures/price.json");
+    }
+
+    #[test]
+    fn every_fixture() {
+        aomi_sdk::testing::run_fixtures!("fixtures");
+    }
+}
+```
+
+The tool runs through the crate's `package!`, and a mock host answers its host
+imports from the file with the sandbox's per-call checks: the `[network]
+hosts` allowlist (minus the case's `unlisted`), secret injection into headers
+and queries, `aomi-record` numbers, refused redirects, the chain scope and
+allowed read methods, simulation senders, and the request, read and
+simulation limits. It is strict: a request or read no recorded reply matches,
+and a reply left unused, fail the case. Pacing, the timeout and the memory cap
+run only in the sandbox. `testing::Case` loads a case for a test that varies
+it first; `testing::chain` queues chain reads for a test without a file.
+Outside a mock, `http`, `simulation` and `secrets` panic.
 
 ## Generated clients
 

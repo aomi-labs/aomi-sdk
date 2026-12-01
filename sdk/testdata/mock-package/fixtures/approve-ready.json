@@ -1,0 +1,30 @@
+{
+  "tool": "approve",
+  "args": { "token": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+  "evm_wallet": "0x00000000219ab540356cBB839Cbe05303d7705Fa",
+  "simulations": [
+    {
+      "request": {
+        "chain_id": 8453, "from": "0x00000000219ab540356cbb839cbe05303d7705fa",
+        "calls": [{ "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "data": "0x095EA7B3" }],
+        "reads": [{ "balance": "0x00000000219ab540356cbb839cbe05303d7705fa" }]
+      },
+      "result": {
+        "block": 9, "block_hash": "0xab",
+        "calls": [{ "status": "succeeded", "return_data": "0x01", "gas_used": 46000,
+                    "logs": [{ "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "topics": ["0x8c5b"], "data": "0x" }] }],
+        "reads": [{ "ok": "0x10" }]
+      }
+    }
+  ],
+  "expect": {
+    "prepared": {
+      "summary": { "action": "approve", "gas": 46000, "logs": 1 },
+      "txs": [
+        { "stage": "evm-stage-tx",
+          "args": { "chain_id": 8453, "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "data": "0x095ea7b3", "value": "0" },
+          "follow_up": { "tool": "status", "note": "check the approval", "data": { "token": "usdc" } } }
+      ]
+    }
+  }
+}

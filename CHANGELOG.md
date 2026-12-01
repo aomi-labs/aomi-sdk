@@ -24,6 +24,19 @@
   `Response::record()` reads the host's `aomi-record` header), `secrets`,
   `chain`, `log`.
 - `http::{put, patch, delete}` and `testing::reply` for native decoding tests.
+- `fixture` (feature `fixture`): the package fixture format, version 1, as
+  public serde types with a JSON Schema (`fixture::schema()`, committed as
+  `sdk/schema/fixture-v1.schema.json`), and the strict matching both runners
+  share (`Replies`, `Exchanges`, `Expect::check`, `verdict`). The existing
+  fixture files of the packages repository read unchanged and losslessly.
+- A native mock host in `testing` (feature `testing`): `cargo test` runs a
+  tool through `package!` against a fixture file, its host imports (`http`,
+  chain reads, simulation, secrets, log) answered from the file with the
+  sandbox's per-call checks and the same strict semantics.
+  `testing::run_fixture!("fixtures/<case>.json")` checks one case,
+  `testing::run_fixtures!("fixtures")` a folder, `testing::Case` a varied one.
+- `testing::chain` (the queued chain-read fake, now public), `testing::ready`
+  and `testing::block_on`.
 - `aomi-progenitor-impl` and `aomi-progenitor-client`: a progenitor 0.14 fork
   whose generated clients send through `aomi_sdk::http`, compile for
   `wasm32-wasip2` and keep each reply's status, headers and record number.
