@@ -69,12 +69,6 @@
             "null"
           ]
         },
-        "contract": {
-          "description": "The package contract version.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
         "description": {
           "description": "One line for the Library card.",
           "type": "string"
@@ -114,11 +108,17 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "world": {
+          "description": "The `aomi:package` world version the package is built against: 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
         "description",
-        "contract"
+        "world"
       ],
       "type": "object"
     },
