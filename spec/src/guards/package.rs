@@ -247,8 +247,8 @@ impl PackageGuards {
                 "evaluator {}: deployments must be EVM rows of the same evaluator",
                 evaluator.id
             );
-            catalogue
-                .deployments(&evaluator.id, &evaluator.deployments)
+            SupportedAction::check_deployments(&evaluator.id, &evaluator.deployments)
+                .and_then(|()| catalogue.deployments(&evaluator.id, &evaluator.deployments))
                 .map_err(|e| anyhow::anyhow!("evaluator {}: {e}", evaluator.id))?;
         }
         let mut ids = BTreeSet::new();
@@ -309,5 +309,58 @@ impl PackageGuards {
             SvmAction::check_rows(rows)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::guards::EvaluatorIds;
+
+    fn deployment(hash: Option<&str>) -> serde_json::Value {
+        let mut row = json!({
+            "protocol": "aave", "action": "supply", "chainId": 8453,
+            "target": "0x1111111111111111111111111111111111111111",
+            "selector": "617ba037", "minWords": 4, "recipientWords": [],
+            "skillId": "aave", "guardId": "evm/aave/supply",
+        });
+        if let Some(hash) = hash {
+            row["deploymentCodeHash"] = json!(hash);
+        }
+        row
+    }
+
+    fn parse(rows: Vec<serde_json::Value>) -> anyhow::Result<PackageGuards> {
+        let file = json!({ "evaluators": [{ "id": "evm/aave", "deployments": rows }] });
+        PackageGuards::parse(file.to_string().as_bytes(), &EvaluatorIds)
+    }
+
+    /// F2 should-fix 1: a deployment's own faults fail a local check too;
+    /// only the comparison with built-in rows waits for publish.
+    #[test]
+    fn deployments_are_checked_without_the_catalogue() {
+        let hash = format!("0x{}", "ab".repeat(32));
+        parse(vec![deployment(Some(&hash))]).unwrap();
+        let refused = |rows| format!("{:#}", parse(rows).err().unwrap());
+        assert!(refused(vec![deployment(None)]).contains("guard_deployment_identity_required"));
+        let zero = format!("0x{}", "00".repeat(32));
+        assert!(
+            refused(vec![deployment(Some(&zero))]).contains("guard_deployment_code_hash_invalid")
+        );
+        let twice = vec![deployment(Some(&hash)), deployment(Some(&hash))];
+        assert!(refused(twice).contains("guard_registry_duplicate"));
+        let mut bad = deployment(Some(&hash));
+        bad["target"] = json!("0x12");
+        assert!(!refused(vec![bad]).is_empty());
+        let many = (0..129u64)
+            .map(|i| {
+                let mut row = deployment(Some(&hash));
+                row["target"] = json!(format!("0x{i:040x}"));
+                row
+            })
+            .collect();
+        assert!(refused(many).contains("guard_deployment_descriptors_invalid"));
     }
 }

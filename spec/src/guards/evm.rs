@@ -84,6 +84,37 @@ impl SupportedAction {
     }
 }
 
+impl SupportedAction {
+    /// What a package's extra deployments of builtin evaluator `evaluator`
+    /// meet on their own, with no built-in rows: 1 to 128 rows, the
+    /// [`check_rows`](Self::check_rows) rules, no repeated deployment and
+    /// a pinned code hash on each. The host then compares each row with
+    /// its built-in ones ([`Catalogue::deployments`](super::Catalogue::deployments)).
+    pub fn check_deployments(evaluator: &str, rows: &[Self]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !evaluator.is_empty() && !rows.is_empty() && rows.len() <= 128,
+            "guard_deployment_descriptors_invalid"
+        );
+        Self::check_rows(rows)?;
+        let mut registered = std::collections::HashSet::new();
+        for row in rows {
+            anyhow::ensure!(
+                registered.insert((
+                    row.chain_id,
+                    row.target.to_ascii_lowercase(),
+                    row.selector.to_ascii_lowercase()
+                )),
+                "guard_deployment_duplicate"
+            );
+            anyhow::ensure!(
+                row.deployment_code_hash.is_some(),
+                "guard_deployment_identity_required"
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentDescriptors {

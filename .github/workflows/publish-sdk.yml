@@ -27,6 +27,6 @@ jobs:
       # aomi-sdk depends on aomi-sdk-macros and aomi-progenitor-impl, and
       # aomi-progenitor-client depends on aomi-sdk; cargo publishes them in that order.
       - name: Publish aomi-sdk-macros, aomi-progenitor-impl, aomi-sdk, aomi-progenitor-client
-        run: cargo publish -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client
+        run: cargo publish --locked -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

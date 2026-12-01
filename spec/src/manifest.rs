@@ -19,6 +19,8 @@ use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
 pub(crate) const MANIFEST: &str = "aomi.toml";
 pub(crate) const COMPONENT: &str = "package.wasm";
+/// `[package] world` before SDK 8: read in stored releases only.
+pub(crate) const OLD_WORLD: &str = "contract";
 
 #[derive(Clone, Debug)]
 pub struct PackageManifest {
@@ -30,6 +32,10 @@ pub struct PackageManifest {
     pub icon: Option<String>,
     /// `[package] world`: the `aomi:package` world version.
     pub world: u32,
+    /// Written as `[package] contract`, the name before SDK 8: a stored
+    /// release (row or bundle) still reads, unchanged; packing and the
+    /// release check refuse it, so nothing new is written so.
+    pub old_world_key: bool,
     /// Chain words from [`CHAINS`]; `None` for a chain-neutral package.
     pub chains: Option<Vec<String>>,
     /// Words from [`TAGS`].
@@ -143,7 +149,19 @@ impl PackageManifest {
 
     fn read(value: toml::Value) -> Result<Self, ReleaseRejection> {
         let invalid = |e: toml::de::Error| invalid(format!("{MANIFEST}: {e}"));
-        let Card { package, onchain } = value.clone().try_into().map_err(invalid)?;
+        // A release stored before SDK 8 names `world` `contract`; its row
+        // and bundle keep that spelling, so the digest and the row match.
+        let mut card = value.clone();
+        let old = card
+            .get_mut("package")
+            .and_then(toml::Value::as_table_mut)
+            .filter(|p| p.contains_key(OLD_WORLD) && !p.contains_key("world"))
+            .map(|p| {
+                let world = p[OLD_WORLD].clone();
+                p.insert("world".into(), world);
+            })
+            .is_some();
+        let Card { package, onchain } = card.try_into().map_err(invalid)?;
         if let Some(label) = onchain.keys().find(|l| !is_name(l) || *l == "wallet") {
             return Err(self::invalid(format!(
                 "[onchain.{label}] the label must be [a-z0-9-] and not wallet"
@@ -165,6 +183,7 @@ impl PackageManifest {
             description: package.description,
             icon: package.icon,
             world: package.world,
+            old_world_key: old,
             chains,
             tags: package.tags,
             skills: package.skills,
@@ -227,6 +246,18 @@ impl PackageManifest {
             .into_iter()
             .chain(self.skills.iter().map(|skill| skill.path.as_str()))
             .chain(self.guards.as_deref())
+    }
+
+    /// Refuses the pre-SDK 8 `[package] contract`: what is packed or
+    /// published now says `world`. Only stored releases read it.
+    pub(crate) fn new_release(&self) -> Result<(), ReleaseRejection> {
+        match self.old_world_key {
+            true => Err(invalid(format!(
+                "[package] {OLD_WORLD} is the name before SDK 8; write world = {}",
+                self.world
+            ))),
+            false => Ok(()),
+        }
     }
 
     /// Checks the file alone and then against the bundle's `members`, which

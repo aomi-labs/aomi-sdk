@@ -4,7 +4,9 @@
 .DS_Store
 .env
 .env.*
+# One lockfile: the workspace's, which `aomi-build-core` builds with --locked.
 **/Cargo.lock
+!/Cargo.lock
 
 # Claude Code worktrees (transient, must never be committed)
 .claude/worktrees/

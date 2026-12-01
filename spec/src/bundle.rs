@@ -202,6 +202,7 @@ impl Bundle {
         };
         let toml = read(MANIFEST)?;
         let manifest = PackageManifest::parse(manifest_text(&toml)?)?;
+        manifest.new_release()?;
         let mut members = BTreeMap::from([(MANIFEST.to_owned(), toml)]);
         let optional = manifest.optional();
         for path in manifest.members() {
@@ -439,12 +440,14 @@ impl Bundle {
     /// The release check: compiles the component within [`COMPILE_LIMIT`],
     /// links it, runs and validates `describe()`, and returns the release row
     /// of `publisher`'s package with the loaded module. A text-only package
-    /// has no tools.
+    /// has no tools. A manifest still saying `contract` for `world` is
+    /// refused: only a stored release reads that way ([`Bundle::open`]).
     pub async fn check(
         &self,
         sandbox: &Sandbox,
         publisher: &str,
     ) -> Result<CheckedRelease, ReleaseRejection> {
+        self.manifest.new_release()?;
         let (contract, tools, module) = match self.wasm() {
             Some(wasm) => {
                 let marked = self.compiled_descriptor(wasm)?;
@@ -831,6 +834,88 @@ mod tests {
             tool.schema["required"],
             json!(["transfer"]),
             "the guest's own"
+        );
+    }
+
+    /// The hello-reader example as a release stored before SDK 8 was
+    /// written: `[package] contract = 1`, canonical bytes.
+    fn old_hello() -> Vec<u8> {
+        let fixtures = Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../sandbox/tests/fixtures"
+        ));
+        let toml = std::fs::read_to_string(fixtures.join("hello_reader.aomi.toml"))
+            .unwrap()
+            .replace("world = 1", "contract = 1");
+        let members = BTreeMap::from([
+            (MANIFEST.to_owned(), toml.into_bytes()),
+            (
+                "icon.svg".to_owned(),
+                std::fs::read(fixtures.join("icon.svg")).unwrap(),
+            ),
+            (
+                COMPONENT.to_owned(),
+                std::fs::read(fixtures.join("hello_reader.wasm")).unwrap(),
+            ),
+        ]);
+        encode(&members).unwrap()
+    }
+
+    /// F2 blocker 1: a release published before the `world` rename reloads
+    /// from its row and its immutable bundle (a cold bind, or promoting it
+    /// back), with the same digest and row JSON, and its component loads
+    /// with its tools.
+    #[tokio::test]
+    async fn an_old_release_reloads_and_rolls_back() {
+        let bytes = old_hello();
+        let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
+        assert_eq!(bundle.digest(), sha256(&bytes));
+        assert_eq!(bundle.bytes(), bytes.as_slice());
+        let manifest = bundle.manifest();
+        assert_eq!((manifest.world, manifest.old_world_key), (1, true));
+        assert_eq!(manifest.json["package"]["contract"], json!(1));
+        assert!(manifest.json["package"].get("world").is_none());
+
+        // The runtime reads the row, then loads the component by digest.
+        let row = PackageManifest::stored(&manifest.json).unwrap();
+        assert_eq!(row.json, manifest.json);
+        assert_eq!(row.world, 1);
+        let sandbox = Sandbox::new().unwrap();
+        let name = row.config.package.name.clone();
+        let module = PackageModule::new(&sandbox, bundle.wasm().unwrap(), row.config, name)
+            .await
+            .unwrap();
+        assert!(!module.manifest().tools.is_empty());
+        // Re-storing the same bytes (a lost blob put back) still opens.
+        let again = Bundle::from_tar(&bytes, &EvaluatorIds).unwrap();
+        assert_eq!(again.digest(), bundle.digest());
+    }
+
+    /// Nothing new is written with `contract`: packing and the release
+    /// check (publish) refuse it.
+    #[tokio::test]
+    async fn a_new_release_says_world() {
+        let bundle = Bundle::open(old_hello(), &EvaluatorIds).unwrap();
+        let refused = bundle
+            .check(&Sandbox::new().unwrap(), "local")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, RejectionCode::ManifestInvalid);
+        assert_eq!(
+            refused.message,
+            "[package] contract is the name before SDK 8; write world = 1"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let members = read_tar(&old_hello(), false).unwrap();
+        for (path, data) in &members {
+            std::fs::write(dir.path().join(path), data).unwrap();
+        }
+        let refused = Bundle::pack(dir.path(), None, &EvaluatorIds).err().unwrap();
+        assert_eq!(
+            refused.message,
+            "[package] contract is the name before SDK 8; write world = 1"
         );
     }
 }
