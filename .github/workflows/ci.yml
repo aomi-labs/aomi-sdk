@@ -38,6 +38,12 @@ jobs:
       - name: Clippy (native)
         run: cargo clippy --workspace --all-targets --all-features -- -Dwarnings
 
+      # The rule crates without wasmtime: what aomi-guards and aomi-model build on.
+      - name: Clippy (aomi-spec and aomi-sandbox without default features)
+        run: |
+          cargo clippy -p aomi-spec --no-default-features --all-targets -- -Dwarnings
+          cargo clippy -p aomi-sandbox --no-default-features --lib -- -Dwarnings
+
       - name: Clippy (wasm32-wasip2)
         run: cargo clippy -p aomi-sdk -p hello-reader -p keyed-header --target wasm32-wasip2 -- -Dwarnings
 
@@ -49,4 +55,4 @@ jobs:
         run: cargo build -p aomi-sdk -p hello-reader -p keyed-header -p aomi-progenitor-client -p aomi-progenitor-fixture --target wasm32-wasip2
 
       - name: Package the published crates (dry run)
-        run: cargo publish --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client
+        run: cargo publish --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-idl -p aomi-sandbox -p aomi-spec

@@ -1,0 +1,98 @@
+//! Runs Aomi packages: WASM components built against `aomi:package@1.0.0`
+//! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
+//! limits; every import of the world is linked here, and the backend supplies
+//! secret values, chain reads and simulations through [`HostServices`].
+//!
+//! Without the default `runtime` feature the crate holds only the `aomi.toml`
+//! config types, the limits and the error codes.
+
+mod config;
+mod error;
+#[cfg(feature = "runtime")]
+mod host;
+#[cfg(feature = "runtime")]
+mod http;
+mod limits;
+#[cfg(feature = "runtime")]
+mod sandbox;
+
+pub use config::{
+    Capabilities, Family, LimitsConfig, Network, Pace, PackageConfig, PackageInfo, Rate,
+    SecretEncoding, SecretOwner, SecretSlot, SignatureCapability, SignatureDomain, SignatureKind,
+    ToolConfig,
+};
+pub use error::{Error, ErrorCode};
+
+/// The `aomi:package` world version this host runs (`[package] world` in
+/// `aomi.toml`, `contract` in the WIT manifest).
+pub const WORLD: u32 = 1;
+
+#[cfg(feature = "runtime")]
+pub use http::HttpRecord;
+pub use limits::Limits;
+#[cfg(feature = "runtime")]
+pub use sandbox::{CallOutput, PackageModule, Sandbox};
+
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::chain::{ReadReply, View};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::simulation::{SimRequest, SimResult};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::types::{CallContext, Chain, Manifest, Outcome, ToolError};
+
+/// Host bindings for the `%package` world.
+#[cfg(feature = "runtime")]
+pub mod bindings {
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "%package",
+        imports: { default: async },
+        exports: { default: async },
+        with: {
+            "wasi:http": wasmtime_wasi_http::p2::bindings::http,
+            "wasi:io": wasmtime_wasi::p2::bindings::io,
+            "wasi:clocks": wasmtime_wasi::p2::bindings::clocks,
+            "wasi:random": wasmtime_wasi::p2::bindings::random,
+            "wasi:cli": wasmtime_wasi::p2::bindings::cli,
+        },
+    });
+}
+
+/// What the backend provides to a call. One value per call, so it can carry the
+/// call's thread and wallet scope (for `staged` views and simulation prefixes).
+/// An `Err` reaches the package as is: `chain_read_failed` for a backend
+/// failure, or the §5 refusal (`view_unsupported`, `chain_not_allowed`) the
+/// backend's own checks reached.
+#[cfg(feature = "runtime")]
+#[async_trait::async_trait]
+pub trait HostServices: Send + Sync {
+    /// The slot's value, or `None` when it has none. Asked lazily, at most once
+    /// per slot per call.
+    async fn secret(
+        &self,
+        package: &str,
+        slot: &str,
+        owner: SecretOwner,
+        account_id: Option<&str>,
+    ) -> Option<String>;
+
+    /// One allowlisted EVM read, after the sandbox's checks.
+    async fn evm_read(
+        &self,
+        chain_id: u64,
+        view: &View,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<ReadReply, Error>;
+
+    /// One allowlisted Solana read at latest state.
+    async fn svm_read(
+        &self,
+        cluster: &str,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> Result<ReadReply, Error>;
+
+    /// One stateless simulation, after the sandbox's checks.
+    async fn simulate(&self, request: &SimRequest) -> Result<SimResult, Error>;
+}

@@ -1,0 +1,424 @@
+//! The part of `aomi.toml` (CONTRACT.md §8) the host enforces: the sandbox's
+//! keys and `[tools]`, which dispatch reads. Other keys (description, icon,
+//! skills, guards) are ignored when parsing.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::{Error, ErrorCode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretOwner {
+    Builder,
+    Person,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SecretEncoding {
+    #[default]
+    Utf8,
+    Base64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    Evm,
+    Svm,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignatureKind {
+    EvmTypedData,
+    EvmMessage,
+    SvmMessage,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct PackageConfig {
+    pub package: PackageInfo,
+    #[serde(default)]
+    pub secrets: Vec<SecretSlot>,
+    #[serde(default)]
+    pub network: Network,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    #[serde(default)]
+    pub limits: LimitsConfig,
+    /// `[tools.<name>]`, by the tool's short name.
+    #[serde(default)]
+    pub tools: BTreeMap<String, ToolConfig>,
+}
+
+/// What `describe()` does not say about a tool.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolConfig {
+    /// Places orders or changes state off-chain. Read-only agents refuse it
+    /// and cannot list its package; with network hosts, they need an
+    /// explicit `writes = false` (unset is unclassified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub writes: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct PackageInfo {
+    /// `[a-z0-9-]`, the tool prefix.
+    pub name: String,
+}
+
+/// One `[[secrets]]` slot. Exactly one use: `header` (with optional `format`),
+/// `query`, `hmac` or `reveal`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SecretSlot {
+    pub name: String,
+    pub owner: SecretOwner,
+    #[serde(default)]
+    pub required: bool,
+    /// The hosts this slot is injected into.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    pub header: Option<String>,
+    /// `Bearer {}`-style template for `header`.
+    pub format: Option<String>,
+    pub query: Option<String>,
+    #[serde(default)]
+    pub hmac: bool,
+    #[serde(default)]
+    pub encoding: SecretEncoding,
+    #[serde(default)]
+    pub reveal: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct Network {
+    /// Exact HTTPS host names; empty means no HTTP.
+    #[serde(default)]
+    pub hosts: Vec<String>,
+    #[serde(default)]
+    pub pace: Vec<Pace>,
+}
+
+/// One `[[network.pace]]` token bucket, shared by every call of the package.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct Pace {
+    pub host: String,
+    /// `"<n>/<duration>"`, for example `"4/1400ms"`.
+    #[schemars(with = "String")]
+    pub rate: Rate,
+    /// Bucket size; defaults to the rate's count.
+    pub burst: Option<u32>,
+    /// Path-prefix cost; a path matching none costs 1.
+    #[serde(default)]
+    pub weights: BTreeMap<String, u32>,
+    #[serde(default, deserialize_with = "duration")]
+    #[schemars(with = "Option<String>")]
+    pub max_wait: Option<Duration>,
+    /// No pacing when this slot has a value.
+    pub skip_with: Option<String>,
+}
+
+/// `"<n>/<duration>"`, for example `"4/1400ms"` or `"18/60s"`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rate {
+    pub count: u32,
+    pub per: Duration,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
+pub struct Capabilities {
+    #[serde(default)]
+    pub transactions: Vec<Family>,
+    #[serde(default)]
+    pub signatures: Vec<SignatureCapability>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SignatureCapability {
+    pub kind: SignatureKind,
+    #[serde(default)]
+    pub domains: Vec<SignatureDomain>,
+    #[serde(default)]
+    pub primary_types: Vec<String>,
+}
+
+/// A typed-data domain a package may ask to sign. One with a `chain_id`
+/// names its `verifying_contract`; one without is chain-independent (Circle
+/// Gateway's `GatewayWallet`) and matches only a domain with no `chainId`
+/// and exactly its `name`, `version` and `verifying_contract`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SignatureDomain {
+    pub chain_id: Option<u64>,
+    pub verifying_contract: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
+}
+
+/// `[limits]` as written; [`crate::Limits::new`] clamps it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+pub struct LimitsConfig {
+    pub timeout_s: Option<u64>,
+    pub memory_mib: Option<u64>,
+    pub http_requests: Option<u32>,
+    pub chain_reads: Option<u32>,
+}
+
+impl PackageConfig {
+    /// Checks what the host relies on. Failures are `contract_mismatch`.
+    pub fn validate(&self) -> Result<(), Error> {
+        let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
+        let name = &self.package.name;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return fail(format!("package name {name:?} is not [a-z0-9-]"));
+        }
+        for host in &self.network.hosts {
+            if host.is_empty()
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            {
+                return fail(format!("network host {host:?} is not an exact host name"));
+            }
+        }
+        for slot in &self.secrets {
+            let uses = [
+                slot.header.is_some(),
+                slot.query.is_some(),
+                slot.hmac,
+                slot.reveal,
+            ];
+            if uses.iter().filter(|used| **used).count() != 1 {
+                return fail(format!(
+                    "secret {} must have exactly one of header, query, hmac, reveal",
+                    slot.name
+                ));
+            }
+            if slot.reveal && slot.owner != SecretOwner::Builder {
+                return fail(format!("secret {}: only builder slots reveal", slot.name));
+            }
+            if slot.format.is_some() && slot.header.is_none() {
+                return fail(format!("secret {}: format needs header", slot.name));
+            }
+            if let Some(host) = slot.hosts.iter().find(|h| !self.allows(h)) {
+                return fail(format!(
+                    "secret {} lists host {host} that is not in [network] hosts",
+                    slot.name
+                ));
+            }
+            if self.secrets.iter().filter(|s| s.name == slot.name).count() > 1 {
+                return fail(format!("secret {} is declared twice", slot.name));
+            }
+        }
+        let domains = self.capabilities.signatures.iter().flat_map(|s| &s.domains);
+        for domain in domains {
+            if domain.chain_id.is_some() && domain.verifying_contract.is_none() {
+                return fail(
+                    "a signature domain with a chain_id needs its verifying_contract".into(),
+                );
+            }
+            if domain.chain_id.is_none() && domain.name.is_none() {
+                return fail("a chain-independent signature domain needs its name".into());
+            }
+        }
+        for pace in &self.network.pace {
+            if !self.allows(&pace.host) {
+                return fail(format!("pace host {} is not in [network] hosts", pace.host));
+            }
+            if pace.max_wait.is_some_and(|wait| wait > MAX_WAIT_CAP) {
+                return fail(format!("pace {}: max_wait is above 10s", pace.host));
+            }
+            if let Some(slot) = &pace.skip_with
+                && self.slot(slot).is_none()
+            {
+                return fail(format!(
+                    "pace {}: skip_with {slot} is not a slot",
+                    pace.host
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn allows(&self, host: &str) -> bool {
+        self.network.hosts.iter().any(|h| h == host)
+    }
+
+    pub fn slot(&self, name: &str) -> Option<&SecretSlot> {
+        self.secrets.iter().find(|s| s.name == name)
+    }
+
+    pub fn pace(&self, host: &str) -> Option<&Pace> {
+        self.network.pace.iter().find(|p| p.host == host)
+    }
+}
+
+const MAX_WAIT_CAP: Duration = Duration::from_secs(10);
+
+impl Pace {
+    pub fn burst(&self) -> f64 {
+        f64::from(self.burst.unwrap_or(self.rate.count))
+    }
+
+    /// Tokens per second.
+    pub fn per_second(&self) -> f64 {
+        f64::from(self.rate.count) / self.rate.per.as_secs_f64()
+    }
+
+    pub fn max_wait(&self) -> Duration {
+        self.max_wait
+            .unwrap_or(Duration::from_secs(4))
+            .min(MAX_WAIT_CAP)
+    }
+
+    /// The weight of the longest matching path prefix, else 1.
+    pub fn cost(&self, path: &str) -> f64 {
+        let path = path.split('?').next().unwrap_or(path);
+        let weight = self
+            .weights
+            .iter()
+            .filter(|(prefix, _)| path.starts_with(prefix.as_str()))
+            .max_by_key(|(prefix, _)| prefix.len())
+            .map_or(1, |(_, weight)| *weight);
+        f64::from(weight)
+    }
+}
+
+impl FromStr for Rate {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let (count, per) = text
+            .split_once('/')
+            .ok_or_else(|| format!("rate {text:?} is not <n>/<duration>"))?;
+        let count: u32 = count
+            .trim()
+            .parse()
+            .map_err(|_| format!("rate {text:?} has a bad count"))?;
+        let per = parse_duration(per.trim())?;
+        if count == 0 || per.is_zero() {
+            return Err(format!("rate {text:?} must be positive"));
+        }
+        Ok(Self { count, per })
+    }
+}
+
+impl<'de> Deserialize<'de> for Rate {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn duration<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Duration>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|text| parse_duration(&text).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+/// `"1400ms"`, `"4s"` or `"2m"`.
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(|| format!("duration {text:?} has no unit"))?;
+    let (value, unit) = text.split_at(split);
+    let value: u64 = value
+        .parse()
+        .map_err(|_| format!("duration {text:?} has a bad value"))?;
+    match unit {
+        "ms" => Ok(Duration::from_millis(value)),
+        "s" => Ok(Duration::from_secs(value)),
+        "m" => value
+            .checked_mul(60)
+            .map(Duration::from_secs)
+            .ok_or_else(|| format!("duration {text:?} is too long")),
+        _ => Err(format!("duration {text:?} has an unknown unit")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CIRCLE: &str = r#"
+[package]
+name = "circle"
+description = "Move USDC across chains with Circle Gateway."
+icon = "icon.svg"
+world = 1
+skills = [{ id = "gateway", path = "skills/gateway.md", description = "Gateway balances and transfers" }]
+guards = "guards.json"
+
+[[secrets]]
+name = "CIRCLE_API_KEY"
+owner = "builder"
+description = "Circle Gateway API key"
+required = false
+hosts = ["gateway-api.circle.com"]
+header = "authorization"
+format = "Bearer {}"
+
+[network]
+hosts = ["gateway-api.circle.com"]
+
+[[network.pace]]
+host = "gateway-api.circle.com"
+rate = "4/1400ms"
+weights = { "/v1/transfer" = 3 }
+max_wait = "2s"
+
+[capabilities]
+transactions = ["evm"]
+
+[[capabilities.signatures]]
+kind = "evm-typed-data"
+domains = [{ chain_id = 8453, verifying_contract = "0x0000000000000000000000000000000000000001" }]
+primary_types = ["BurnIntent"]
+
+[limits]
+timeout_s = 45
+"#;
+
+    #[test]
+    fn parses_the_contract_example() {
+        let config: PackageConfig = toml::from_str(CIRCLE).unwrap();
+        config.validate().unwrap();
+        let pace = config.pace("gateway-api.circle.com").unwrap();
+        assert_eq!(pace.rate.per, Duration::from_millis(1400));
+        assert_eq!(pace.cost("/v1/transfer?x=1"), 3.0);
+        assert_eq!(pace.cost("/v1/estimate"), 1.0);
+        assert_eq!(pace.max_wait(), Duration::from_secs(2));
+        assert_eq!(config.limits.timeout_s, Some(45));
+        assert_eq!(config.capabilities.transactions, vec![Family::Evm]);
+    }
+
+    #[test]
+    fn refuses_a_duration_that_overflows() {
+        assert!(parse_duration("18446744073709551615m").is_err());
+        assert_eq!(parse_duration("2m"), Ok(Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn refuses_a_slot_host_outside_network() {
+        let text = CIRCLE.replace(
+            "hosts = [\"gateway-api.circle.com\"]\nheader",
+            "hosts = [\"evil.example\"]\nheader",
+        );
+        let config: PackageConfig = toml::from_str(&text).unwrap();
+        let error = config.validate().unwrap_err();
+        assert_eq!(error.code, ErrorCode::ContractMismatch);
+        assert!(error.message.contains("evil.example"), "{error}");
+    }
+}

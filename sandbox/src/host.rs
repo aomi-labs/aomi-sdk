@@ -1,0 +1,354 @@
+//! The world's own imports: `secrets`, `chain`, `simulation` and `log`. Checks run
+//! here; values, reads and simulations come from [`crate::HostServices`].
+
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use serde_json::Value;
+use sha2::Sha256;
+
+use crate::bindings::aomi::package::types::{ChainFamily, HostError};
+use crate::bindings::aomi::package::{chain, log, secrets, simulation};
+use crate::sandbox::{Call, CallState};
+use crate::{
+    Chain, Error, ErrorCode, ReadReply, SecretEncoding, SecretOwner, SimRequest, SimResult, View,
+};
+
+const HMAC_MESSAGE_CAP: usize = 64 * 1024;
+const READ_REPLY_CAP: usize = 1024 * 1024;
+const SIM_CALLS_CAP: usize = 16;
+const SIM_READS_CAP: usize = 16;
+const LOG_LINES: u32 = 64;
+const LOG_LINE_BYTES: usize = 1024;
+
+const EVM_METHODS: [&str; 8] = [
+    "eth_chainId",
+    "eth_blockNumber",
+    "eth_call",
+    "eth_getBalance",
+    "eth_getTransactionCount",
+    "eth_getCode",
+    "eth_getTransactionReceipt",
+    "eth_getTransactionByHash",
+];
+/// Methods whose second parameter is a block tag.
+const EVM_BLOCK_PARAM: [&str; 4] = [
+    "eth_call",
+    "eth_getBalance",
+    "eth_getTransactionCount",
+    "eth_getCode",
+];
+/// Methods that read by hash and cannot see a staged fork.
+const EVM_NOT_STAGED: [&str; 2] = ["eth_getTransactionReceipt", "eth_getTransactionByHash"];
+const SVM_METHODS: [&str; 6] = [
+    "getMultipleAccounts",
+    "getAccountInfo",
+    "getBalance",
+    "getTokenAccountsByOwner",
+    "getSignaturesForAddress",
+    "getTransaction",
+];
+
+impl Call {
+    /// The slot's value for this call. `None` when the slot is undeclared, has no
+    /// value, or is a person slot in a guest or public call.
+    pub async fn secret(&self, name: &str) -> Option<String> {
+        let slot = self.config.slot(name)?;
+        if slot.owner == SecretOwner::Person && (self.ctx.account_id.is_none() || self.ctx.public) {
+            return None;
+        }
+        let mut cache = self.secrets.lock().await;
+        if let Some(value) = cache.get(name) {
+            return value.clone();
+        }
+        let value = self
+            .services
+            .secret(
+                &self.config.package.name,
+                name,
+                slot.owner,
+                self.ctx.account_id.as_deref(),
+            )
+            .await
+            .filter(|value| !value.is_empty());
+        cache.insert(name.to_owned(), value.clone());
+        value
+    }
+
+    fn allows(&self, chain: &Chain) -> bool {
+        self.ctx
+            .chains
+            .iter()
+            .any(|allowed| match (allowed, chain) {
+                (Chain::Evm(a), Chain::Evm(b)) => a == b,
+                (Chain::Svm(a), Chain::Svm(b)) => a == b,
+                _ => false,
+            })
+    }
+}
+
+impl CallState {
+    /// Hands a host error to the package. Every refusal also fails the call, except
+    /// `chain_read_failed`, which is the backend's failure for the package to handle.
+    fn answer<T>(&self, result: Result<T, Error>) -> Result<T, HostError> {
+        result.map_err(|error| match error.code {
+            ErrorCode::ChainReadFailed => error.into(),
+            _ => self.call.refuse(error).into(),
+        })
+    }
+
+    fn count_read(&mut self) -> Result<(), Error> {
+        if self.chain_reads >= self.call.limits.chain_reads {
+            return Err(Error::new(
+                ErrorCode::ChainReadLimit,
+                format!("more than {} chain reads", self.call.limits.chain_reads),
+            ));
+        }
+        self.chain_reads += 1;
+        Ok(())
+    }
+
+    async fn hmac(&mut self, name: &str, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let missing = |why: &str| Error::new(ErrorCode::SecretMissing, format!("{name} {why}"));
+        let slot = self
+            .call
+            .config
+            .slot(name)
+            .filter(|slot| slot.hmac)
+            .ok_or_else(|| missing("is not a declared hmac slot"))?;
+        if message.len() > HMAC_MESSAGE_CAP {
+            return Err(Error::new(
+                ErrorCode::PackageTrap,
+                format!("hmac message is above {HMAC_MESSAGE_CAP} bytes"),
+            ));
+        }
+        let value = self
+            .call
+            .secret(name)
+            .await
+            .ok_or_else(|| missing("has no value"))?;
+        let key = match slot.encoding {
+            SecretEncoding::Utf8 => value.into_bytes(),
+            SecretEncoding::Base64 => base64::engine::general_purpose::STANDARD
+                .decode(value)
+                .map_err(|_| missing("is not valid base64"))?,
+        };
+        let mut mac = Hmac::<Sha256>::new_from_slice(&key).expect("HMAC takes any key length");
+        mac.update(message);
+        Ok(mac.finalize().into_bytes().to_vec())
+    }
+
+    async fn reveal(&mut self, name: &str) -> Result<String, Error> {
+        let slot = self.call.config.slot(name).ok_or_else(|| {
+            Error::new(
+                ErrorCode::SecretMissing,
+                format!("{name} is not a declared slot"),
+            )
+        })?;
+        if slot.owner != SecretOwner::Builder || !slot.reveal {
+            return Err(Error::new(
+                ErrorCode::SecretNotRevealable,
+                format!("{name} is not a builder slot with reveal = true"),
+            ));
+        }
+        let value =
+            self.call.secret(name).await.ok_or_else(|| {
+                Error::new(ErrorCode::SecretMissing, format!("{name} has no value"))
+            })?;
+        self.call.reveal(&value);
+        Ok(value)
+    }
+
+    async fn evm_read(
+        &mut self,
+        chain_id: u64,
+        view: View,
+        method: &str,
+        params: &str,
+    ) -> Result<ReadReply, Error> {
+        if !EVM_METHODS.contains(&method) {
+            return Err(Error::new(
+                ErrorCode::ChainMethodNotAllowed,
+                format!("{method} is not an allowed EVM read"),
+            ));
+        }
+        if !self.call.allows(&Chain::Evm(chain_id)) {
+            return Err(Error::new(
+                ErrorCode::ChainNotAllowed,
+                format!("chain {chain_id} is not one of this agent's chains"),
+            ));
+        }
+        if matches!(view, View::Staged(_)) && EVM_NOT_STAGED.contains(&method) {
+            return Err(Error::new(
+                ErrorCode::ViewUnsupported,
+                format!("{method} cannot read a staged view"),
+            ));
+        }
+        let params = Self::params(params)?;
+        if EVM_BLOCK_PARAM.contains(&method) && params.get(1).is_some_and(|tag| tag != "latest") {
+            return Err(Error::new(
+                ErrorCode::ViewUnsupported,
+                format!("{method}: the view picks the block; pass \"latest\" or nothing"),
+            ));
+        }
+        self.count_read()?;
+        let reply = self
+            .call
+            .services
+            .evm_read(chain_id, &view, method, &params)
+            .await?;
+        Self::capped(reply)
+    }
+
+    async fn svm_read(
+        &mut self,
+        cluster: String,
+        method: &str,
+        params: &str,
+    ) -> Result<ReadReply, Error> {
+        if !SVM_METHODS.contains(&method) {
+            return Err(Error::new(
+                ErrorCode::ChainMethodNotAllowed,
+                format!("{method} is not an allowed Solana read"),
+            ));
+        }
+        if !self.call.allows(&Chain::Svm(cluster.clone())) {
+            return Err(Error::new(
+                ErrorCode::ChainNotAllowed,
+                format!("cluster {cluster} is not one of this agent's chains"),
+            ));
+        }
+        let params = Self::params(params)?;
+        self.count_read()?;
+        let reply = self
+            .call
+            .services
+            .svm_read(&cluster, method, &params)
+            .await?;
+        Self::capped(reply)
+    }
+
+    async fn simulate(&mut self, request: SimRequest) -> Result<SimResult, Error> {
+        if !self.call.allows(&Chain::Evm(request.chain_id)) {
+            return Err(Error::new(
+                ErrorCode::ChainNotAllowed,
+                format!(
+                    "chain {} is not one of this agent's chains",
+                    request.chain_id
+                ),
+            ));
+        }
+        let in_scope = self.call.ctx.wallets.iter().any(|wallet| {
+            matches!(wallet.family, ChainFamily::Evm)
+                && wallet.address.eq_ignore_ascii_case(&request.from)
+        });
+        if !in_scope {
+            return Err(Error::new(
+                ErrorCode::ChainNotAllowed,
+                format!("sender {} is not an EVM wallet in scope", request.from),
+            ));
+        }
+        if request.calls.len() > SIM_CALLS_CAP || request.reads.len() > SIM_READS_CAP {
+            return Err(Error::new(
+                ErrorCode::ChainReadLimit,
+                format!(
+                    "a simulation takes at most {SIM_CALLS_CAP} calls and {SIM_READS_CAP} reads"
+                ),
+            ));
+        }
+        if self.simulations >= self.call.limits.simulations {
+            return Err(Error::new(
+                ErrorCode::ChainReadLimit,
+                format!("more than {} simulations", self.call.limits.simulations),
+            ));
+        }
+        self.simulations += 1;
+        self.call.services.simulate(&request).await
+    }
+
+    /// JSON-RPC params: a JSON array.
+    fn params(params: &str) -> Result<Value, Error> {
+        match serde_json::from_str(params) {
+            Ok(params @ Value::Array(_)) => Ok(params),
+            _ => Err(Error::new(
+                ErrorCode::ChainReadFailed,
+                "params must be a JSON array",
+            )),
+        }
+    }
+
+    fn capped(reply: ReadReply) -> Result<ReadReply, Error> {
+        if reply.result.len() > READ_REPLY_CAP {
+            return Err(Error::new(
+                ErrorCode::ChainReadLimit,
+                format!("the reply is above {READ_REPLY_CAP} bytes"),
+            ));
+        }
+        Ok(reply)
+    }
+}
+
+impl secrets::Host for CallState {
+    async fn has(&mut self, slot: String) -> bool {
+        self.call.secret(&slot).await.is_some()
+    }
+
+    async fn hmac_sha256(&mut self, slot: String, message: Vec<u8>) -> Result<Vec<u8>, HostError> {
+        let result = self.hmac(&slot, &message).await;
+        self.answer(result)
+    }
+
+    async fn reveal(&mut self, slot: String) -> Result<String, HostError> {
+        let result = CallState::reveal(self, &slot).await;
+        self.answer(result)
+    }
+}
+
+impl chain::Host for CallState {
+    async fn evm_read(
+        &mut self,
+        chain_id: u64,
+        at: View,
+        method: String,
+        params: String,
+    ) -> Result<ReadReply, HostError> {
+        let result = CallState::evm_read(self, chain_id, at, &method, &params).await;
+        self.answer(result)
+    }
+
+    async fn svm_read(
+        &mut self,
+        cluster: String,
+        method: String,
+        params: String,
+    ) -> Result<ReadReply, HostError> {
+        let result = CallState::svm_read(self, cluster, &method, &params).await;
+        self.answer(result)
+    }
+}
+
+impl simulation::Host for CallState {
+    async fn run(&mut self, request: SimRequest) -> Result<SimResult, HostError> {
+        let result = self.simulate(request).await;
+        self.answer(result)
+    }
+}
+
+impl log::Host for CallState {
+    async fn emit(&mut self, level: log::Level, message: String) {
+        if self.log_lines >= LOG_LINES {
+            return;
+        }
+        self.log_lines += 1;
+        let mut line = self.call.redact(&message);
+        line.truncate(line.floor_char_boundary(LOG_LINE_BYTES));
+        let package = self.call.config.package.name.as_str();
+        let release = self.call.digest.as_str();
+        let call_id = self.call.ctx.call_id.as_str();
+        match level {
+            log::Level::Debug => tracing::debug!(package, release, call_id, "{line}"),
+            log::Level::Info => tracing::info!(package, release, call_id, "{line}"),
+            log::Level::Warn => tracing::warn!(package, release, call_id, "{line}"),
+            log::Level::Error => tracing::error!(package, release, call_id, "{line}"),
+        }
+    }
+}

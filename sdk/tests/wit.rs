@@ -1,5 +1,5 @@
-//! The contract in `wit/` is byte-identical to the host's copy. The host records the same
-//! digest, so a change on either side fails a test until both move together.
+//! The contract in `wit/`. The sandbox (`sandbox/wit`, a link to this folder) and every host
+//! build from this one copy; the digest makes a change to it deliberate.
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -35,6 +35,6 @@ fn wit_matches_the_recorded_digest() {
     assert_eq!(
         format!("{:x}", Sha256::digest(listing.as_bytes())),
         WIT_DIGEST,
-        "sdk/wit changed: update WIT_DIGEST here and in the host together"
+        "sdk/wit changed: update WIT_DIGEST on purpose (the sandbox links this copy)"
     );
 }

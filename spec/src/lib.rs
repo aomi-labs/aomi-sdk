@@ -1,0 +1,143 @@
+//! The rules Aomi judges a package by, public so a builder runs the same
+//! checks the server does:
+//!
+//! - [`guards`]: the guard rule language (envelope, `guards.json`, `[onchain]`
+//!   rows) and its checks; evaluating a transaction is the host's.
+//! - [`tool_schema`]: the tool parameter schema grammar model providers accept.
+//! - [`vocabulary`]: the chain and tag words an `aomi.toml` may use.
+//! - With the default `release` feature, the package and root `aomi.toml`
+//!   validators, the deterministic release bundle and the release check
+//!   (CONTRACT.md §8–§9, GUARDS.md A2). The Manager checks an upload with
+//!   [`Bundle::open`] and [`Bundle::check`]; the runtime opens a live release
+//!   the same way; `aomi build` packs and checks a folder with them.
+//!
+//! The checks that need Aomi's built-in guard rows take a
+//! [`guards::Catalogue`]: the server passes its own, a local build passes
+//! [`guards::EvaluatorIds`] (ids only, row checks left to publish).
+
+pub mod guards;
+pub mod tool_schema;
+pub mod vocabulary;
+
+#[cfg(feature = "release")]
+mod agent;
+#[cfg(feature = "release")]
+mod bundle;
+#[cfg(feature = "release")]
+mod icon;
+#[cfg(feature = "release")]
+mod manifest;
+#[cfg(feature = "release")]
+mod onchain;
+
+#[cfg(feature = "release")]
+use std::fmt;
+
+/// The `aomi:package` world version this host runs (`[package] world`).
+pub use aomi_sandbox::WORLD;
+pub use guards::{Catalogue, EvaluatorIds};
+pub use vocabulary::{CHAINS, TAGS};
+
+#[cfg(feature = "release")]
+pub use agent::{
+    AgentConfig, Audience, Listable, Listing, ModelCost, Project, READ_ONLY_OMITS, RootManifest,
+    RootPackage, Shortcut, Telegram, TelegramGroup, WalletMode, WalletRules,
+};
+#[cfg(feature = "release")]
+pub use bundle::{
+    BUNDLE_CAP, Bundle, COMPILE_LIMIT, CheckedRelease, Metadata, Release, SOURCE_TX_ARG, Tool,
+    ToolAudience,
+};
+#[cfg(feature = "release")]
+pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot};
+#[cfg(feature = "release")]
+pub use onchain::{
+    Approvals, Check, Contract, Deployment, Descriptor, Expect, Position, TokenOwner, Tokens,
+    Write, is_address,
+};
+
+/// Why a release or agent config was refused. Codes are stable strings.
+#[cfg(feature = "release")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RejectionCode {
+    BundleInvalid,
+    ManifestInvalid,
+    NotAComponent,
+    ContractMismatch,
+    ToolsInvalid,
+    TooLarge,
+    CompileTooSlow,
+}
+
+#[cfg(feature = "release")]
+impl RejectionCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BundleInvalid => "bundle_invalid",
+            Self::ManifestInvalid => "manifest_invalid",
+            Self::NotAComponent => "not_a_component",
+            Self::ContractMismatch => "contract_mismatch",
+            Self::ToolsInvalid => "tools_invalid",
+            Self::TooLarge => "too_large",
+            Self::CompileTooSlow => "compile_too_slow",
+        }
+    }
+}
+
+#[cfg(feature = "release")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseRejection {
+    pub code: RejectionCode,
+    pub message: String,
+}
+
+#[cfg(feature = "release")]
+impl ReleaseRejection {
+    pub fn new(code: RejectionCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+#[cfg(feature = "release")]
+impl fmt::Display for ReleaseRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.code.as_str(), self.message)
+    }
+}
+
+#[cfg(feature = "release")]
+impl std::error::Error for ReleaseRejection {}
+
+/// `[a-z0-9-]`, non-empty: package, agent and publisher names.
+#[cfg(feature = "release")]
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A relative path inside a package or root folder: `[A-Za-z0-9._-]` segments
+/// joined by `/`, none empty, `.` or `..`, at most 100 bytes (one plain tar
+/// header name, so the bundle needs no extension records).
+#[cfg(feature = "release")]
+fn check_path(path: &str) -> Result<(), String> {
+    let safe = !path.is_empty()
+        && path.len() <= 100
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
+    if safe {
+        Ok(())
+    } else {
+        Err(format!(
+            "path {path:?} is not a plain relative path ([A-Za-z0-9._-] segments, at most 100 bytes)"
+        ))
+    }
+}

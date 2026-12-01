@@ -2,7 +2,7 @@
 [package]
 name = "mock-package"
 description = "Fixture cases for the SDK's native mock host."
-contract = 1
+world = 1
 
 [capabilities]
 transactions = ["evm"]

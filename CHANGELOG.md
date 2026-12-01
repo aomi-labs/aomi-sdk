@@ -20,6 +20,15 @@
 
 ### Added
 
+- New workspace crates, public so builders run the code that judges a package:
+  `aomi-spec` (the guard rule language, tool-schema rules, the `aomi.toml`,
+  bundle and release checks; built-in evaluator ids in
+  `spec/src/guards/evaluators.json`), `aomi-sandbox` (the package runtime the
+  server runs, behind `HostServices`; `sandbox/wit` links `sdk/wit`),
+  `aomi-idl` (Anchor IDL parsing) and the `aomi-build-core` binary behind
+  `aomi build` (`contracts add` is now `onchain add`).
+- `aomi.toml` `[package] world = 1` replaces `contract = 1` (the WIT world
+  version; a mismatch reads "world N; this host runs 1").
 - New modules over the host imports: `http` (reqwest-shaped over `wstd`;
   `Response::record()` reads the host's `aomi-record` header), `secrets`,
   `chain`, `log`.
