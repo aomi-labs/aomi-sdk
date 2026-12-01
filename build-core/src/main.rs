@@ -5,14 +5,18 @@
 //! package's name, or a project's packages and agents, without packing.
 //! `init`, `new` and `tool add` write the files an author starts from;
 //! `onchain add` writes an ABI or IDL into a package; `gen` writes what its
-//! code reads of its release. `doctor` checks a project locally.
+//! code reads of its release. `doctor` checks a project locally. `test`
+//! runs a package's fixture cases on its component in the sandbox.
 //!
 //! Every command prints one JSON object on stdout. A refusal prints
-//! `{"error":{"code","message"}}` and exits 1.
+//! `{"error":{"code","message"}}` and exits 1; so does a `test` report with
+//! failed cases, whose object then holds both the report and the `error`.
 
 mod contracts;
 mod doctor;
+mod fixtures;
 mod generate;
+mod legs;
 mod scaffold;
 
 use std::path::{Path, PathBuf};
@@ -37,6 +41,20 @@ enum Command {
         /// The built component, in place of the folder's `package.wasm`.
         #[arg(long)]
         wasm: Option<PathBuf>,
+    },
+    /// Run every fixture case (`fixtures/<case>.json`) of a package folder
+    /// on its component in the sandbox, against the recorded HTTP, chain
+    /// and simulation replies, after packing and checking it as `check`
+    /// does. Staged transactions are checked against the package's own
+    /// `[onchain]` rows.
+    Test {
+        folder: PathBuf,
+        /// The built component, in place of the folder's `package.wasm`.
+        #[arg(long)]
+        wasm: Option<PathBuf>,
+        /// Only this case (a file stem); repeat for more.
+        #[arg(long = "case")]
+        cases: Vec<String>,
     },
     /// Read a package folder's `[package] name`, and nothing else of its
     /// `aomi.toml`: `pack` checks the rest. On a project root: the
@@ -144,7 +162,7 @@ impl Refusal {
         }
     }
 
-    fn io(path: &Path, error: std::io::Error) -> Self {
+    pub(crate) fn io(path: &Path, error: std::io::Error) -> Self {
         Self::new("io", format!("{}: {error}", path.display()))
     }
 }
@@ -190,6 +208,11 @@ impl Command {
                 }
                 Ok(json!({ "release": checked.release }))
             }
+            Self::Test {
+                folder,
+                wasm,
+                cases,
+            } => fixtures::run(&folder, wasm.as_deref(), &cases).await,
             Self::Manifest { folder } => {
                 let path = folder.join("aomi.toml");
                 let text = std::fs::read_to_string(&path).map_err(|e| Refusal::io(&path, e))?;
@@ -325,6 +348,11 @@ fn read_json(path: &Path) -> Result<Value, Refusal> {
 #[tokio::main]
 async fn main() -> ExitCode {
     match Command::parse().run().await {
+        // A report that carries an `error` (failed cases) fails the command.
+        Ok(value) if value.get("error").is_some() => {
+            println!("{value}");
+            ExitCode::FAILURE
+        }
         Ok(value) => {
             println!("{value}");
             ExitCode::SUCCESS

@@ -6,13 +6,21 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "The hidden binary behind `aomi build`: check, pack, onchain and doctor with the rules the server judges packages by (aomi-spec)."
+description = "The hidden binary behind `aomi build`: check, test, pack, onchain and doctor with the rules the server judges packages by (aomi-spec)."
 
 [dependencies]
+alloy-dyn-abi = "=1.5.7"
 alloy-json-abi = "=1.5.7"
+alloy-primitives = "=1.5.7"
 aomi-idl = { path = "../idl" }
-aomi-sandbox = { path = "../sandbox" }
+# `test-resolve` sends a package's allowed hosts to the fixture runner's
+# local mock. It is enabled in this binary only, never in a server.
+aomi-sandbox = { path = "../sandbox", features = ["test-resolve"] }
+aomi-sdk = { path = "../sdk", features = ["fixture"] }
 aomi-spec = { path = "../spec" }
+async-trait = "0.1"
+base64 = { workspace = true }
+hex = "0.4.3"
 clap = { version = "4", features = ["derive"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
