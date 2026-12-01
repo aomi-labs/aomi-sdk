@@ -1,0 +1,35 @@
+//! The committed `aomi.schema.json` (for editors, through `#:schema`) is the
+//! one the Rust types generate.
+
+use aomi_spec::PackageManifest;
+use serde_json::Value;
+
+const SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/aomi.schema.json");
+
+/// The committed `aomi.schema.json` is the one the Rust types generate. On a
+/// difference the test writes the new schema for review and fails. Schemas are
+/// compared as values: a workspace build can turn on `serde_json`'s
+/// `preserve_order`, which changes key order and nothing else.
+#[test]
+fn schema_matches_types() {
+    let generated = PackageManifest::schema();
+    let committed = std::fs::read_to_string(SCHEMA).unwrap_or_default();
+    if serde_json::from_str::<Value>(&committed).ok().as_ref() != Some(&generated) {
+        let generated = serde_json::to_string_pretty(&generated).unwrap() + "\n";
+        std::fs::write(SCHEMA, generated).unwrap();
+        panic!("aomi.schema.json was stale; rewrote it, review and commit it");
+    }
+    let schema: Value = serde_json::from_str(&committed).unwrap();
+    let contract = &schema["definitions"]["Contract"];
+    assert_eq!(contract["additionalProperties"], false);
+    for key in [
+        "address",
+        "write",
+        "approval_spender",
+        "native_value",
+        "check",
+        "verify",
+    ] {
+        assert!(contract["properties"].get(key).is_some(), "{key}");
+    }
+}

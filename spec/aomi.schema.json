@@ -1,0 +1,587 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "allOf": [
+    {
+      "$ref": "#/definitions/PackageConfig"
+    },
+    {
+      "$ref": "#/definitions/Card"
+    }
+  ],
+  "definitions": {
+    "Approvals": {
+      "anyOf": [
+        {
+          "description": "`true`: any ERC-20 Aomi's catalogue has on the chain.",
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/definitions/Tokens"
+        }
+      ],
+      "description": "The tokens a contract may be approved for."
+    },
+    "Capabilities": {
+      "properties": {
+        "signatures": {
+          "items": {
+            "$ref": "#/definitions/SignatureCapability"
+          },
+          "type": "array"
+        },
+        "transactions": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/Family"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Card": {
+      "description": "The keys the sandbox does not read.",
+      "properties": {
+        "onchain": {
+          "additionalProperties": {
+            "$ref": "#/definitions/Contract"
+          },
+          "type": "object"
+        },
+        "package": {
+          "$ref": "#/definitions/CardInfo"
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "type": "object"
+    },
+    "CardInfo": {
+      "properties": {
+        "chains": {
+          "description": "Chain names, or `evm` / `svm` for any chain of that family; omit for\na chain-neutral package.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "contract": {
+          "description": "The package contract version.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "description": {
+          "description": "One line for the Library card.",
+          "type": "string"
+        },
+        "display_name": {
+          "description": "The Library name, at most 40 characters; `name` when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "guards": {
+          "description": "Path of `guards.json`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "icon": {
+          "description": "A square SVG drawn in `currentColor`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skills": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/Skill"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "default": [],
+          "description": "What the package is for, from a fixed list.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "description",
+        "contract"
+      ],
+      "type": "object"
+    },
+    "Contract": {
+      "additionalProperties": false,
+      "description": "One `[onchain.<label>]`: a contract with `abi/<label>.json` or a program\nwith `idl/<label>.json`. An entry that is only an address, such as a token\nanother entry's `approval_spender` names, needs no interface file.",
+      "properties": {
+        "address": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The deployment on each chain, by chain name.",
+          "type": "object"
+        },
+        "approval_spender": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Approvals"
+            }
+          ],
+          "default": false,
+          "description": "The tokens this contract may be approved for: `true`, or by standard\nthe labels of `[onchain]` entries."
+        },
+        "check": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/definitions/Expect"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "description": "Money checks: per write, an argument or account (or the position of\nan unnamed argument) and what it must be.",
+          "type": "object"
+        },
+        "native_value": {
+          "default": [],
+          "description": "The writes that may carry native value.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The title a person sees for each write, a few words such as\n`\"Supply {asset}\"`. `{arg}` names a token-address argument and shows\nas the token's symbol from a curated list; when it cannot, the title\nis the words before the first `{`. Unset, the title is the package\nand the function.",
+          "type": "object"
+        },
+        "verify": {
+          "description": "A builtin evaluator for calls `check` cannot cover:\n`builtin/evm/<protocol>` or `builtin/svm/<protocol>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "write": {
+          "default": [],
+          "description": "The functions or instructions the package stages. An overloaded\nfunction is written with its full signature.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
+    "Expect": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TokenOwner"
+            }
+          ],
+          "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
+        }
+      ],
+      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain) or an exact value."
+    },
+    "Family": {
+      "enum": [
+        "evm",
+        "svm"
+      ],
+      "type": "string"
+    },
+    "LimitsConfig": {
+      "description": "`[limits]` as written; [`crate::Limits::new`] clamps it.",
+      "properties": {
+        "chain_reads": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "http_requests": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_mib": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timeout_s": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Network": {
+      "properties": {
+        "hosts": {
+          "default": [],
+          "description": "Exact HTTPS host names; empty means no HTTP.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pace": {
+          "items": {
+            "$ref": "#/definitions/Pace"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Pace": {
+      "description": "One `[[network.pace]]` token bucket, shared by every call of the package.",
+      "properties": {
+        "burst": {
+          "description": "Bucket size; defaults to the rate's count.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "max_wait": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rate": {
+          "description": "`\"<n>/<duration>\"`, for example `\"4/1400ms\"`.",
+          "type": "string"
+        },
+        "skip_with": {
+          "description": "No pacing when this slot has a value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "weights": {
+          "additionalProperties": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "default": {},
+          "description": "Path-prefix cost; a path matching none costs 1.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "host",
+        "rate"
+      ],
+      "type": "object"
+    },
+    "PackageConfig": {
+      "properties": {
+        "capabilities": {
+          "$ref": "#/definitions/Capabilities"
+        },
+        "limits": {
+          "$ref": "#/definitions/LimitsConfig"
+        },
+        "network": {
+          "$ref": "#/definitions/Network"
+        },
+        "package": {
+          "$ref": "#/definitions/PackageInfo"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/definitions/SecretSlot"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ToolConfig"
+          },
+          "description": "`[tools.<name>]`, by the tool's short name.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "type": "object"
+    },
+    "PackageInfo": {
+      "properties": {
+        "name": {
+          "description": "`[a-z0-9-]`, the tool prefix.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "SecretEncoding": {
+      "enum": [
+        "utf8",
+        "base64"
+      ],
+      "type": "string"
+    },
+    "SecretOwner": {
+      "enum": [
+        "builder",
+        "person"
+      ],
+      "type": "string"
+    },
+    "SecretSlot": {
+      "description": "One `[[secrets]]` slot. Exactly one use: `header` (with optional `format`),\n`query`, `hmac` or `reveal`.",
+      "properties": {
+        "encoding": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SecretEncoding"
+            }
+          ],
+          "default": "utf8"
+        },
+        "format": {
+          "description": "`Bearer {}`-style template for `header`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hmac": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hosts": {
+          "default": [],
+          "description": "The hosts this slot is injected into.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "$ref": "#/definitions/SecretOwner"
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "default": false,
+          "type": "boolean"
+        },
+        "reveal": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "owner"
+      ],
+      "type": "object"
+    },
+    "SignatureCapability": {
+      "properties": {
+        "domains": {
+          "items": {
+            "$ref": "#/definitions/SignatureDomain"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "$ref": "#/definitions/SignatureKind"
+        },
+        "primary_types": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SignatureDomain": {
+      "description": "A typed-data domain a package may ask to sign. One with a `chain_id`\nnames its `verifying_contract`; one without is chain-independent (Circle\nGateway's `GatewayWallet`) and matches only a domain with no `chainId`\nand exactly its `name`, `version` and `verifying_contract`.",
+      "properties": {
+        "chain_id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verifying_contract": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SignatureKind": {
+      "enum": [
+        "evm-typed-data",
+        "evm-message",
+        "svm-message"
+      ],
+      "type": "string"
+    },
+    "Skill": {
+      "additionalProperties": false,
+      "description": "One `[package] skills` entry: a markdown file in the bundle.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "description"
+      ],
+      "type": "object"
+    },
+    "TokenOwner": {
+      "additionalProperties": false,
+      "properties": {
+        "token_owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "token_owner"
+      ],
+      "type": "object"
+    },
+    "Tokens": {
+      "additionalProperties": false,
+      "description": "Token labels by standard. A token counts on the chains it has an address\non.",
+      "properties": {
+        "erc1155": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "erc20": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "erc721": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ToolConfig": {
+      "additionalProperties": false,
+      "description": "What `describe()` does not say about a tool.",
+      "properties": {
+        "writes": {
+          "description": "Places orders or changes state off-chain. Read-only agents refuse it\nand cannot list its package; with network hosts, they need an\nexplicit `writes = false` (unset is unclassified).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "title": "aomi.toml"
+}
