@@ -6,23 +6,23 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::spec_load;
-use crate::specs::workspace_root;
+use crate::specs::{package_dir, project_root};
 
 #[cfg(test)]
 mod tests;
 
 #[derive(Args, Debug)]
 pub struct GenClientArgs {
-    /// Provider name.
-    pub platform: String,
+    /// Package name.
+    pub name: String,
 
-    /// Override the spec path. Defaults to packages/<platform>/openapi.yaml
-    /// (or crates/clients/<platform>/openapi.yaml with --shared).
+    /// Override the spec path. Defaults to packages/<name>/openapi.yaml
+    /// (or crates/clients/<name>/openapi.yaml with --shared).
     #[arg(long)]
     pub spec: Option<PathBuf>,
 
-    /// Override the output directory. Defaults to packages/<platform>/src/client/
-    /// (or the crate directory crates/clients/<platform>/ with --shared).
+    /// Override the output directory. Defaults to packages/<name>/src/client/
+    /// (or the crate directory crates/clients/<name>/ with --shared).
     #[arg(long)]
     pub out: Option<PathBuf>,
 
@@ -47,28 +47,24 @@ pub struct GenClientArgs {
 /// Where a generated client lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// A module in `packages/<platform>/src/client/`; the tool layer uses `crate::client`.
+    /// A module in `packages/<name>/src/client/`; the tool layer uses `crate::client`.
     PackageLocal,
-    /// A crate `crates/clients/<platform>` named `<platform>-client`.
+    /// A crate `crates/clients/<name>` named `<name>-client`.
     Shared,
 }
 
 impl Mode {
-    pub(crate) fn spec_path(self, root: &Path, platform: &str) -> PathBuf {
+    pub(crate) fn spec_path(self, root: &Path, name: &str) -> PathBuf {
         match self {
-            Self::PackageLocal => root.join("packages").join(platform).join("openapi.yaml"),
-            Self::Shared => self.out_dir(root, platform).join("openapi.yaml"),
+            Self::PackageLocal => package_dir(root, name).join("openapi.yaml"),
+            Self::Shared => self.out_dir(root, name).join("openapi.yaml"),
         }
     }
 
-    fn out_dir(self, root: &Path, platform: &str) -> PathBuf {
+    fn out_dir(self, root: &Path, name: &str) -> PathBuf {
         match self {
-            Self::PackageLocal => root
-                .join("packages")
-                .join(platform)
-                .join("src")
-                .join("client"),
-            Self::Shared => root.join("crates").join("clients").join(platform),
+            Self::PackageLocal => package_dir(root, name).join("src").join("client"),
+            Self::Shared => root.join("crates").join("clients").join(name),
         }
     }
 }
@@ -111,7 +107,7 @@ impl Plan {
 }
 
 pub fn run(args: GenClientArgs) -> Result<()> {
-    run_in(&workspace_root()?, args)
+    run_in(&project_root()?, args)
 }
 
 fn run_in(root: &Path, args: GenClientArgs) -> Result<()> {
@@ -120,15 +116,12 @@ fn run_in(root: &Path, args: GenClientArgs) -> Result<()> {
     } else {
         Mode::PackageLocal
     };
-    let platform = args.platform.as_str();
+    let name = args.name.as_str();
     let spec_path = args
         .spec
         .clone()
-        .unwrap_or_else(|| mode.spec_path(root, platform));
-    let out_dir = args
-        .out
-        .clone()
-        .unwrap_or_else(|| mode.out_dir(root, platform));
+        .unwrap_or_else(|| mode.spec_path(root, name));
+    let out_dir = args.out.clone().unwrap_or_else(|| mode.out_dir(root, name));
     let (src_dir, mod_name) = match mode {
         Mode::PackageLocal => (out_dir.clone(), "mod.rs"),
         Mode::Shared => (out_dir.join("src"), "lib.rs"),
@@ -168,11 +161,11 @@ fn run_in(root: &Path, args: GenClientArgs) -> Result<()> {
 
     let mut plan = Plan::default();
     plan.add(client_path, client_src);
-    plan.add(mod_path, generated_mod_rs(platform));
+    plan.add(mod_path, generated_mod_rs(name));
     if let Some(path) = &args.preprocessed {
         plan.add(path.clone(), spec_load::preprocessed_yaml(&spec)?);
     }
-    wire_manifests(root, &out_dir, mode, platform, &detected, &mut plan)?;
+    wire_manifests(root, &out_dir, mode, name, &detected, &mut plan)?;
 
     if args.check {
         let drift = plan.drifted();
@@ -185,7 +178,7 @@ fn run_in(root: &Path, args: GenClientArgs) -> Result<()> {
                 drift.len()
             );
         }
-        println!("✓ {platform} client is up to date");
+        println!("✓ {name} client is up to date");
         return Ok(());
     }
     plan.write()
@@ -197,27 +190,30 @@ fn wire_manifests(
     root: &Path,
     out_dir: &Path,
     mode: Mode,
-    platform: &str,
+    name: &str,
     deps: &DetectedDeps,
     plan: &mut Plan,
 ) -> Result<()> {
-    let root_path = root.join("Cargo.toml");
-    let root_text = std::fs::read_to_string(&root_path)
-        .with_context(|| format!("failed to read {}", root_path.display()))?;
-    plan.add(root_path, ensure_workspace(&root_text, mode)?);
+    let sdk = Deps::of_mode(root, mode);
+    if sdk == Deps::Workspace {
+        let root_path = root.join("Cargo.toml");
+        let root_text = std::fs::read_to_string(&root_path)
+            .with_context(|| format!("failed to read {}", root_path.display()))?;
+        plan.add(root_path, ensure_workspace(&root_text, mode)?);
+    }
 
     let (path, text) = match mode {
         Mode::Shared => {
             let path = out_dir.join("Cargo.toml");
             let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
                 format!(
-                    "[package]\nname = \"{platform}-client\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+                    "[package]\nname = \"{name}-client\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
                 )
             });
             (path, text)
         }
         Mode::PackageLocal => {
-            let path = root.join("packages").join(platform).join("Cargo.toml");
+            let path = package_dir(root, name).join("Cargo.toml");
             // No package crate yet: gen-tool writes the manifest with these deps.
             let Ok(text) = std::fs::read_to_string(&path) else {
                 return Ok(());
@@ -225,8 +221,61 @@ fn wire_manifests(
             (path, text)
         }
     };
-    plan.add(path, ensure_deps(&text, deps)?);
+    plan.add(path, ensure_deps(&text, deps, sdk)?);
     Ok(())
+}
+
+/// How generated manifests name `aomi-sdk` and `aomi-progenitor-client`:
+/// from the root workspace when its `[workspace.dependencies]` has
+/// `aomi-sdk` (the packages repository), else by version (a project from
+/// `aomi build init`, whose packages are their own crates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Deps {
+    Workspace,
+    Versions,
+}
+
+impl Deps {
+    /// A shared client crate is a workspace member (the packages
+    /// repository's layout), so it always takes them from the workspace.
+    pub(crate) fn of_mode(root: &Path, mode: Mode) -> Self {
+        match mode {
+            Mode::Shared => Self::Workspace,
+            Mode::PackageLocal => Self::of(root),
+        }
+    }
+
+    pub(crate) fn of(root: &Path) -> Self {
+        let declared = std::fs::read_to_string(root.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| text.parse::<DocumentMut>().ok())
+            .is_some_and(|doc| {
+                doc.get("workspace")
+                    .and_then(|w| w.get("dependencies"))
+                    .and_then(|d| d.get("aomi-sdk"))
+                    .is_some()
+            });
+        if declared {
+            Self::Workspace
+        } else {
+            Self::Versions
+        }
+    }
+
+    /// The `aomi-sdk` dependency as written in a package's `Cargo.toml`.
+    pub(crate) fn sdk(self) -> String {
+        match self {
+            Self::Workspace => "{ workspace = true }".into(),
+            Self::Versions => format!("\"{SDK_VERSION}\""),
+        }
+    }
+
+    fn progenitor(self) -> String {
+        match self {
+            Self::Workspace => "{ workspace = true }".into(),
+            Self::Versions => format!("\"{PROGENITOR_CLIENT_VERSION}\""),
+        }
+    }
 }
 
 /// Registry requirement for `aomi-sdk`: the major version of this crate.
@@ -271,12 +320,13 @@ fn ensure_workspace(text: &str, mode: Mode) -> Result<String> {
 
 /// Adds the dependencies the generated client needs to `[dependencies]`,
 /// leaving any entry the author already wrote alone.
-pub(crate) fn ensure_deps(text: &str, deps: &DetectedDeps) -> Result<String> {
+pub(crate) fn ensure_deps(text: &str, deps: &DetectedDeps, sdk: Deps) -> Result<String> {
     let mut doc: DocumentMut = text.parse().context("Cargo.toml is not valid TOML")?;
     let table = table_in(doc.as_table_mut(), "dependencies");
+    let (sdk, progenitor) = (sdk.sdk(), sdk.progenitor());
     let mut want: Vec<(&str, &str)> = vec![
-        ("aomi-sdk", "{ workspace = true }"),
-        ("aomi-progenitor-client", "{ workspace = true }"),
+        ("aomi-sdk", &sdk),
+        ("aomi-progenitor-client", &progenitor),
         ("serde", "{ version = \"1.0\", features = [\"derive\"] }"),
         ("serde_json", "\"1.0\""),
     ];
@@ -340,9 +390,9 @@ fn format_tokens(raw: String) -> Result<String> {
     Ok(prettyplease::unparse(&parsed))
 }
 
-fn generated_mod_rs(platform: &str) -> String {
+fn generated_mod_rs(name: &str) -> String {
     format!(
-        "//! Generated by `aomi-openapi gen-client {platform}`.\n\
+        "//! Generated by `aomi-openapi gen-client {name}`.\n\
          //! Do not edit by hand; re-run with --force to regenerate, --check to verify.\n\n\
          #[allow(clippy::all, dead_code, unused_imports)]\n\
          pub mod client;\n\n\

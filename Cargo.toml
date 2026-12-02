@@ -12,6 +12,7 @@ members = [
     "sandbox/tests/guests/abuse",
     "spec",
     "build-core",
+    "openapi",
 ]
 resolver = "2"
 

@@ -39,7 +39,7 @@ impl Fixture {
 
     fn args(&self, check: bool) -> GenClientArgs {
         GenClientArgs {
-            platform: "demo".into(),
+            name: "demo".into(),
             spec: Some(self.path("specs/demo.yaml")),
             out: None,
             force: true,
@@ -157,8 +157,32 @@ fn preprocessed_spec_is_written_only_where_asked() {
 #[test]
 fn manifest_edits_keep_authored_dependencies() {
     let text = "[package]\nname = \"p\"\n\n[dependencies]\nserde = \"1\"\n";
-    let out = ensure_deps(text, &DetectedDeps::default()).unwrap();
+    let out = ensure_deps(text, &DetectedDeps::default(), Deps::Workspace).unwrap();
     assert!(out.contains("serde = \"1\""));
     assert!(out.contains("aomi-sdk = { workspace = true }"));
-    assert_eq!(out, ensure_deps(&out, &DetectedDeps::default()).unwrap());
+    assert_eq!(
+        out,
+        ensure_deps(&out, &DetectedDeps::default(), Deps::Workspace).unwrap()
+    );
+}
+
+#[test]
+fn a_package_outside_a_workspace_names_versions() {
+    let text = "[package]\nname = \"p\"\n";
+    let out = ensure_deps(text, &DetectedDeps::default(), Deps::Versions).unwrap();
+    assert!(
+        out.contains(&format!("aomi-sdk = \"{SDK_VERSION}\"")),
+        "{out}"
+    );
+    assert!(out.contains(&format!(
+        "aomi-progenitor-client = \"{PROGENITOR_CLIENT_VERSION}\""
+    )));
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(Deps::of(dir.path()), Deps::Versions);
+    std::fs::write(
+        dir.path().join("Cargo.toml"),
+        "[workspace]\n[workspace.dependencies]\naomi-sdk = \"8\"\n",
+    )
+    .unwrap();
+    assert_eq!(Deps::of(dir.path()), Deps::Workspace);
 }

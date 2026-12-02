@@ -1,6 +1,6 @@
 ---
 name: aomi-package-client-api-gen
-description: Draft an OpenAPI 3.0 spec for a third-party platform (e.g. Binance, Dune, DefiLlama) by reading its public documentation. By default writes to `packages/<platform>/openapi.yaml` (package-local mode); writes to `crates/clients/<platform>/openapi.yaml` when the platform is a shared client (Binance, Bybit, etc. — several packages may wrap it). Use when the user wants to add or update an Aomi package for a platform that does NOT have an official OpenAPI spec discoverable via `aomi-openapi gen-specs`. Output feeds `aomi-openapi gen-client` downstream. Triggers include "draft openapi spec for X", "/aomi-package-client-api-gen", "no spec found, run the skill", or asking to add an Aomi package for an API without a discoverable OpenAPI surface.
+description: Draft an OpenAPI 3.0 spec for a third-party API (e.g. Binance, Dune, DefiLlama) by reading its public documentation. By default writes to `packages/<name>/openapi.yaml` (package-local mode); writes to `crates/clients/<name>/openapi.yaml` when the platform is a shared client (Binance, Bybit, etc. — several packages may wrap it). Use when the user wants to add or update an Aomi package for a platform that does NOT have an official OpenAPI spec discoverable via `aomi-openapi gen-specs`. Output feeds `aomi-openapi gen-client` downstream. Triggers include "draft openapi spec for X", "/aomi-package-client-api-gen", "no spec found, run the skill", or asking to add an Aomi package for an API without a discoverable OpenAPI surface.
 ---
 
 # aomi-package-client-api-gen
@@ -9,7 +9,7 @@ You are drafting an OpenAPI 3.1 spec for a third-party platform from its docs. T
 
 ## Scope
 
-This skill is the FALLBACK for when `aomi-openapi gen-specs <platform>` fails (no well-known path, APIs.guru or GitHub match). It is for HTTP REST APIs. **Do not use it for**:
+This skill is the FALLBACK for when `aomi-openapi gen-specs <name>` fails (no well-known path, APIs.guru or GitHub match). It is for HTTP REST APIs. **Do not use it for**:
 
 - GraphQL APIs (different paradigm — say so and stop)
 - WebSocket-only APIs
@@ -64,8 +64,8 @@ the resulting header (`X-MBX-APIKEY`) for codegen purposes.
 ```
 
 The auth shim path depends on mode: for package-local providers it's
-`packages/<platform>/src/auth.rs`; for shared providers (--shared) it's
-`crates/clients/<platform>/src/auth.rs`.
+`packages/<name>/src/auth.rs`; for shared providers (--shared) it's
+`crates/clients/<name>/src/auth.rs`.
 
 Do not invent OpenAPI extensions unless absolutely necessary.
 
@@ -83,20 +83,20 @@ Before writing the file, sanity-check yourself:
 
 Choose mode first:
 
-- **Package-local (default)**: spec lives at `packages/<platform>/openapi.yaml`. Use this for one-off integrations or platforms whose client is unlikely to be shared across multiple Aomi packages. The whole crate (spec, generated client, tool layer) is then self-contained.
-- **Shared (`--shared` downstream)**: spec lives at `crates/clients/<platform>/openapi.yaml`. Use this only for big-party platforms (Binance, Bybit, OKX) whose client is genuinely shared by multiple Aomi packages.
+- **Package-local (default)**: spec lives at `packages/<name>/openapi.yaml`. Use this for one-off integrations or platforms whose client is unlikely to be shared across multiple Aomi packages. The whole crate (spec, generated client, tool layer) is then self-contained.
+- **Shared (`--shared` downstream)**: spec lives at `crates/clients/<name>/openapi.yaml`. Use this only for big-party platforms (Binance, Bybit, OKX) whose client is genuinely shared by multiple Aomi packages.
 
 If you don't know, default to **package-local**. The user can always promote later by moving files and passing `--shared` to subsequent gen commands.
 
-Write two files (paths below assume package-local mode; for shared, swap to `crates/clients/<platform>/openapi.{yaml,meta.json}`):
+Write two files (paths below assume package-local mode; for shared, swap to `crates/clients/<name>/openapi.{yaml,meta.json}`):
 
-**`packages/<platform>/openapi.yaml`** — the spec itself.
+**`packages/<name>/openapi.yaml`** — the spec itself.
 
-**`packages/<platform>/openapi.meta.json`** — provenance sidecar with this exact shape:
+**`packages/<name>/openapi.meta.json`** — provenance sidecar with this exact shape:
 
 ```json
 {
-  "platform": "<platform>",
+  "platform": "<name>",
   "source": "skill",
   "source_url": "<primary docs URL or 'multiple'>",
   "fetched_at": "<ISO-8601 UTC timestamp>",
@@ -119,7 +119,7 @@ Use `mkdir -p` on the parent dir as needed before writing.
 Print a short summary: how many endpoints, what was skipped, what's rough. End with the suggested next command:
 
 ```
-Next: aomi-openapi gen-client <platform>
+Next: aomi-openapi gen-client <name>
 ```
 
 ## Naming components — avoid progenitor enum-name collisions
@@ -136,7 +136,7 @@ To stay safe:
 
 - **Don't fabricate.** If the docs are unclear about a response field's type, mark it `type: object` with `additionalProperties: true` and note it in `completeness.notes`. Never guess.
 - **Don't over-spec.** This is a starting point for codegen, not a contract. 80% accurate covering the endpoints the user wants is better than 95% accurate covering endpoints they don't.
-- **Don't run `cargo build` or codegen here.** This skill ends at the spec file. The user will run `aomi-openapi gen-client` (and `gen-tool`) next.
+- **Don't run `cargo build` or codegen here.** This skill ends at the spec file. The user will run `aomi-openapi gen-client <name>` and `aomi-openapi gen-tool <name>` next (`aomi-openapi new <name>` runs the whole chain for a new package).
 - **Don't co-locate when shared, don't centralize when package-local.** A spec in the wrong place breaks gen-client's path resolution.
 
 ## Example invocations

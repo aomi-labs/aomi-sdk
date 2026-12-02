@@ -546,7 +546,13 @@ async fn serve(mut stream: TcpStream, hosts: Arc<Vec<String>>, exchanges: Arc<Mu
                 .to_vec(),
         }
     };
-    let _ = stream.write_all(&reply).await;
+    // Half-close, then drain what the client still sends: closing a socket
+    // with unread bytes would reset the connection.
+    if stream.write_all(&reply).await.is_ok() && stream.shutdown().await.is_ok() {
+        let mut rest = [0u8; 1024];
+        let drain = async { while matches!(stream.read(&mut rest).await, Ok(n) if n > 0) {} };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), drain).await;
+    }
 }
 
 /// Reads one HTTP/1.1 request: the head, then a `content-length` or

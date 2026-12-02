@@ -5,7 +5,7 @@ use aomi_sdk::bindings::aomi::package::types::{
     ContinuationData, Outcome as WitOutcome, SignRequest as WitSign, StageKind,
 };
 use aomi_sdk::{
-    Audience, Ctx, Erc191Domain, Image, Outcome, Result, SignRequest, StageTx, Tool, testing,
+    Ctx, Erc191Domain, Image, Outcome, Result, SignRequest, StageTx, Tool, ToolAudience, testing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ pub struct Submit;
 impl Tool for Submit {
     const NAME: &'static str = "submit";
     const DESCRIPTION: &'static str = "Submit the signed order.";
-    const AUDIENCE: Audience = Audience::Direct;
+    const AUDIENCE: ToolAudience = ToolAudience::Direct;
     const CONTINUATION: bool = true;
     type Args = NoArgs;
 
@@ -74,9 +74,9 @@ fn describe_lists_both_tools() {
         (echo.name.as_str(), submit.name.as_str()),
         ("echo", "submit")
     );
-    assert_eq!(echo.audience, Audience::Model);
+    assert_eq!(echo.audience, ToolAudience::Model);
     assert!(!echo.continuation);
-    assert_eq!(submit.audience, Audience::Direct);
+    assert_eq!(submit.audience, ToolAudience::Direct);
     assert!(submit.continuation);
     let schema: Value = serde_json::from_str(&echo.schema).unwrap();
     assert_eq!(schema["properties"]["text"]["type"], "string");
@@ -135,10 +135,10 @@ fn data_outcome_carries_images() {
 }
 
 #[test]
-fn prepared_outcome_carries_evidence_and_follow_up() {
-    let out = Outcome::prepared(json!({ "route": "lifi" }))
+fn stage_outcome_carries_evidence_and_then() {
+    let out = Outcome::stage(json!({ "route": "lifi" }))
         .tx(StageTx::evm(json!({ "to": "0x11", "data": "0x" })).evidence(2))
-        .follow_up("status", "Check the bridge", &json!({ "id": "t-1" }))
+        .then("status", "Check the bridge", &json!({ "id": "t-1" }))
         .failure_rule(&["revert"], "slippage", "Quote again")
         .wit()
         .unwrap();
@@ -155,8 +155,15 @@ fn prepared_outcome_carries_evidence_and_follow_up() {
     );
     assert_eq!(p.failure_rules[0].any_of, ["revert"]);
 
-    let orphan = Outcome::prepared(json!({})).follow_up("status", "", &json!({}));
-    assert_eq!(orphan.wit().unwrap_err().code, "outcome_invalid");
+    let orphan = Outcome::stage(json!({})).then("status", "", &json!({}));
+    let orphan = orphan.wit().unwrap_err();
+    assert_eq!(orphan.code, "outcome_invalid");
+    assert_eq!(orphan.message, "then() needs a tx() before it");
+    let data = Outcome::data(json!({})).then("status", "", &json!({}));
+    assert_eq!(
+        data.wit().unwrap_err().message,
+        "then() needs a sign or stage outcome"
+    );
     let wrong = Outcome::data(json!({})).tx(StageTx::svm_tx(json!({})));
     assert_eq!(wrong.wit().unwrap_err().code, "outcome_invalid");
 }

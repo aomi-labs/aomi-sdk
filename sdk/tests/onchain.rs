@@ -1,6 +1,6 @@
 //! `onchain!()` turns the descriptor `aomi build gen` writes into call
 //! types: the selector and addresses are the descriptor's.
-#![cfg(feature = "alloy")]
+#![cfg(feature = "evm")]
 
 use aomi_sdk::alloy::primitives::{Address, U256, address};
 use aomi_sdk::alloy::sol_types::SolCall;

@@ -1,4 +1,5 @@
-//! Outcome builders: `data`, `prepared` and `sign`, mapped to the WIT `outcome`.
+//! Outcome builders: `data`, `stage` and `sign`, mapped to the WIT `outcome`
+//! (`stage` builds its `prepared` case).
 
 use serde::Serialize;
 use serde_json::Value;
@@ -40,8 +41,9 @@ impl Outcome {
         })
     }
 
-    /// Transactions for the core staging lanes; add them with [`Outcome::tx`].
-    pub fn prepared(summary: impl Serialize) -> Self {
+    /// Transactions for the core staging lanes; add them with [`Outcome::tx`]
+    /// and say what to call after one with [`Outcome::then`].
+    pub fn stage(summary: impl Serialize) -> Self {
         Self(json(&summary).map(|summary| {
             WitOutcome::Prepared(PreparedReply {
                 summary,
@@ -57,27 +59,7 @@ impl Outcome {
                 p.txs.push(tx);
                 Ok(())
             }
-            _ => Err(misuse("tx", "prepared")),
-        })
-    }
-
-    /// Names the `continuation` tool to call about the last added transaction.
-    pub fn follow_up(self, tool: &str, note: &str, data: &impl Serialize) -> Self {
-        let data = json(data);
-        self.edit(|o| match o {
-            WitOutcome::Prepared(p) => {
-                let tx = p
-                    .txs
-                    .last_mut()
-                    .ok_or_else(|| err("outcome_invalid", "follow_up() needs a tx() before it"))?;
-                tx.follow_up = Some(FollowUp {
-                    tool: tool.into(),
-                    note: note.into(),
-                    data: data?,
-                });
-                Ok(())
-            }
-            _ => Err(misuse("follow_up", "prepared")),
+            _ => Err(misuse("tx", "stage")),
         })
     }
 
@@ -91,7 +73,7 @@ impl Outcome {
                 });
                 Ok(())
             }
-            _ => Err(misuse("failure_rule", "prepared")),
+            _ => Err(misuse("failure_rule", "stage")),
         })
     }
 
@@ -111,7 +93,9 @@ impl Outcome {
         }))
     }
 
-    /// The `continuation` tool to call once signed, with at most 16 KiB of state.
+    /// The `continuation` tool to call next, with its state. On a `sign`
+    /// outcome: once signed, with at most 16 KiB of state. On a `stage`
+    /// outcome: about the last added transaction (its WIT `follow-up`).
     pub fn then(self, tool: &str, note: &str, state: &impl Serialize) -> Self {
         let state = json(state);
         self.edit(|o| match o {
@@ -131,7 +115,19 @@ impl Outcome {
                 s.then.state = state;
                 Ok(())
             }
-            _ => Err(misuse("then", "sign")),
+            WitOutcome::Prepared(p) => {
+                let tx = p
+                    .txs
+                    .last_mut()
+                    .ok_or_else(|| err("outcome_invalid", "then() needs a tx() before it"))?;
+                tx.follow_up = Some(FollowUp {
+                    tool: tool.into(),
+                    note: note.into(),
+                    data: state?,
+                });
+                Ok(())
+            }
+            WitOutcome::Data(_) => Err(misuse("then", "sign or stage")),
         })
     }
 

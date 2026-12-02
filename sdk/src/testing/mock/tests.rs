@@ -92,11 +92,11 @@ impl Tool for Approve {
             return Err(err("would_revert", "the approval reverts"));
         }
         let summary = json!({ "action": "approve", "gas": call.gas_used, "logs": call.logs.len() });
-        Ok(Outcome::prepared(summary)
+        Ok(Outcome::stage(summary)
             .tx(StageTx::evm(json!({
                 "chain_id": 8453, "to": args.token, "data": "0x095ea7b3", "value": "0"
             })))
-            .follow_up("status", "check the approval", &json!({ "token": "usdc" })))
+            .then("status", "check the approval", &json!({ "token": "usdc" })))
     }
 }
 

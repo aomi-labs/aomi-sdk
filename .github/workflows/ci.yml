@@ -55,4 +55,4 @@ jobs:
         run: cargo build --locked -p aomi-sdk -p hello-reader -p keyed-header -p aomi-progenitor-client -p aomi-progenitor-fixture --target wasm32-wasip2
 
       - name: Package the published crates (dry run)
-        run: cargo publish --locked --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-idl -p aomi-sandbox -p aomi-spec
+        run: cargo publish --locked --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-openapi -p aomi-idl -p aomi-sandbox -p aomi-spec

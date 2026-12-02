@@ -3,7 +3,7 @@ use eyre::Result;
 use super::{SpecHit, detect_format, fetch_text};
 
 /// Standard paths a lot of modern APIs publish their OpenAPI spec at.
-/// We append each to a small set of host guesses derived from the platform name.
+/// We append each to a small set of host guesses derived from the package name.
 const PATHS: &[&str] = &[
     "/openapi.json",
     "/openapi.yaml",
@@ -18,13 +18,13 @@ const PATHS: &[&str] = &[
 
 /// Probe the well-known locations for a discoverable spec. Tries `--from-url`
 /// first (when supplied via cascade caller), otherwise builds host guesses
-/// from the platform name.
-pub fn find(platform: &str, from_url: Option<&str>) -> Result<Option<SpecHit>> {
+/// from the package name.
+pub fn find(name: &str, from_url: Option<&str>) -> Result<Option<SpecHit>> {
     if let Some(url) = from_url {
         return try_url(url);
     }
 
-    let hosts = host_guesses(platform);
+    let hosts = host_guesses(name);
     for host in hosts {
         for path in PATHS {
             let url = format!("https://{host}{path}");
@@ -36,8 +36,8 @@ pub fn find(platform: &str, from_url: Option<&str>) -> Result<Option<SpecHit>> {
     Ok(None)
 }
 
-fn host_guesses(platform: &str) -> Vec<String> {
-    let p = platform.to_lowercase();
+fn host_guesses(name: &str) -> Vec<String> {
+    let p = name.to_lowercase();
     vec![
         format!("api.{p}.com"),
         format!("{p}.com"),

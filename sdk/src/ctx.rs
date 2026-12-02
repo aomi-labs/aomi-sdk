@@ -9,7 +9,7 @@ use crate::{Ctx, Family, Result, Wallet, err};
 #[derive(Clone, Debug)]
 pub struct Continuation<T> {
     pub commit_id: String,
-    /// The state from `then`, or the data from `follow_up`.
+    /// The state passed to [`crate::Outcome::then`].
     pub state: T,
     /// A confirmed signature request: EVM 0x hex, SVM base64.
     pub signature: Option<String>,

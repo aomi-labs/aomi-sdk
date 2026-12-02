@@ -4,19 +4,34 @@
 
 ### Changed (breaking)
 
-- `aomi-sdk` is the guest SDK for `aomi:package@1.0.0` (contract version 1).
+- `aomi-sdk` is the guest SDK for `aomi:package@1.0.0` (world version 1,
+  `aomi_sdk::WORLD`).
   A package is a `wasm32-wasip2` component, not a native `cdylib`. The WIT is
   in `wit/`.
 - One `Tool` trait (`NAME`, `DESCRIPTION`, `Args`, `AUDIENCE`, `CONTINUATION`,
   `async fn run(args, &Ctx) -> Result<Outcome>`) and `package!(..)`, which
   exports `describe` and `call-tool`.
-- Tools return `Outcome::data`, `Outcome::prepared` or `Outcome::sign`.
-  Routed returns are gone.
-- The `aomi-build` binary is now `aomi-openapi`: it generates API clients and
-  tool stubs from OpenAPI specs. The `aomi build` command of the npm CLI is a
-  different tool, and it is the one that publishes packages.
+- Tools return `Outcome::data`, `Outcome::stage` or `Outcome::sign`. A stage
+  outcome adds transactions with `.tx(StageTx)`; `.then(tool, note, &state)`
+  names the continuation tool, on a sign outcome (once signed, at most 16 KiB
+  of state) and on a stage outcome (about the last added transaction). Routed
+  returns are gone. The WIT names are unchanged (`prepared`, `follow-up`).
+- The tool caller kind is `aomi_sdk::ToolAudience` (no `Audience` alias);
+  `Tool::AUDIENCE` keeps its name.
+- The chain features are `evm` (was `alloy`: `onchain!()`,
+  `chain::evm(..).at(..).provider()`, `aomi_sdk::alloy`) and `svm`.
+- The `aomi-build` binary is now `aomi-openapi`, its own crate
+  (`cargo install aomi-openapi`); `aomi-sdk` has no `cli` feature and none of
+  its dependencies. It generates API clients and tool stubs from OpenAPI
+  specs; the `aomi build` command of the npm CLI is a different tool, and it
+  is the one that publishes packages. Every subcommand takes the package
+  `<name>`; `new-package` is `aomi-openapi new <name>`, which also lists
+  `packages/<name>` in the root `aomi.toml` and names `aomi-sdk` from the
+  workspace only when the root `Cargo.toml` declares it (else `"8"`).
+  `gen-tool <name>` finds the package through the root `[[packages]]`. The
+  global `--root <dir>` sets the project root.
 - `aomi-openapi tighten-spec` and `test-schema` default to
-  `packages/<platform>/openapi.yaml`, like `gen-specs`.
+  `packages/<name>/openapi.yaml`, like `gen-specs`.
 
 ### Added
 
@@ -27,8 +42,17 @@
   server runs, behind `HostServices`; `sandbox/wit` links `sdk/wit`),
   `aomi-idl` (Anchor IDL parsing) and the `aomi-build-core` binary behind
   `aomi build` (`contracts add` is now `onchain add`).
+- `aomi-build-core test <folder>` (what `aomi build test` runs): every
+  `fixtures/<case>.json` of a package on its built component in the real
+  sandbox, with recorded HTTP, chain reads and simulations and the same strict
+  verdict as `testing`; staged transactions are checked against the package's
+  own `[onchain]` rows. One JSON report; a failed case fails the command.
+- The workspace `Cargo.lock` is tracked; CI and `aomi-build-core` builds use
+  `--locked`.
 - `aomi.toml` `[package] world = 1` replaces `contract = 1` (the WIT world
-  version; a mismatch reads "world N; this host runs 1").
+  version; a mismatch reads "world N; this host runs 1"). A release stored
+  with `contract = 1` still reads (its row and bundle are unchanged); packing
+  and publishing refuse `contract`.
 - New modules over the host imports: `http` (reqwest-shaped over `wstd`;
   `Response::record()` reads the host's `aomi-record` header), `secrets`,
   `chain`, `log`.

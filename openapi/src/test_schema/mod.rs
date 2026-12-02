@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::client::Mode;
-use crate::specs::workspace_root;
+use crate::specs::project_root;
 
 #[derive(Args, Debug)]
 pub struct TestSchemaArgs {
-    /// Platform name (looks for packages/<platform>/openapi.yaml).
-    pub platform: String,
+    /// Package name (looks for packages/<name>/openapi.yaml).
+    pub name: String,
 
-    /// Override the spec path. Defaults to packages/<platform>/openapi.yaml.
+    /// Override the spec path. Defaults to packages/<name>/openapi.yaml.
     #[arg(long)]
     pub spec: Option<PathBuf>,
 
@@ -74,11 +74,11 @@ pub enum Runner {
 }
 
 pub fn run(args: TestSchemaArgs) -> Result<()> {
-    let root = workspace_root()?;
+    let root = project_root()?;
     let spec_path = args
         .spec
         .clone()
-        .unwrap_or_else(|| Mode::PackageLocal.spec_path(&root, &args.platform));
+        .unwrap_or_else(|| Mode::PackageLocal.spec_path(&root, &args.name));
     if !spec_path.exists() {
         bail!("spec not found at {}", spec_path.display());
     }

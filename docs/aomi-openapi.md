@@ -1,7 +1,7 @@
 # aomi-openapi
 
 Generates API clients and tool stubs for Aomi packages from OpenAPI specs. Install it with
-`cargo install aomi-sdk --features cli`. The `aomi build` command of the npm CLI is a
+`cargo install aomi-openapi`. The `aomi build` command of the npm CLI is a
 different tool: it scaffolds, tests and publishes packages.
 
 ```
@@ -9,31 +9,40 @@ gen-specs ──▶ gen-client ──▶ gen-tool ──▶ curate ──▶ car
    (1)          (2)            (3)         (4)          (5)
 ```
 
-Each stage runs on its own; `aomi-openapi new-package` runs stages 1–3 and 5.
+Each stage runs on its own; `aomi-openapi new <name>` runs stages 1–3 and 5 and lists the
+package in the root `aomi.toml` (`[[packages]] path = "packages/<name>"`). Every subcommand
+takes the package name; the project root is the nearest folder up with a root `aomi.toml`
+(`[project]`), else the Cargo workspace root, or `--root <dir>`. A package listed in the root
+`[[packages]]` is found by its `[package] name`; any other is `packages/<name>/`.
 
 ```
-aomi-openapi gen-specs    <p>   # discover or fetch an OpenAPI spec, write YAML
-aomi-openapi gen-client   <p>   # OpenAPI YAML → typed Rust client
-aomi-openapi gen-tool     <p>   # generated client → package crate with one stub tool per operation
-aomi-openapi new-package  <p>   # gen-specs + gen-client + gen-tool + cargo build
-aomi-openapi tighten-spec <p>   # replace additionalProperties: true with schemas inferred from samples
-aomi-openapi test-schema  <p>   # check the spec against the live API with Schemathesis
+aomi-openapi gen-specs    <name>   # discover or fetch an OpenAPI spec, write YAML
+aomi-openapi gen-client   <name>   # OpenAPI YAML → typed Rust client
+aomi-openapi gen-tool     <name>   # generated client → package crate with one stub tool per operation
+aomi-openapi new          <name>   # gen-specs + gen-client + gen-tool + cargo build, listed in the root
+aomi-openapi tighten-spec <name>   # replace additionalProperties: true with schemas inferred from samples
+aomi-openapi test-schema  <name>   # check the spec against the live API with Schemathesis
 ```
 
 ## Where files go
 
-The default is **package-local**: the spec, client and tools live in `packages/<p>/`.
-With `--shared`, the spec and client are a crate `crates/clients/<p>` named `<p>-client`
+The default is **package-local**: the spec, client and tools live in `packages/<name>/`.
+With `--shared`, the spec and client are a crate `crates/clients/<name>` named `<name>-client`
 that several packages can depend on (for a large API such as an exchange).
 
-`gen-specs`, `gen-client` and `new-package` are package-local unless `--shared` is passed.
-`gen-tool` uses the package-local client when `packages/<p>/src/client/` exists and the
+`gen-specs`, `gen-client` and `new` are package-local unless `--shared` is passed.
+`gen-tool` uses the package-local client when `packages/<name>/src/client/` exists and the
 shared crate otherwise; `--shared` forces the shared crate.
 
+A package's `Cargo.toml` takes `aomi-sdk` and `aomi-progenitor-client` from the workspace
+(`{ workspace = true }`) when the root `Cargo.toml` declares `aomi-sdk` in
+`[workspace.dependencies]`, and by version (`aomi-sdk = "8"`) otherwise, as in a project from
+`aomi build init`.
+
 ```
-packages/<p>/openapi.yaml       crates/clients/<p>/openapi.yaml    (1) spec
-packages/<p>/src/client/        crates/clients/<p>/src/            (2) client
-packages/<p>/{Cargo.toml, aomi.toml, src/lib.rs, src/tool.rs}      (3) package and stubs
+packages/<name>/openapi.yaml       crates/clients/<name>/openapi.yaml    (1) spec
+packages/<name>/src/client/        crates/clients/<name>/src/            (2) client
+packages/<name>/{Cargo.toml, aomi.toml, src/lib.rs, src/tool.rs}      (3) package and stubs
 ```
 
 ## (1) `gen-specs`
@@ -99,30 +108,30 @@ Test the tool logic natively with `aomi_sdk::testing`.
 ## (5) Build the component
 
 ```sh
-cargo build -p <p> --target wasm32-wasip2 --release
-# target/wasm32-wasip2/release/<p>.wasm
+cargo build -p <name> --target wasm32-wasip2 --release
+# target/wasm32-wasip2/release/<name>.wasm
 ```
 
 ## Optional: `tighten-spec` and `test-schema`
 
 Many specs declare reply bodies as `additionalProperties: true`, which gives an untyped
-JSON map. Save real replies under `packages/<p>/openapi.samples/` and let `tighten-spec`
+JSON map. Save real replies under `packages/<name>/openapi.samples/` and let `tighten-spec`
 infer schemas from them:
 
 ```sh
-curl ... > packages/<p>/openapi.samples/getQuote.200.json
-aomi-openapi tighten-spec <p>             # preview the change
-aomi-openapi tighten-spec <p> --in-place
-aomi-openapi gen-client <p> --force
+curl ... > packages/<name>/openapi.samples/getQuote.200.json
+aomi-openapi tighten-spec <name>             # preview the change
+aomi-openapi tighten-spec <name> --in-place
+aomi-openapi gen-client <name> --force
 ```
 
-`test-schema <p> --base-url <url>` runs Schemathesis against the live API to find where the
+`test-schema <name> --base-url <url>` runs Schemathesis against the live API to find where the
 spec and the API disagree; it prints install instructions when Schemathesis is missing.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `gen-client` fails to generate | Write the normalised spec with `--preprocessed`, find the construct the generator rejects, then fix the spec or add a pass in `sdk/bin/openapi/spec_load` |
+| `gen-client` fails to generate | Write the normalised spec with `--preprocessed`, find the construct the generator rejects, then fix the spec or add a pass in `openapi/src/spec_load` |
 | A stub has a very long tool name | The spec's `operationId` is derived from the path: rename it in the spec or when curating |
 | A package does not compile after curating | Compare the call in `tool.rs` with the method's signature in the generated `client.rs` |

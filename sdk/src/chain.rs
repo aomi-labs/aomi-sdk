@@ -16,7 +16,7 @@ pub use host::View;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fake;
-#[cfg(feature = "alloy")]
+#[cfg(feature = "evm")]
 mod provider;
 
 /// Reads on an EVM chain, at the latest block unless [`Evm::at`] says otherwise.
@@ -27,7 +27,8 @@ pub fn evm(chain_id: u64) -> Evm {
     }
 }
 
-/// Reads on a Solana cluster ("mainnet-beta", "devnet"), at latest state.
+/// Reads on a Solana cluster ("mainnet", "devnet"; the host also accepts
+/// "mainnet-beta"), at latest state.
 pub fn svm(cluster: impl Into<String>) -> Svm {
     Svm {
         cluster: cluster.into(),

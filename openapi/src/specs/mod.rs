@@ -14,7 +14,7 @@ pub use meta::SpecMeta;
 pub enum Source {
     /// Try every source in order: well-known → apis-guru → github.
     All,
-    /// Well-known paths (e.g. https://api.<platform>.com/openapi.json).
+    /// Well-known paths (e.g. https://api.<name>.com/openapi.json).
     WellKnown,
     /// APIs.guru curated directory (https://apis.guru).
     ApisGuru,
@@ -24,15 +24,15 @@ pub enum Source {
 
 #[derive(Args, Debug)]
 pub struct GenSpecsArgs {
-    /// Platform name (e.g. "binance", "dune", "okx").
-    pub platform: String,
+    /// Package name (e.g. "binance", "dune", "okx").
+    pub name: String,
 
     /// Where to look for a spec.
     #[arg(long, value_enum, default_value_t = Source::All)]
     pub source: Source,
 
-    /// Output path for the YAML spec. Defaults to packages/<platform>/openapi.yaml
-    /// (or crates/clients/<platform>/openapi.yaml when --shared is set), resolved against
+    /// Output path for the YAML spec. Defaults to packages/<name>/openapi.yaml
+    /// (or crates/clients/<name>/openapi.yaml when --shared is set), resolved against
     /// the workspace root.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -45,9 +45,9 @@ pub struct GenSpecsArgs {
     #[arg(long)]
     pub from_url: Option<String>,
 
-    /// Treat this provider as a shared library (a crate under crates/clients/). Default is
+    /// Treat this API as a shared library (a crate under crates/clients/). Default is
     /// package-local — the spec, generated client, and tool layer all live inside
-    /// `packages/<platform>/`. Use --shared for big platforms (Binance, Bybit, …)
+    /// `packages/<name>/`. Use --shared for big platforms (Binance, Bybit, …)
     /// where the same client is reused by multiple Aomi packages.
     #[arg(long)]
     pub shared: bool,
@@ -60,7 +60,7 @@ impl GenSpecsArgs {
         } else {
             Mode::PackageLocal
         };
-        mode.spec_path(root, &self.platform)
+        mode.spec_path(root, &self.name)
     }
 }
 
@@ -94,8 +94,8 @@ pub fn run(args: GenSpecsArgs) -> Result<()> {
         );
     }
 
-    println!("Searching for OpenAPI spec for `{}`...", args.platform);
-    let hit = cascade(&args.platform, args.source, args.from_url.as_deref())?;
+    println!("Searching for OpenAPI spec for `{}`...", args.name);
+    let hit = cascade(&args.name, args.source, args.from_url.as_deref())?;
 
     let yaml_body = normalise_to_yaml(&hit)?;
 
@@ -106,7 +106,7 @@ pub fn run(args: GenSpecsArgs) -> Result<()> {
     std::fs::write(&out_path, &yaml_body)
         .with_context(|| format!("failed to write {}", out_path.display()))?;
 
-    let meta = SpecMeta::from_hit(&args.platform, &hit);
+    let meta = SpecMeta::from_hit(&args.name, &hit);
     let meta_path = out_path.with_extension("meta.json");
     std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)
         .with_context(|| format!("failed to write {}", meta_path.display()))?;
@@ -117,44 +117,44 @@ pub fn run(args: GenSpecsArgs) -> Result<()> {
     Ok(())
 }
 
-fn cascade(platform: &str, source: Source, from_url: Option<&str>) -> Result<SpecHit> {
+fn cascade(name: &str, source: Source, from_url: Option<&str>) -> Result<SpecHit> {
     let try_well_known = matches!(source, Source::All | Source::WellKnown) || from_url.is_some();
     let try_apis_guru = from_url.is_none() && matches!(source, Source::All | Source::ApisGuru);
     let try_github = from_url.is_none() && matches!(source, Source::All | Source::Github);
 
     if try_well_known {
-        match well_known::find(platform, from_url) {
+        match well_known::find(name, from_url) {
             Ok(Some(hit)) => return Ok(hit),
             Ok(None) => println!("  well-known: no match"),
             Err(e) => println!("  well-known: error: {e:#}"),
         }
     }
     if try_apis_guru {
-        match apis_guru::find(platform) {
+        match apis_guru::find(name) {
             Ok(Some(hit)) => return Ok(hit),
             Ok(None) => println!("  apis-guru: no match"),
             Err(e) => println!("  apis-guru: error: {e:#}"),
         }
     }
     if try_github {
-        match github::find(platform) {
+        match github::find(name) {
             Ok(Some(hit)) => return Ok(hit),
             Ok(None) => println!("  github: no match"),
             Err(e) => println!("  github: error: {e:#}"),
         }
     }
 
-    bail!(skill_handoff_message(platform));
+    bail!(skill_handoff_message(name));
 }
 
-fn skill_handoff_message(platform: &str) -> String {
+fn skill_handoff_message(name: &str) -> String {
     format!(
-        "no spec found for `{platform}` from any source.\n\n\
+        "no spec found for `{name}` from any source.\n\n\
          If you know the spec's URL, retry with --from-url:\n\n  \
-         aomi-openapi gen-specs {platform} --from-url https://example.com/openapi.json\n\n\
+         aomi-openapi gen-specs {name} --from-url https://example.com/openapi.json\n\n\
          Otherwise, draft one from docs via the `aomi-package-client-api-gen` skill in Claude Code:\n\n  \
-         /aomi-package-client-api-gen {platform} <docs-url>\n\n\
-         The skill will produce packages/{platform}/openapi.yaml from the platform's docs."
+         /aomi-package-client-api-gen {name} <docs-url>\n\n\
+         The skill will produce packages/{name}/openapi.yaml from the name's docs."
     )
 }
 
@@ -173,28 +173,58 @@ fn resolve_out_path(args: &GenSpecsArgs) -> Result<PathBuf> {
     if let Some(p) = &args.out {
         return Ok(p.clone());
     }
-    let root = workspace_root()?;
+    let root = project_root()?;
     Ok(args.default_spec_path(&root))
 }
 
-pub(crate) fn workspace_root() -> Result<PathBuf> {
-    // Walk up from CWD until we find a Cargo.toml that declares a [workspace].
-    let mut cur = std::env::current_dir()?;
-    loop {
-        let candidate = cur.join("Cargo.toml");
-        if candidate.exists() {
-            let body = std::fs::read_to_string(&candidate)?;
-            if body.contains("[workspace]") {
-                return Ok(cur);
-            }
-        }
-        if !cur.pop() {
-            bail!(
-                "could not locate workspace root from {:?}",
-                std::env::current_dir()?
-            );
-        }
+static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Sets the project root (`--root`).
+pub(crate) fn set_root(root: PathBuf) {
+    let _ = ROOT.set(root);
+}
+
+/// The project root: `--root`, else the nearest folder up from here whose
+/// `aomi.toml` has `[project]` (an `aomi build init` project), else the
+/// nearest with a Cargo `[workspace]`.
+pub(crate) fn project_root() -> Result<PathBuf> {
+    if let Some(root) = ROOT.get() {
+        return Ok(root.clone());
     }
+    let here = std::env::current_dir()?;
+    let found = |file: &str, table: &str| {
+        here.ancestors()
+            .find(|dir| {
+                std::fs::read_to_string(dir.join(file))
+                    .ok()
+                    .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+                    .is_some_and(|doc| doc.contains_key(table))
+            })
+            .map(Path::to_path_buf)
+    };
+    found("aomi.toml", "project")
+        .or_else(|| found("Cargo.toml", "workspace"))
+        .ok_or_else(|| {
+            eyre::eyre!("no project root (aomi.toml with [project]) above {here:?}; pass --root")
+        })
+}
+
+/// Package `name`'s folder: the root's `[[packages]]` entry whose
+/// `aomi.toml` names it, else `packages/<name>`.
+pub(crate) fn package_dir(root: &Path, name: &str) -> PathBuf {
+    let listed = std::fs::read_to_string(root.join("aomi.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|doc| {
+            let packages = doc.get("packages")?.as_array_of_tables()?;
+            packages.iter().find_map(|entry| {
+                let path = root.join(entry.get("path")?.as_str()?);
+                let text = std::fs::read_to_string(path.join("aomi.toml")).ok()?;
+                let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+                (doc.get("package")?.get("name")?.as_str()? == name).then_some(path)
+            })
+        });
+    listed.unwrap_or_else(|| root.join("packages").join(name))
 }
 
 pub(crate) fn fetch_text(url: &str) -> Result<String> {

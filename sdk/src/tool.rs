@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 
 use crate::bindings::aomi::package::types::{Outcome as WitOutcome, ToolDef};
-use crate::{Audience, Ctx, Outcome, Result, err};
+use crate::{Ctx, Outcome, Result, ToolAudience, err};
 
 /// One tool of a package. The host exposes it as `<package>_<NAME>`.
 pub trait Tool {
@@ -13,9 +13,9 @@ pub trait Tool {
     const DESCRIPTION: &'static str;
     /// `Model` tools are in the model's catalogue; `Direct` tools are called
     /// only by channel shortcuts and buttons.
-    const AUDIENCE: Audience = Audience::Model;
-    /// Set on a tool named by a `sign` outcome's `then` or a prepared
-    /// transaction's `follow_up`; it reads [`Ctx::continuation`].
+    const AUDIENCE: ToolAudience = ToolAudience::Model;
+    /// Set on a tool named by [`Outcome::then`], on a `sign` or a `stage`
+    /// outcome; it reads [`Ctx::continuation`].
     const CONTINUATION: bool = false;
     /// The arguments; their JSON Schema is what `describe` reports.
     type Args: DeserializeOwned + JsonSchema;

@@ -1,4 +1,4 @@
-//! A skills-only package: no tools, so `describe` lists none and every call is unknown.
+//! A text-only package: no tools, so `describe` lists none and every call is unknown.
 
 use aomi_sdk::bindings::Guest;
 use aomi_sdk::testing;

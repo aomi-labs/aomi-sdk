@@ -345,7 +345,11 @@ fn read_json(path: &Path) -> Result<Value, Refusal> {
         .map_err(|e| Refusal::new("interface_invalid", format!("{}: {e}", path.display())))
 }
 
-#[tokio::main]
+// One thread, as the sandbox's own tests run: on a busy machine a
+// multi-threaded runtime intermittently surfaced a fixture's plain-HTTP
+// exchange to the guest as `connection reset` (seen at load 130+, never on
+// one thread).
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     match Command::parse().run().await {
         // A report that carries an `error` (failed cases) fails the command.

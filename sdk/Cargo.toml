@@ -5,34 +5,13 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Guest SDK for Aomi packages (aomi:package@1.0.0 WebAssembly components) and the aomi-openapi CLI"
+description = "Guest SDK for Aomi packages (aomi:package@1.0.0 WebAssembly components)"
 
 [features]
 default = []
-# Compile the `aomi-openapi` binary and its supporting
-# modules. Off by default so library consumers don't drag in
-# clap/reqwest/progenitor/syn just to depend on the SDK. Enable via
-# `cargo install aomi-sdk --features cli` or
-# `cargo build -p aomi-sdk --features cli`.
-cli = [
-    "dep:clap",
-    "dep:reqwest",
-    "dep:inquire",
-    "dep:serde_yaml",
-    "dep:chrono",
-    "dep:aomi-progenitor-impl",
-    "dep:openapiv3",
-    "dep:indexmap",
-    "dep:prettyplease",
-    "dep:syn",
-    "dep:proc-macro2",
-    "dep:toml_edit",
-    "dep:eyre",
-    "dep:sha2",
-]
 # `onchain!()` and `chain::evm(id).at(view).provider()`, an alloy `RootProvider`
-# over the host's `evm-read`.
-alloy = [
+# over the host's `evm-read`; the alloy crates as `aomi_sdk::alloy`.
+evm = [
     "dep:aomi-sdk-macros",
     "dep:alloy-json-rpc",
     "dep:alloy-primitives",
@@ -64,7 +43,7 @@ serde_urlencoded = "0.7"
 wit-bindgen = "=0.63.0"
 wstd = "=0.6.8"
 
-# `alloy` feature. The core crates (primitives, sol-*) are pinned to exactly 1.5.7 and the
+# `evm` feature. The core crates (primitives, sol-*) are pinned to exactly 1.5.7 and the
 # provider crates to exactly 1.7.3: newer sol-macro and sol-type-parser releases do not build
 # against primitives 1.5.7, so these versions move together.
 aomi-sdk-macros = { path = "../macros", version = "8.0.0", optional = true }
@@ -87,28 +66,8 @@ bs58 = { version = "0.5", optional = true }
 
 # `fixture` and `testing` features.
 hmac = { version = "0.12", optional = true }
-toml = { version = "0.8", optional = true, default-features = false, features = ["parse"] }
-
-# Optional deps — pulled in only when the `cli` feature is enabled.
-clap = { version = "4", features = ["derive"], optional = true }
-reqwest = { workspace = true, optional = true }
-inquire = { version = "0.7", optional = true }
-serde_yaml = { version = "0.9", optional = true }
-chrono = { workspace = true, features = ["serde"], optional = true }
-aomi-progenitor-impl = { path = "../progenitor-impl", version = "0.14", optional = true }
-openapiv3 = { version = "2.2", optional = true }
-indexmap = { version = "2", optional = true }
-prettyplease = { version = "0.2", optional = true }
-syn = { version = "2", features = ["full"], optional = true }
-proc-macro2 = { version = "1", optional = true }
-toml_edit = { version = "0.22", optional = true }
-eyre = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-
-[[bin]]
-name = "aomi-openapi"
-path = "bin/openapi/main.rs"
-required-features = ["cli"]
+toml = { version = "0.8", optional = true, default-features = false, features = ["parse"] }
 
 [package.metadata.docs.rs]
 all-features = true

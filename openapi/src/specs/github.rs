@@ -24,7 +24,7 @@ struct Repo {
     description: Option<String>,
 }
 
-pub fn find(platform: &str) -> Result<Option<SpecHit>> {
+pub fn find(name: &str) -> Result<Option<SpecHit>> {
     let token = std::env::var("GITHUB_TOKEN").ok();
     if token.is_none() {
         // Unauth code search is heavily rate-limited; surface this as a soft skip.
@@ -34,7 +34,7 @@ pub fn find(platform: &str) -> Result<Option<SpecHit>> {
     let token = token.unwrap();
 
     let query = format!(
-        "{platform} filename:openapi extension:yaml OR filename:openapi extension:json \
+        "{name} filename:openapi extension:yaml OR filename:openapi extension:json \
          OR filename:swagger extension:yaml OR filename:swagger extension:json"
     );
 

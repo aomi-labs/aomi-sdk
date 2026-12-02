@@ -3,23 +3,23 @@ use eyre::{Context, Result, bail};
 use inquire::MultiSelect;
 use std::path::PathBuf;
 
-use crate::client::{Mode, detect_generated_deps, ensure_deps};
+use crate::client::{Deps, Mode, detect_generated_deps, ensure_deps};
 use crate::spec_load;
-use crate::specs::workspace_root;
+use crate::specs::{package_dir, project_root};
 
 mod render;
 
 #[derive(Args, Debug)]
 pub struct GenToolArgs {
-    /// Platform name.
-    pub platform: String,
+    /// Package name.
+    pub name: String,
 
-    /// Override the spec path. Defaults to packages/<platform>/openapi.yaml
-    /// (or crates/clients/<platform>/openapi.yaml when --shared is set).
+    /// Override the spec path. Defaults to packages/<name>/openapi.yaml
+    /// (or crates/clients/<name>/openapi.yaml when --shared is set).
     #[arg(long)]
     pub spec: Option<PathBuf>,
 
-    /// Override the output directory. Defaults to packages/<platform>/.
+    /// Override the output directory. Defaults to packages/<name>/.
     #[arg(long)]
     pub out: Option<PathBuf>,
 
@@ -31,21 +31,17 @@ pub struct GenToolArgs {
     #[arg(long)]
     pub force: bool,
 
-    /// The client is the shared crate `<platform>-client` under crates/clients/.
+    /// The client is the shared crate `<name>-client` under crates/clients/.
     /// Auto-detected when omitted: a client module at
-    /// `packages/<platform>/src/client/` implies package-local.
+    /// `packages/<name>/src/client/` implies package-local.
     #[arg(long)]
     pub shared: bool,
 }
 
 pub fn run(args: GenToolArgs) -> Result<()> {
-    let root = workspace_root()?;
+    let root = project_root()?;
     // Detect mode: explicit --shared OR auto-detect from filesystem.
-    let package_client_dir = root
-        .join("packages")
-        .join(&args.platform)
-        .join("src")
-        .join("client");
+    let package_client_dir = package_dir(&root, &args.name).join("src").join("client");
     let package_local = !args.shared && package_client_dir.exists();
     let mode = if package_local {
         Mode::PackageLocal
@@ -55,19 +51,19 @@ pub fn run(args: GenToolArgs) -> Result<()> {
     println!(
         "Mode: {}",
         match mode {
-            Mode::PackageLocal => "package-local (client in packages/<platform>/src/client/)",
-            Mode::Shared => "shared (client crate crates/clients/<platform>)",
+            Mode::PackageLocal => "package-local (client in packages/<name>/src/client/)",
+            Mode::Shared => "shared (client crate crates/clients/<name>)",
         }
     );
 
     let spec_path = args
         .spec
         .clone()
-        .unwrap_or_else(|| mode.spec_path(&root, &args.platform));
+        .unwrap_or_else(|| mode.spec_path(&root, &args.name));
     let out_dir = args
         .out
         .clone()
-        .unwrap_or_else(|| root.join("packages").join(&args.platform));
+        .unwrap_or_else(|| package_dir(&root, &args.name));
 
     println!("Reading spec: {}", spec_path.display());
     let spec = spec_load::load_and_preprocess(&spec_path)?;
@@ -87,7 +83,7 @@ pub fn run(args: GenToolArgs) -> Result<()> {
                     "{} {} → {}_{}",
                     o.method.to_uppercase(),
                     o.path,
-                    args.platform,
+                    args.name,
                     o.operation_id
                 )
             })
@@ -164,23 +160,21 @@ pub fn run(args: GenToolArgs) -> Result<()> {
         }
     }
 
-    let cargo = render::cargo_toml(&args.platform, mode);
+    let sdk = Deps::of_mode(&root, mode);
+    let cargo = render::cargo_toml(&args.name, mode, sdk);
     let cargo = match mode {
         Mode::Shared => cargo,
         Mode::PackageLocal => {
             let client = std::fs::read_to_string(src_dir.join("client").join("client.rs"))
                 .unwrap_or_default();
-            ensure_deps(&cargo, &detect_generated_deps(&client))?
+            ensure_deps(&cargo, &detect_generated_deps(&client), sdk)?
         }
     };
 
     std::fs::write(&cargo_toml_path, cargo)?;
-    std::fs::write(&manifest_path, render::aomi_toml(&args.platform, &chosen))?;
-    std::fs::write(&lib_rs_path, render::lib_rs(&args.platform, &chosen, mode))?;
-    std::fs::write(
-        &tool_rs_path,
-        render::tool_rs(&args.platform, &chosen, mode),
-    )?;
+    std::fs::write(&manifest_path, render::aomi_toml(&args.name, &chosen))?;
+    std::fs::write(&lib_rs_path, render::lib_rs(&args.name, &chosen, mode))?;
+    std::fs::write(&tool_rs_path, render::tool_rs(&args.name, &chosen, mode))?;
 
     println!("✓ wrote {}", cargo_toml_path.display());
     println!("✓ wrote {}", manifest_path.display());
@@ -194,7 +188,7 @@ pub fn run(args: GenToolArgs) -> Result<()> {
     println!("Verify with:");
     println!(
         "  cargo build -p {} --target wasm32-wasip2 --release",
-        args.platform
+        args.name
     );
     Ok(())
 }

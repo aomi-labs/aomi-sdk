@@ -89,12 +89,12 @@ pub use types::CallContext as Ctx;
 /// A chain family: EVM or SVM. [`Ctx::wallet`] takes one.
 #[doc(inline)]
 pub use types::ChainFamily as Family;
-/// One transaction of an [`Outcome::prepared`]: `StageTx::evm(args)`, `svm_ix` or `svm_tx`.
+/// One transaction of an [`Outcome::stage`]: `StageTx::evm(args)`, `svm_ix` or `svm_tx`.
 #[doc(inline)]
 pub use types::PreparedTx as StageTx;
 /// Who can call a tool: the model, or only direct callers ([`Tool::AUDIENCE`]).
 #[doc(inline)]
-pub use types::ToolAudience as Audience;
+pub use types::ToolAudience;
 /// A package error; build one with [`err`].
 #[doc(inline)]
 pub use types::ToolError as Error;
@@ -103,7 +103,7 @@ pub use schemars;
 pub use serde_json;
 
 /// The alloy crates [`chain::Evm::provider`] is built on, at the SDK's pins.
-#[cfg(feature = "alloy")]
+#[cfg(feature = "evm")]
 pub mod alloy {
     pub use alloy_primitives as primitives;
     pub use alloy_provider as provider;
@@ -111,11 +111,12 @@ pub mod alloy {
     pub use alloy_sol_types as sol_types;
 }
 
-#[cfg(feature = "alloy")]
+#[cfg(feature = "evm")]
 pub use aomi_sdk_macros::onchain;
 
-/// The contract version this SDK implements; `describe()` reports it.
-pub const CONTRACT: u32 = 1;
+/// The `aomi:package` world version this SDK implements (`[package] world`
+/// in `aomi.toml`); `describe()` reports it.
+pub const WORLD: u32 = 1;
 
 /// A tool result: the outcome, or a package error the model sees as `[code] message`.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -152,7 +153,7 @@ pub mod __private {
 /// Exports the listed tools as the package: `describe` reports them and
 /// `call-tool` dispatches by short name, runs the tool to completion and maps
 /// its result to the WIT types. Use it once per package crate. With no tools
-/// (a skills-only package) `describe` lists none and every call is `unknown_tool`.
+/// (a text-only package) `describe` lists none and every call is `unknown_tool`.
 #[macro_export]
 macro_rules! package {
     ($($tool:ty),* $(,)?) => {
@@ -162,7 +163,7 @@ macro_rules! package {
         impl $crate::bindings::Guest for AomiPackage {
             fn describe() -> $crate::bindings::aomi::package::types::Manifest {
                 $crate::bindings::aomi::package::types::Manifest {
-                    contract: $crate::CONTRACT,
+                    contract: $crate::WORLD,
                     tools: vec![$($crate::bindings::aomi::package::types::ToolDef::of::<$tool>()),*],
                 }
             }

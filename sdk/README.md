@@ -1,7 +1,7 @@
 # aomi-sdk
 
 The guest SDK for Aomi packages. A package is a WebAssembly component for the
-`aomi:package@1.0.0` world (contract version 1, WIT in [`wit/`](wit)),
+`aomi:package@1.0.0` world (world version 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit)),
 built for `wasm32-wasip2`. The backend runs each call on a fresh sandboxed
 instance.
 
@@ -53,17 +53,17 @@ code. See the two examples:
 
 | Item | What it does |
 |---|---|
-| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE`, `CONTINUATION`, `async fn run(args, &Ctx)` |
+| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `async fn run(args, &Ctx)` |
 | `package!(A, B, …)` | exports `describe` and `call-tool`; dispatches by short name and runs the tool to completion |
 | `Ctx` | call id, thread id, account id, agent id, wallets, chains, `public`; `ctx.wallet(Family::Evm)`, `ctx.continuation::<T>()` |
 | `Outcome::data(json).image(Image::png(bytes).caption(..))` | JSON for the model, up to two images |
-| `Outcome::prepared(summary).tx(StageTx::evm(args).evidence(n)).follow_up(tool, note, &data)` | transactions for the core staging lanes (`evm`, `svm_ix`, `svm_tx`) |
+| `Outcome::stage(summary).tx(StageTx::evm(args).evidence(n)).then(tool, note, &state)` | transactions for the core staging lanes (`evm`, `svm_ix`, `svm_tx`); `then` names the continuation tool for the last added transaction |
 | `Outcome::sign(summary, SignRequest::typed_data(..))`<br>`.then(tool, note, &state)` | one signature request and the continuation tool; state at most 16 KiB |
 | `err(code, message)`, `Result` | a package error; the model sees `[code] message` |
 | `http::{get, post, put, patch, delete}` | `.query/.header/.json/.body`, `.send().await`; `Response::{status, headers, bytes, text, json, record}` |
 | `secrets::{has, hmac_sha256, reveal}` | slots from `aomi.toml`; values stay in the host unless `reveal = true` |
-| `chain::evm(id)` | `call`, `balance`, `code`, `nonce`, `block_number`, `receipt`, `transaction`, `read`, `.at(View)`; feature `alloy`: `.provider()`, an alloy `RootProvider` over the same reads (a "pending" block argument reads as "latest"; alloy crates re-exported as `aomi_sdk::alloy`) |
-| `onchain!()` (feature `alloy`) | a module per `[onchain.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, and the described writes and reads as call types, `pool::supplyCall { .. }.abi_encode()` |
+| `chain::evm(id)` | `call`, `balance`, `code`, `nonce`, `block_number`, `receipt`, `transaction`, `read`, `.at(View)`; feature `evm`: `.provider()`, an alloy `RootProvider` over the same reads (a "pending" block argument reads as "latest"; alloy crates re-exported as `aomi_sdk::alloy`) |
+| `onchain!()` (feature `evm`) | a module per `[onchain.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, and the described writes and reads as call types, `pool::supplyCall { .. }.abi_encode()` |
 | `chain::svm(cluster)` | `account`, `balance`, `token_accounts`, `signatures`, `transaction`, `read` |
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
@@ -84,8 +84,9 @@ It exports `describe` (the manifest, read at publish) and `call-tool`, which ret
 outcome or a package error. `package!` writes both. The outcomes:
 
 - `Outcome::data`: JSON (and images) for the model.
-- `Outcome::prepared`: transactions the host stages, reviews and simulates before the
-  user signs them. A package never signs or broadcasts.
+- `Outcome::stage`: transactions the host stages, reviews and simulates before the
+  user signs them (the WIT `prepared` outcome); `then` names the tool to call once one
+  confirms. A package never signs or broadcasts.
 - `Outcome::sign`: one signature request; the host calls the `then` tool with the
   signature and the package's state.
 
@@ -105,12 +106,13 @@ body)` an HTTP reply to decode.
 
 A fixture (`packages/<name>/fixtures/<case>.json`) is one tool call: its
 arguments, the HTTP exchanges, chain reads and simulations it must make with
-their recorded replies, and its exact outcome (`data`, `prepared`, `sign`,
+their recorded replies, and its exact outcome (`data`, `prepared` for a stage outcome, `sign`,
 `error` or a host refusal). The format is `aomi_sdk::fixture` (feature
 `fixture`), version 1, with its JSON Schema in
 [`schema/fixture-v1.schema.json`](./schema/fixture-v1.schema.json). The same
 file runs natively under `cargo test` and as the compiled component in the real
-sandbox (`aomi build test`).
+sandbox (`aomi build test`, which also checks staged transactions against the
+package's `[onchain]` rows).
 
 With feature `testing` in the package's dev-dependencies, a case is one line:
 

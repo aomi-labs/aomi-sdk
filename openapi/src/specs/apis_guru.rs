@@ -22,12 +22,12 @@ struct Version {
     swagger_yaml_url: Option<String>,
 }
 
-pub fn find(platform: &str) -> Result<Option<SpecHit>> {
+pub fn find(name: &str) -> Result<Option<SpecHit>> {
     let list_text = fetch_text(LIST_URL).context("apis-guru list fetch failed")?;
     let list: BTreeMap<String, Entry> =
         serde_json::from_str(&list_text).context("apis-guru list is not valid JSON")?;
 
-    let needle = platform.to_lowercase();
+    let needle = name.to_lowercase();
     let candidates: Vec<&String> = list.keys().filter(|id| matches(id, &needle)).collect();
 
     let id = match candidates.as_slice() {
@@ -63,7 +63,7 @@ pub fn find(platform: &str) -> Result<Option<SpecHit>> {
 }
 
 fn matches(api_id: &str, needle: &str) -> bool {
-    // Strict: only accept the platform name as the full ID, or as the
+    // Strict: only accept the package name as the full ID, or as the
     // domain-name prefix before a TLD/path. Substring matching has too many
     // false positives (e.g. "x" matched "box.com").
     let id = api_id.to_lowercase();

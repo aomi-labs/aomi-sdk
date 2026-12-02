@@ -1,11 +1,11 @@
-//! `aomi-openapi tighten-spec <platform>` — turn `additionalProperties: true`
+//! `aomi-openapi tighten-spec <name>` — turn `additionalProperties: true`
 //! response bodies into concrete schemas inferred from real captured JSON
 //! samples.
 //!
 //! ## Workflow
 //!
 //! 1. Capture real responses from the live API (curl + redirect to file). Drop
-//!    them under `packages/<platform>/openapi.samples/<operationId>.<status>.json`,
+//!    them under `packages/<name>/openapi.samples/<operationId>.<status>.json`,
 //!    e.g. `packages/khalani/openapi.samples/getQuote.200.json`.
 //! 2. Run `aomi-openapi tighten-spec khalani` to preview the diff.
 //! 3. Run `aomi-openapi tighten-spec khalani --in-place` to write the tightened
@@ -26,13 +26,13 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 use crate::client::Mode;
-use crate::specs::workspace_root;
+use crate::specs::project_root;
 
 #[derive(Args, Debug)]
 pub struct TightenSpecArgs {
-    /// Platform name. Spec is `packages/<platform>/openapi.yaml`; samples are
-    /// read from `packages/<platform>/openapi.samples/`.
-    pub platform: String,
+    /// Package name. Spec is `packages/<name>/openapi.yaml`; samples are
+    /// read from `packages/<name>/openapi.samples/`.
+    pub name: String,
 
     /// Override the spec path.
     #[arg(long)]
@@ -48,11 +48,11 @@ pub struct TightenSpecArgs {
 }
 
 pub fn run(args: TightenSpecArgs) -> Result<()> {
-    let root = workspace_root()?;
+    let root = project_root()?;
     let spec_path = args
         .spec
         .clone()
-        .unwrap_or_else(|| Mode::PackageLocal.spec_path(&root, &args.platform));
+        .unwrap_or_else(|| Mode::PackageLocal.spec_path(&root, &args.name));
     let samples_dir = args
         .samples
         .clone()
@@ -120,7 +120,7 @@ pub fn run(args: TightenSpecArgs) -> Result<()> {
         std::fs::write(&spec_path, &new_text)
             .with_context(|| format!("failed to write {}", spec_path.display()))?;
         println!("\n✓ wrote {}", spec_path.display());
-        println!("\nNext: aomi-openapi gen-client {} --force", args.platform);
+        println!("\nNext: aomi-openapi gen-client {} --force", args.name);
     } else {
         // Cheap diff: just count lines changed. Avoids pulling in a diff crate.
         let before_lines = spec_text.lines().count();
