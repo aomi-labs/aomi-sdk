@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Checks the docs examples in examples/ as `aomi build doctor` and
+# `aomi build test` do, with this checkout's aomi-build-core: each project
+# root passes doctor, each package's committed generated/descriptor.json is
+# what `aomi build gen` writes now, and every fixture case passes in the
+# sandbox on the package's wasm32-wasip2 component. `cargo test` runs the
+# same cases natively (aomi_sdk::testing::run_fixtures!).
+#
+#   scripts/examples.sh            # builds aomi-build-core (dev) first
+#   AOMI_BUILD_CORE=<path> scripts/examples.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ -z "${AOMI_BUILD_CORE:-}" ]]; then
+  cargo build --locked -p aomi-build-core
+  AOMI_BUILD_CORE="$PWD/target/debug/aomi-build-core"
+fi
+core() { "$AOMI_BUILD_CORE" "$@"; }
+
+for root in examples/*/; do
+  root="${root%/}"
+  echo "doctor $root"
+  core doctor "$root" | tee /dev/stderr | grep -q '"ok":true'
+done
+
+# Every Rust package of an example project, by folder.
+rust=()
+for manifest in examples/*/packages/*/Cargo.toml; do
+  rust+=("$(dirname "$manifest")")
+done
+
+for dir in "${rust[@]}"; do
+  if [[ -f "$dir/generated/descriptor.json" ]]; then
+    core gen "$dir" >/dev/null
+    git diff --exit-code -- "$dir/generated/descriptor.json" \
+      || { echo "$dir/generated/descriptor.json is stale: run aomi build gen" >&2; exit 1; }
+  fi
+done
+
+crates=()
+for dir in "${rust[@]}"; do crates+=(-p "$(basename "$dir")"); done
+cargo build --locked --release --target wasm32-wasip2 "${crates[@]}"
+
+for dir in examples/*/packages/*/; do
+  dir="${dir%/}"
+  name="$(basename "$dir")"
+  wasm=()
+  [[ -f "$dir/Cargo.toml" ]] && wasm=(--wasm "target/wasm32-wasip2/release/${name//-/_}.wasm")
+  echo "test $dir"
+  core test "$dir" "${wasm[@]}"
+  echo
+done

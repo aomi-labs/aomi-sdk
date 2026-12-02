@@ -45,7 +45,7 @@ jobs:
           cargo clippy --locked -p aomi-sandbox --no-default-features --lib -- -Dwarnings
 
       - name: Clippy (wasm32-wasip2)
-        run: cargo clippy --locked -p aomi-sdk -p hello-reader -p keyed-header --target wasm32-wasip2 -- -Dwarnings
+        run: cargo clippy --locked -p aomi-sdk -p hello-reader -p keyed-header -p evm-lend -p solana-stake --target wasm32-wasip2 -- -Dwarnings
 
       - name: Test (native)
         run: cargo test --locked --workspace --all-features
@@ -53,6 +53,11 @@ jobs:
       # One wasm profile (dev) for clippy and build.
       - name: Build SDK, examples, generator runtime and fixture (wasm32-wasip2)
         run: cargo build --locked -p aomi-sdk -p hello-reader -p keyed-header -p aomi-progenitor-client -p aomi-progenitor-fixture --target wasm32-wasip2
+
+      # The docs examples: doctor on each project, descriptors current, every
+      # fixture case in the sandbox (`cargo test` above ran them natively).
+      - name: Docs examples (aomi-build-core doctor, gen, test)
+        run: scripts/examples.sh
 
       - name: Package the published crates (dry run)
         run: cargo publish --locked --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-openapi -p aomi-idl -p aomi-sandbox -p aomi-spec

@@ -17,6 +17,7 @@ themselves live in the packages repository.
   `aomi-openapi gen-client` and the runtime its clients use; `progenitor-client/fixture`
   proves generated clients compile.
 - `sdk/examples`: two example packages.
+- `examples`: the docs examples (projects with a root aomi.toml); their Rust packages are workspace members, `aomi-sdk = "8"` patched to `sdk/`. Change them together with the docs pages that show them.
 - `docs/`: package layout and the `aomi-openapi` guide.
 
 ## Rules

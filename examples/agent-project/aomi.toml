@@ -1,0 +1,30 @@
+# A project with one text-only package and one agent built on aomi/main.
+[project]
+publisher = "example"
+
+[[packages]]
+path = "packages/savings-guide"
+
+[[agents]]
+name = "saver"
+display_name = "Saver"
+voice = "agents/saver.md"
+chains = ["base"]
+# Start from Aomi's main agent: its packages and its defaults, at its live
+# release when you publish (write "aomi/main@<number>" to pin one).
+extends = "aomi/main"
+# Always on in this agent's chats, next to what aomi/main brings.
+packages = ["example/savings-guide"]
+# On until the person turns it off.
+defaults = ["aomi/aave", "aomi/morpho"]
+# Taken out of everything above; exclude wins.
+exclude = ["tag:perps", "tag:prediction"]
+# You pay for the model; "person" makes each person bring a model key or credits.
+model_cost = "builder"
+audience = "public"
+# Sites that may embed this agent with the widget.
+allowed_origins = ["https://example.com"]
+
+[agents.wallet_rules]
+default = "ask"
+families = ["evm"]

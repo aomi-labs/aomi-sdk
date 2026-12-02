@@ -17,6 +17,7 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 - `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, pack, onchain, doctor)
 - `macros`: `aomi_sdk::onchain!()`, typed calls from a package's `[onchain]` descriptor
 - `sdk/examples/hello-reader`, `sdk/examples/keyed-header`: example packages
+- `examples/`: the projects the Build docs embed (`evm-lend`, `solana-stake`, `agent-project`); `scripts/examples.sh` checks them as CI does. See [`examples/README.md`](./examples/README.md)
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator and its runtime
 - `docs/`: [`repo-structure.md`](./docs/repo-structure.md) (package layout) and [`aomi-openapi.md`](./docs/aomi-openapi.md)
 

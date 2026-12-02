@@ -1,0 +1,25 @@
+[package]
+name = "solana-stake"
+display_name = "Stake SOL"
+description = "Liquid staking on Solana with Marinade: SOL to mSOL and back."
+world = 1
+chains = ["solana"]
+tags = ["staking"]
+skills = [{ id = "solana-stake", path = "skills/solana-stake.md", description = "Stake SOL for mSOL with Marinade, or unstake at once." }]
+
+# Marinade's liquid staking program. Its Anchor IDL is idl/staking.json
+# (written by `aomi build onchain add staking --chain solana MarBms…`). The
+# IDL resolves the fixed accounts and program-derived addresses.
+[onchain.staking]
+address = { solana = "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD" }
+write = ["deposit", "liquid_unstake"]
+
+# Money checks name accounts: `$wallet` is the signer; `token_owner` checks a
+# token account's owner.
+[onchain.staking.check]
+deposit = { transfer_from = "$wallet", mint_to = { token_owner = "$wallet" } }
+liquid_unstake = { get_msol_from = { token_owner = "$wallet" }, get_msol_from_authority = "$wallet", transfer_sol_to = "$wallet" }
+
+[onchain.staking.title]
+deposit = "Stake SOL"
+liquid_unstake = "Unstake mSOL"
