@@ -1,0 +1,11 @@
+{
+  "tool": "price",
+  "args": { "coins": ["coingecko:ethereum"] },
+  "exchanges": [
+    {
+      "request": { "method": "GET", "host": "coins.llama.fi", "path": "/prices/current/coingecko:ethereum" },
+      "reply": { "status": 500, "headers": { "content-type": "text/plain" }, "body": "Internal Server Error" }
+    }
+  ],
+  "expect": { "error": "upstream_status" }
+}

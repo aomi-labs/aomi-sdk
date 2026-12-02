@@ -17,101 +17,57 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  ffi-compatibility:
-    name: Historical FFI compatibility
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.93.0"
-          components: rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - name: Load historical SDK binaries in the new host
-        run: cargo test -p aomi-sdk --test ffi_compatibility -- --nocapture
-      - name: Check FFI formatting
-        run: cargo fmt --all -- --check
-      - name: Check release FFI policy
-        run: python3 -m unittest discover -s scripts -p 'test_release_ffi.py'
-
   check:
     name: Check & Test
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Check SDK version bump
-        id: sdk-version
-        env:
-          SDK_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          python3 scripts/check_sdk_version_bump.py \
-            --base "$SDK_BASE_SHA" \
-            --head "${{ github.sha }}" \
-            --github-output "$GITHUB_OUTPUT"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.91"
+          toolchain: "1.98.0"
           components: clippy, rustfmt
+          targets: wasm32-wasip2
 
       - uses: Swatinem/rust-cache@v2
 
       - name: Format
         run: cargo fmt --all -- --check
 
-      - name: Clippy (workspace)
-        run: cargo clippy --workspace --lib -- -Dwarnings
+      - name: Clippy (native)
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -Dwarnings
 
-      - name: Test SDK
-        # Historical fixture binaries use immutable SDK revisions, not this PR.
-        run: cargo test -p aomi-sdk
-
-
-      - name: Dry-run SDK publish
-        if: steps.sdk-version.outputs.publish_sdk == 'true'
-        run: cargo publish -p aomi-sdk --dry-run
-
-      - name: Detect changed apps
-        id: changed-apps
+      # The rule crates without wasmtime: what aomi-guards and aomi-model build on.
+      - name: Clippy (aomi-spec and aomi-sandbox without default features)
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
-          changed=$(git diff --name-only "$BASE_SHA" HEAD -- \
-            'apps/*/Cargo.toml' \
-            'apps/*/build.rs' \
-            'apps/*/src/**' \
-            'apps/*/tests/**' \
-            | sed -n 's|^apps/\([^/]*\)/.*|\1|p' | sort -u | tr '\n' ' ')
-          echo "apps=$changed" >> "$GITHUB_OUTPUT"
-          echo "Changed apps: $changed"
+          cargo clippy --locked -p aomi-spec --no-default-features --all-targets -- -Dwarnings
+          cargo clippy --locked -p aomi-sandbox --no-default-features --lib -- -Dwarnings
 
-      - name: Check apps (fmt + clippy + compile tests)
-        if: steps.changed-apps.outputs.apps != ''
+      - name: Clippy (wasm32-wasip2)
+        run: cargo clippy --locked -p aomi-sdk -p hello-reader -p keyed-header -p evm-lend --target wasm32-wasip2 -- -Dwarnings
+
+      # Build it separately so the EVM example cannot enable alloy through feature unification.
+      - name: Clippy (Solana-only guest)
         run: |
-          failed=0
-          for app_name in ${{ steps.changed-apps.outputs.apps }}; do
-            manifest="apps/$app_name/Cargo.toml"
-            [ -f "$manifest" ] || continue
-            echo "::group::$app_name"
-            cargo fmt --manifest-path "$manifest" -- --check || failed=1
-            cargo clippy --manifest-path "$manifest" --lib -- -Dwarnings || failed=1
-            cargo test --manifest-path "$manifest" --no-run || failed=1
-            echo "::endgroup::"
-          done
-          exit $failed
+          cargo clippy --locked -p solana-stake --target wasm32-wasip2 -- -Dwarnings
+          cargo tree --locked -p solana-stake --target wasm32-wasip2 -e normal,build --prefix none > "$RUNNER_TEMP/solana-deps.txt"
+          if grep '^alloy-' "$RUNNER_TEMP/solana-deps.txt"; then
+            echo "solana-stake pulled in alloy" >&2
+            exit 1
+          fi
 
-      - name: Build aomi-build CLI
-        run: cargo build -p aomi-sdk --features cli --bin aomi-build
+      - name: Test (native)
+        run: cargo test --locked --workspace --all-features
 
-      - name: Test aomi-build CLI
-        run: cargo test -p aomi-sdk --features cli --bin aomi-build
+      # One wasm profile (dev) for clippy and build.
+      - name: Build SDK, examples, generator runtime and fixture (wasm32-wasip2)
+        run: cargo build --locked -p aomi-sdk -p hello-reader -p keyed-header -p aomi-progenitor-client -p aomi-progenitor-fixture --target wasm32-wasip2
 
-      - name: Build local runtime binary (aomi-run)
-        run: cargo build -p aomi-sdk --features dev-runtime --bin aomi-run
+      # The docs examples: doctor on each project, descriptors current, every
+      # fixture case in the sandbox (`cargo test` above ran them natively).
+      - name: Docs examples (aomi-build-core doctor, gen, test)
+        run: scripts/examples.sh
 
-      - name: Build all plugins
-        run: cargo run -p aomi-sdk --features cli --bin aomi-build -- compile
+      - name: Package the published crates (dry run)
+        run: cargo publish --locked --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-openapi -p aomi-idl -p aomi-sandbox -p aomi-spec

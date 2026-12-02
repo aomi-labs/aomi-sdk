@@ -1,66 +1,46 @@
 [workspace]
 members = [
     "sdk",
-    "sdk/examples/hello-app",
-    "sdk/examples/app-template-http",
-    "sdk/examples/skill-owned-app",
-    "sdk/examples/credential-demo",
-    "ext",
-]
-exclude = [
-    "apps/across",
-    "apps/admin",
-    "apps/binance",
-    "apps/bybit",
-    "apps/cow",
-    "apps/defillama",
-    "apps/delta",
-    "apps/dune",
-    "apps/dydx",
-    "apps/gmx",
-    "apps/hyperliquid",
-    "apps/kaito",
-    "apps/kalshi",
-    "apps/khalani",
-    "apps/l2beat",
-    "apps/lifi",
-    "apps/manifold",
-    "apps/world-markets",
-    "apps/molinar",
-    "apps/morpho",
-    "apps/neynar",
-    "apps/okx",
-    "apps/oneinch",
-    "apps/para",
-    "apps/para-consumer",
-    "apps/polymarket",
-    "apps/x",
-    "apps/pelagos",
-    "apps/yearn",
-    "apps/zerox",
-    "apps/polymarket-rewards",
-    "apps/limitless",
-    "apps/zora",
-    "apps/krexa",
+    "macros",
+    "progenitor-impl",
+    "progenitor-client",
+    "progenitor-client/fixture",
+    "sdk/examples/hello-reader",
+    "sdk/examples/keyed-header",
+    # The examples the docs embed: each is a project (root aomi.toml and
+    # packages/<name>/) whose Cargo.toml says `aomi-sdk = "8"`, as a
+    # builder's does; [patch.crates-io] below points that at ./sdk.
+    "examples/evm-lend/packages/evm-lend",
+    "examples/solana-stake/packages/solana-stake",
+    "idl",
+    "sandbox",
+    "sandbox/tests/guests/abuse",
+    "spec",
+    "build-core",
+    "openapi",
 ]
 resolver = "2"
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.91"
+repository = "https://github.com/aomi-labs/aomi-sdk"
+# The toolchain CI tests.
+rust-version = "1.98"
 
 [workspace.dependencies]
 aomi-sdk = { path = "sdk" }
 base64 = "0.22"
 chrono = "0.4"
 eyre = "0.6.12"
-hmac = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "http2", "json", "query", "rustls"] }
 schemars = "1.0.4"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.141"
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-tracing = "0.1"
-uuid = { version = "1.0", features = ["v4"] }
+
+# The docs examples depend on `aomi-sdk = "8"` from crates.io, as a builder's
+# package does; inside this repo that is the SDK being built.
+[patch.crates-io]
+aomi-sdk = { path = "sdk" }
+aomi-sdk-macros = { path = "macros" }

@@ -1,0 +1,20 @@
+[package]
+name = "sandbox-abuse-guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Builds the `describe()` that claims contract 2 (tests/fixtures/abuse-contract2.wasm).
+wrong-contract = []
+# Exercises the fixture runner before it installs any HTTP exchanges.
+describe-http = []
+# Adds a tool named `bad-name` with a non-JSON schema (tests/fixtures/abuse-bad-manifest.wasm).
+bad-manifest = []
+
+[dependencies]
+serde_json = "1"
+wit-bindgen = "=0.63.0"

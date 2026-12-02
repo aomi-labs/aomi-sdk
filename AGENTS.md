@@ -1,68 +1,52 @@
 # Aomi SDK Agent Guide
 
-This repository contains standalone Aomi app crates under `apps/<name>`. When an app breaks, use this process.
+This repository holds the guest SDK for Aomi packages and the tools around it. Packages
+themselves live in the packages repository.
 
 ## Structure
 
-- Each app is usually split across `src/lib.rs`, `src/client.rs`, and `src/tool.rs`.
-- `lib.rs` defines the app preamble and tool list.
-- `client.rs` usually owns HTTP clients, schemas, shared helpers, and runtime builders.
-- `tool.rs` usually owns Aomi tool entrypoints and workflow orchestration.
+- `sdk`: the `aomi-sdk` crate (`Tool`, `package!`, `http`, `secrets`, `chain`, `simulation`,
+  `svm`, `fixture`, `testing`; features `evm`, `svm`, `fixture`, `testing`).
+- `openapi`: the `aomi-openapi` crate and binary.
+- `spec`, `sandbox`, `idl`, `build-core`: `aomi-spec`, `aomi-sandbox`, `aomi-idl` and the
+  `aomi-build-core` binary behind `aomi build` (`test` runs fixture cases in the sandbox).
+- `sdk/wit`: the `aomi:package@1.0.0` contract. It is byte-identical to the host's copy and a
+  test pins its digest; change it only together with the host.
+- `macros`: `aomi-sdk-macros`, the `onchain!()` macro.
+- `progenitor-impl`, `progenitor-client`: the OpenAPI client generator behind
+  `aomi-openapi gen-client` and the runtime its clients use; `progenitor-client/fixture`
+  proves generated clients compile.
+- `sdk/examples`: two example packages.
+- `examples`: the docs examples (projects with a root aomi.toml); their Rust packages are workspace members, `aomi-sdk = "8"` patched to `sdk/`. Change them together with the docs pages that show them.
+- `docs/`: package layout and the `aomi-openapi` guide.
 
-## Runtime Rules
+## Rules
 
-- Treat the `ToolReturn` envelope's `routes` (built via `RouteStep::on_return / on_bound_event`) as the source of truth for multi-step execution workflows.
-- Preserve wallet/tool args exactly when a tool emits a route hint.
-- Do not rebuild wallet payloads manually if the tool already emitted them.
-- Preserve callback artifacts exactly: `transaction_hash`, `signature`, `quote_id`, `route_id`, `submit_type`, and similar follow-up fields. The host splices wallet callback fields into hinted args automatically — don't re-thread them by hand.
-- Do not bypass harness-driven wallet steps with ad hoc tool calls.
-
-## Debug Process
-
-1. Read the app code first. Find the current base URL, request paths, payload builders, and runtime flow.
-2. Check the official docs on the public internet. Prefer official docs, API references, quick starts, and integration guides over third-party summaries.
-3. Probe live endpoints with `curl` before patching. Confirm:
-   - the old host/path really fails
-   - the current documented host/path responds
-   - the documented payload shape is accepted
-4. Patch the smallest correct surface first:
-   - base URL
-   - request method/path
-   - request payload shape
-   - response parsing
-   - prompt/preamble wording if the runtime flow changed
-5. Keep runtime flow compatibility where possible. If an app already emits route hints via `ToolReturn::with_routes`, fix the API client first and preserve the harness contract.
-
-## API Migration Rules
-
-- Do not assume old hosts remain valid. Verify them.
-- Do not assume symbol inputs are acceptable when the API now expects token addresses. Resolve symbols to chain-specific addresses first if the docs require it.
-- Do not assume chain names are accepted when the API now expects numeric chain IDs. Resolve common aliases before quoting or building.
-- If docs and live behavior differ, prefer documented production hosts plus live successful responses.
-- If a field is undocumented, avoid guessing unless live probing confirms it.
+- The guest API, the WIT and every public name are used by the packages repository and
+  the host: keep them stable unless the change is the point of the work.
+- Packages build for `wasm32-wasip2`; tool logic is tested natively with `aomi_sdk::testing`.
+- Public docs and rustdoc are read by outside builders: say what the code does, not how it
+  got there.
+- Keep tool descriptions and generated text true to behaviour; models read them.
 
 ## Validation
 
-Use the same checks this repo's CI uses for changed apps:
+Run what CI runs (`.github/workflows/ci.yml`):
 
-- `cargo fmt --manifest-path apps/<app>/Cargo.toml`
-- `cargo clippy --manifest-path apps/<app>/Cargo.toml --lib -- -Dwarnings`
-- `cargo test --manifest-path apps/<app>/Cargo.toml --no-run`
+- `cargo fmt --all -- --check`
+- `cargo clippy --workspace --all-targets --all-features -- -Dwarnings`
+- `cargo clippy -p aomi-sdk -p hello-reader -p keyed-header --target wasm32-wasip2 -- -Dwarnings`
+- `cargo test --workspace --all-features`
+- `cargo publish --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client`
 
-Also run small targeted tests for any new helpers you add.
+## Releases
 
-When debugging live integrations, keep one or two direct `curl` probes as evidence that the new host/schema works.
+`aomi-sdk-macros`, `aomi-progenitor-impl`, `aomi-sdk` and `aomi-progenitor-client` are
+published to crates.io together by the manual `Publish SDK` workflow. Bump their versions
+and `CHANGELOG.md` in the same change.
 
-## PR Process
+## Pull requests
 
-- Base new fix branches from `publish`, not from an unrelated feature branch.
-- Use the `codex/` branch prefix by default.
-- Keep unrelated local files out of commits and PRs.
-- Open PRs against `publish`.
-- After opening a PR, wait for GitHub CI to finish and report the actual status, not just local expectations.
-
-## Writing Guidance
-
-- Keep app preambles aligned with the real runtime behavior.
-- If a tool now emits route hints via `ToolReturn::with_routes`, mention that the host will inject `[[SYSTEM:...]]` next-step prompts in the preamble and tool descriptions.
-- Prefer succinct operational instructions over long explanations.
+- Branch from `main` and open PRs against `main`.
+- Keep unrelated local files out of commits.
+- After opening a PR, wait for CI and report its actual result.

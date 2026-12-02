@@ -1,0 +1,8 @@
+[package]
+name = "savings-guide"
+display_name = "Savings guide"
+description = "How to pick a stablecoin savings market on Base."
+world = 1
+chains = ["base"]
+tags = ["yield"]
+skills = [{ id = "savings-guide", path = "skills/savings-guide.md", description = "Load when someone wants to save or earn yield on USDC on Base." }]

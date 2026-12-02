@@ -1,0 +1,6 @@
+{
+  "tool": "status",
+  "args": {},
+  "continuation": { "commit_id": "c-1", "state": { "token": "usdc" }, "commit_state": "confirmed", "tx_hash": "0xabc" },
+  "expect": { "data": { "commit_state": "confirmed", "state": { "token": "usdc" }, "tx_hash": "0xabc" } }
+}

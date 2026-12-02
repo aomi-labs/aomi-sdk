@@ -1,0 +1,25 @@
+[package]
+name = "aomi-sdk-macros"
+version = "8.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "aomi_sdk::onchain!(): typed calls from an Aomi package's generated descriptor"
+
+[lib]
+proc-macro = true
+# Tested through aomi-sdk (`sdk/tests/onchain.rs`).
+test = false
+doctest = false
+
+[features]
+evm = ["dep:alloy-json-abi"]
+
+[dependencies]
+alloy-json-abi = { version = "=1.5.7", optional = true }
+proc-macro2 = "1"
+quote = "1"
+serde_json = "1"
+sha2 = "0.10"
+syn = "2"
