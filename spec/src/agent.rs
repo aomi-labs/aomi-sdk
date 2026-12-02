@@ -5,14 +5,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use aomi_sandbox::Family;
+use schemars::JsonSchema;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
 use crate::version::{Candidate, default_range, resolve};
-use crate::vocabulary::TAGS;
+use crate::vocabulary::{TAGS, canonical_chain, chains_schema, family, read_chains, wildcard};
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RootManifest {
     pub project: Project,
@@ -22,28 +23,36 @@ pub struct RootManifest {
     pub agents: Vec<AgentConfig>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub publisher: String,
 }
 
 /// One `[[packages]]` entry: a package folder, relative to the root.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RootPackage {
     pub path: String,
 }
 
 /// One agent. As written in `[[agents]]`, `voice` is a markdown path;
-/// resolved, it is the markdown text. `chains` are stored as written.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// resolved, it is the markdown text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     pub name: String,
     pub display_name: String,
     pub voice: Option<String>,
-    pub chains: Vec<String>,
+    /// Chain names or family wildcards. When omitted, selection stores the union
+    /// of the selected package releases' chains, including defaults and extends.
+    #[serde(
+        default,
+        deserialize_with = "read_chains",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(schema_with = "chains_schema")]
+    pub chains: Option<Vec<String>>,
     /// `publisher/name[@range]` ids and `tag:<tag>` selectors; stored, the
     /// bare ids [`AgentConfig::select`] resolved, their ranges in
     /// `versions`.
@@ -58,6 +67,7 @@ pub struct AgentConfig {
     /// key is refused. A config stored without it follows each package's
     /// live release.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
     pub versions: BTreeMap<String, String>,
     /// Ids and `tag:` selectors taken out of what `packages`, `defaults` and
     /// `extends` select: exclude wins.
@@ -79,7 +89,8 @@ pub struct AgentConfig {
     /// `Origin` are not browsers and are not checked.
     #[serde(default)]
     pub allowed_origins: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "WalletRules::read")]
+    #[schemars(with = "WalletRules")]
     pub wallet_rules: WalletRules,
     #[serde(default)]
     pub telegram: Telegram,
@@ -99,14 +110,14 @@ pub struct AgentConfig {
 pub const READ_ONLY_OMITS: &[&str] = &["aomi/wallets", "aomi/swig"];
 
 /// Who pays for the model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelCost {
     Builder,
     Person,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Audience {
     Public,
@@ -117,13 +128,12 @@ pub enum Audience {
 }
 
 /// `[agents.wallet_rules]`, the old `[wallets]` (its `suggest` is `default`).
-/// Missing keys keep the old defaults: Ask, both families, no agent wallet.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Wallet families come from [`AgentConfig::wallet_families`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WalletRules {
     /// The lane the agent's own connections start in.
     pub default: WalletMode,
-    pub families: Vec<Family>,
     /// Make an agent wallet per user on first use.
     pub agent: bool,
     /// Only the default of `create`; missing means `!agent`.
@@ -136,21 +146,16 @@ pub struct WalletRules {
     pub ask_only: bool,
 }
 
-impl Default for WalletRules {
-    fn default() -> Self {
-        Self {
-            default: WalletMode::Ask,
-            families: vec![Family::Evm, Family::Svm],
-            agent: false,
-            others: None,
-            create: None,
-            ask_only: false,
-        }
+impl WalletRules {
+    fn read<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let mut table = serde_json::Map::deserialize(de)?;
+        table.remove("families");
+        Self::deserialize(serde_json::Value::Object(table)).map_err(serde::de::Error::custom)
     }
 }
 
 /// The lane an agent's wallet connections start in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WalletMode {
     #[default]
@@ -158,7 +163,7 @@ pub enum WalletMode {
     Instant,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Telegram {
     pub show_tool_calls: bool,
@@ -167,7 +172,7 @@ pub struct Telegram {
 
 /// `[agents.telegram.group]`: answer in group chats with only `tools`. Off
 /// unless enabled.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelegramGroup {
     pub enabled: bool,
@@ -176,7 +181,7 @@ pub struct TelegramGroup {
 }
 
 /// A Telegram command that calls one tool by its full `<package>_<tool>` name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shortcut {
     pub command: String,
@@ -199,6 +204,8 @@ pub struct Listing {
 /// A package an agent may list, from its live release.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listable {
+    /// Supported chains for a host package with no registry releases.
+    pub chains: Vec<String>,
     /// The short names of its direct tools (`audience = direct`).
     pub direct: Vec<String>,
     /// `[package] tags`.
@@ -217,6 +224,8 @@ pub struct Listable {
 /// One release of a [`Listable`] package a range may resolve to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedRelease {
+    /// Supported chains from this release's stored manifest.
+    pub chains: Vec<String>,
     pub number: i32,
     /// `0.0.<number>` for a release from before versioning.
     pub version: Version,
@@ -288,8 +297,7 @@ impl RootManifest {
     }
 
     /// Agent `name` resolved: its voice read from `files` (root-relative
-    /// path to text), each chain a family word or one of `supported` (the
-    /// registry's [`CHAINS`]), names, ids, origins and shortcuts checked.
+    /// path to text), names, chain selectors, ids, origins and shortcuts checked.
     pub fn agent(
         &self,
         name: &str,
@@ -330,17 +338,18 @@ impl AgentConfig {
                 .ok_or_else(|| fail(format!("voice {path} is not among the files")))?;
             self.voice = Some(text.clone());
         }
-        if self.chains.is_empty() {
-            return Err(fail("chains is empty".into()));
-        }
-        for (i, chain) in self.chains.iter().enumerate() {
-            let known = matches!(chain.as_str(), "evm" | "svm")
-                || supported.iter().any(|(name, ..)| name == chain);
-            if !known {
-                return Err(fail(format!("chain {chain} is not supported")));
+        if let Some(chains) = &self.chains {
+            if chains.is_empty() {
+                return Err(fail(
+                    "chains is empty; omit it to use the packages' chains".into(),
+                ));
             }
-            if self.chains[..i].contains(chain) {
-                return Err(fail(format!("chain {chain} is listed twice")));
+            for chain in chains {
+                if !matches!(chain.as_str(), "evm:*" | "svm:*")
+                    && !supported.iter().any(|(name, ..)| name == chain)
+                {
+                    return Err(fail(format!("chain {chain} is not supported")));
+                }
             }
         }
         if !self.versions.is_empty() {
@@ -468,6 +477,16 @@ impl AgentConfig {
         Ok(self)
     }
 
+    /// Wallet families in the effective chain scope. Call after selection
+    /// when the written agent omits `chains`.
+    pub fn wallet_families(&self) -> Vec<Family> {
+        let chains = self.chains.as_deref().unwrap_or_default();
+        [Family::Evm, Family::Svm]
+            .into_iter()
+            .filter(|f| chains.iter().any(|chain| family(chain) == Some(*f)))
+            .collect()
+    }
+
     /// The agent `extends` names and the config number written, if any.
     pub fn base(&self) -> Option<(&str, Option<i32>)> {
         let extends = self.extends.as_deref()?;
@@ -506,28 +525,35 @@ impl AgentConfig {
         };
         let (mut packages, mut defaults) = (Vec::new(), Vec::new());
         let mut kept = BTreeMap::new();
-        if let Some((id, _)) = self.base() {
+        let extends = if let Some((id, _)) = self.base() {
             let Some((number, listed, on)) = &listing.base else {
                 return Err(invalid(format!(
                     "agent {}: extends {id}, which has no such config",
                     self.name
                 )));
             };
-            self.extends = Some(format!("{id}@{number}"));
             packages.extend(listed.iter().cloned());
             defaults.extend(on.iter().cloned());
             kept.clone_from(&listing.base_versions);
-        }
+            Some(format!("{id}@{number}"))
+        } else {
+            None
+        };
         packages.extend(self.packages.iter().flat_map(&mut matches));
         defaults.extend(self.defaults.iter().flat_map(&mut matches));
         let mut taken: BTreeSet<String> = self.exclude.iter().flat_map(&mut matches).collect();
         packages.retain(|id| taken.insert(id.clone()));
         defaults.retain(|id| taken.insert(id.clone()));
-        (self.packages, self.defaults) = (packages, defaults);
 
         let mut warnings = Vec::new();
         let mut versions = BTreeMap::new();
-        for id in self.packages.iter().chain(&self.defaults) {
+        let mut union = BTreeSet::new();
+        let mut include = |chains: &[String]| {
+            if self.chains.is_none() {
+                union.extend(chains.iter().map(|chain| canonical_chain(chain).to_owned()));
+            }
+        };
+        for id in packages.iter().chain(&defaults) {
             let Some(package) = listing.packages.get(id) else {
                 // `check` refuses it.
                 continue;
@@ -535,7 +561,10 @@ impl AgentConfig {
             let range = match (written.get(id), kept.get(id)) {
                 (Some(range), _) | (None, Some(range)) => range.clone(),
                 // A host package takes no range.
-                (None, None) if package.releases.is_empty() => continue,
+                (None, None) if package.releases.is_empty() => {
+                    include(&package.chains);
+                    continue;
+                }
                 (None, None) => match package.live_release() {
                     Some(live) => {
                         if !live.versioned {
@@ -554,7 +583,7 @@ impl AgentConfig {
                     self.name
                 ))
             })?;
-            if package.resolve(&req, false).is_none() {
+            let Some(release) = package.resolve(&req, false) else {
                 let live = package
                     .live_release()
                     .map_or_else(|| "none".to_owned(), |r| r.version.to_string());
@@ -565,9 +594,24 @@ impl AgentConfig {
                         self.name
                     ),
                 ));
-            }
+            };
+            include(&release.chains);
             versions.insert(id.clone(), range);
         }
+        if self.chains.is_none() {
+            let chains = union
+                .iter()
+                .filter(|chain| {
+                    family(chain).is_some_and(|f| {
+                        chain.as_str() == wildcard(f) || !union.contains(wildcard(f))
+                    })
+                })
+                .cloned()
+                .collect();
+            self.chains = Some(chains);
+        }
+        self.extends = extends;
+        (self.packages, self.defaults) = (packages, defaults);
         self.versions = versions;
         Ok(warnings)
     }
@@ -646,6 +690,7 @@ mod tests {
 
     fn release(number: i32, version: &str, versioned: bool) -> ListedRelease {
         ListedRelease {
+            chains: Vec::new(),
             number,
             version: Version::parse(version).unwrap(),
             verified: true,
@@ -657,6 +702,7 @@ mod tests {
 
     fn listable(releases: Vec<ListedRelease>, live: Option<i32>) -> Listable {
         Listable {
+            chains: Vec::new(),
             direct: vec!["quote".into()],
             tags: vec!["lending".into()],
             writes: false,
@@ -714,6 +760,99 @@ mod tests {
     fn refused(fields: &str) -> (RejectionCode, String) {
         let refusal = agent(fields).unwrap_err();
         (refusal.code, refusal.message)
+    }
+
+    #[test]
+    fn written_agent_scope_accepts_only_names_and_family_wildcards() {
+        let config = |words: &str| {
+            RootManifest::parse(&root("").replace("[\"evm\"]", words))?.agent(
+                "a",
+                &BTreeMap::new(),
+                &crate::CHAINS,
+            )
+        };
+        for words in [
+            r#"["base", "solana"]"#,
+            r#"["evm:*", "svm:*"]"#,
+            r#"["evm", "svm"]"#,
+        ] {
+            assert_eq!(
+                config(words).unwrap().wallet_families(),
+                [Family::Evm, Family::Svm]
+            );
+        }
+        for words in [
+            "[]",
+            r#"["*"]"#,
+            r#"["base:*"]"#,
+            r#"["unknown"]"#,
+            r#"["evm", "evm:*"]"#,
+        ] {
+            assert!(config(words).is_err(), "{words}");
+        }
+    }
+
+    #[test]
+    fn omitted_chains_follow_the_selected_releases_and_defaults() {
+        let mut listing = listing();
+        listing.base = Some((7, vec!["alice/price".into()], vec![]));
+        listing
+            .base_versions
+            .insert("alice/price".into(), "^1".into());
+        let price = listing.packages.get_mut("alice/price").unwrap();
+        price.releases[1].chains = vec!["evm".into()];
+        price.releases[2].chains = vec!["svm:*".into()];
+        listing.packages.get_mut("alice/zero").unwrap().releases[0].chains = vec!["solana".into()];
+        listing.packages.get_mut("alice/tiny").unwrap().releases[0].chains = vec!["svm:*".into()];
+        listing.packages.get_mut("aomi/wallets").unwrap().chains = vec!["base".into()];
+
+        let fields = r#"extends = "alice/base"
+packages = ["aomi/wallets"]
+defaults = ["tag:lending"]
+exclude = ["alice/tiny"]"#;
+        let text = root(fields).replace("chains = [\"evm\"]\n", "");
+        let mut agent = RootManifest::parse(&text)
+            .unwrap()
+            .agent("a", &BTreeMap::new(), &crate::CHAINS)
+            .unwrap();
+        assert_eq!(agent.chains, None);
+        agent.select(&listing).unwrap();
+        assert_eq!(agent.wallet_families(), [Family::Evm, Family::Svm]);
+        assert_eq!(agent.chains.unwrap_or_default(), ["evm:*", "solana"]);
+    }
+
+    #[test]
+    fn wallet_families_follow_explicit_and_inferred_chains() {
+        let mut config =
+            agent("packages = [\"alice/price\"]\n[agents.wallet_rules]\nfamilies = [\"svm\"]")
+                .unwrap();
+        let mut listing = listing();
+        listing.packages.get_mut("alice/price").unwrap().releases[2].chains = vec!["solana".into()];
+        config.select(&listing).unwrap();
+        let stored = serde_json::to_value(&config).unwrap();
+        assert_eq!(stored["chains"], serde_json::json!(["evm:*"]));
+        assert!(stored["wallet_rules"].get("families").is_none());
+        let mut legacy = stored;
+        legacy["chains"] = serde_json::json!(["evm"]);
+        legacy["wallet_rules"]["families"] = serde_json::json!(["svm"]);
+        let restored: AgentConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored, config);
+        assert_eq!(restored.wallet_families(), [Family::Evm]);
+
+        let mut inherited = agent("").unwrap();
+        inherited.chains = None;
+        inherited.packages = vec!["alice/price".into()];
+        inherited.select(&listing).unwrap();
+        assert_eq!(inherited.wallet_families(), [Family::Svm]);
+
+        let mut neutral = agent("").unwrap();
+        neutral.chains = None;
+        neutral.select(&listing).unwrap();
+        assert_eq!(neutral.chains, Some(vec![]));
+        assert!(neutral.wallet_families().is_empty());
+        let neutral: AgentConfig =
+            serde_json::from_value(serde_json::to_value(&neutral).unwrap()).unwrap();
+        assert_eq!(neutral.chains, Some(vec![]));
     }
 
     #[test]

@@ -1172,3 +1172,42 @@ async fn public_build_loads_on_this_host() {
     assert_eq!(refused.code, "invalid_args", "{}", refused.message);
     assert!(output.records.is_empty());
 }
+
+#[test]
+fn doctor_suggests_only_written_chain_and_wallet_migrations() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("reader");
+    std::fs::create_dir(&package).unwrap();
+    let manifest = "[package]\nname='reader'\ndescription='Reads chains'\nversion='1.0.0'\nengine='^1'\nchains=['svm']\n[capabilities]\ntransactions=['svm']";
+    std::fs::write(package.join("aomi.toml"), manifest).unwrap();
+    let root = "[project]\npublisher='alice'\n[[packages]]\npath='reader'\n[[agents]]\nname='demo'\ndisplay_name='Demo'\nmodel_cost='builder'\naudience='public'\nchains=['evm', 'solana']\n[agents.wallet_rules]\nfamilies=['svm']";
+    std::fs::write(dir.path().join("aomi.toml"), root).unwrap();
+    let (report, _) = core(&["doctor", path(dir.path())]);
+    assert_eq!(report["ok"], true, "{report}");
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "{report}");
+    for (subject, word) in [
+        ("demo", "evm:*"),
+        ("demo", "wallet_rules.families"),
+        ("reader", "svm:*"),
+    ] {
+        assert!(
+            findings.iter().any(|f| f["subject"] == subject
+                && f["level"] == "warn"
+                && f["message"].as_str().unwrap().contains(word)),
+            "{report}"
+        );
+    }
+    std::fs::write(
+        package.join("aomi.toml"),
+        manifest.replace("chains=['svm']", "chains=['svm:*']"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("aomi.toml"),
+        root.split("chains=['evm'").next().unwrap(),
+    )
+    .unwrap();
+    let (report, _) = core(&["doctor", path(dir.path())]);
+    assert_eq!(report, json!({"ok": true, "findings": []}));
+}

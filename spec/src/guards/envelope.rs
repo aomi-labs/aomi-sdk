@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::vocabulary::{family, wildcard, word};
+
 pub use aomi_sandbox::{Family, SecretEncoding, SecretOwner, SignatureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -42,7 +44,7 @@ pub struct Onchain {
     pub descriptor: String,
     /// sha256 (hex) of each interface file's canonical JSON, by path.
     pub interfaces: BTreeMap<String, String>,
-    /// `[package] chains`.
+    /// `[package] chains`, with wildcards encoded as bare family words in the hash.
     pub chains: Vec<String>,
 }
 
@@ -125,7 +127,14 @@ impl Envelope {
             signatures: set(signatures),
             guards: guards.map(|bytes| hex::encode(Sha256::digest(bytes))),
             onchain: onchain.map(|onchain| Onchain {
-                chains: set(onchain.chains),
+                // This encoding is part of stored approval and release hashes.
+                chains: set(onchain
+                    .chains
+                    .into_iter()
+                    .map(|chain| match family(&chain) {
+                        Some(f) if chain == wildcard(f) => word(f).to_owned(),
+                        _ => chain,
+                    })),
                 ..onchain
             }),
             derived: None,
@@ -261,6 +270,40 @@ fn canonical(value: &Value) -> Vec<u8> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stored_approval_recognizes_a_wildcard_spelling_change() {
+        let envelope = |chain: &str| {
+            Envelope::new(
+                [],
+                [],
+                [],
+                [],
+                None,
+                Some(Onchain {
+                    descriptor: "descriptor".into(),
+                    interfaces: BTreeMap::new(),
+                    chains: vec![chain.into()],
+                }),
+            )
+        };
+        let old = envelope("evm");
+        assert_eq!(old.json()["onchain"]["chains"], json!(["evm"]));
+        assert_eq!(old.hash(), envelope("evm:*").hash());
+        assert_eq!(envelope("svm").hash(), envelope("svm:*").hash());
+        let approved = format!("sha256:{}", old.hash());
+        for (chain, verified) in [("evm:*", true), ("svm:*", false), ("base", false)] {
+            let new = envelope(chain);
+            assert!(Envelope::approved((Some(&approved), Some(&old.json()))).is_some());
+            assert_eq!(
+                Envelope::verified(
+                    (&new.hash(), &new.json()),
+                    (Some(&approved), Some(&old.json()))
+                ),
+                verified
+            );
+        }
+    }
 
     /// The same source with wider compiled rules is a new derived hash, so
     /// the approved envelope no longer covers it.

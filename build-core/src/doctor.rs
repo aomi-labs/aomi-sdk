@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+use aomi_spec::vocabulary::canonical_chain;
 use aomi_spec::{CHAINS, RootManifest};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -34,11 +35,7 @@ struct Doctor {
 /// agents and packages, or one package folder.
 pub fn run(path: &Path) -> Value {
     let mut doctor = Doctor::default();
-    match std::fs::read_to_string(path.join("aomi.toml")) {
-        Err(e) => doctor.error(".", format!("aomi.toml: {e}")),
-        Ok(text) if crate::is_root(&text) => doctor.root(path, &text),
-        Ok(_) => doctor.package(path, "."),
-    }
+    doctor.inspect(path, ".", true);
     if doctor.code {
         doctor.toolchain();
     }
@@ -59,6 +56,59 @@ impl Doctor {
         });
     }
 
+    fn inspect(&mut self, dir: &Path, subject: &str, allow_project: bool) {
+        let text = match std::fs::read_to_string(dir.join("aomi.toml")) {
+            Ok(text) => text,
+            Err(e) => return self.error(subject, format!("aomi.toml: {e}")),
+        };
+        let manifest = match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(e) => return self.error(subject, format!("aomi.toml: {e}")),
+        };
+        if allow_project && manifest.contains_key("project") {
+            for agent in manifest
+                .get("agents")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let name = agent
+                    .get("name")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or(subject);
+                self.chain_spellings(name, agent);
+                if agent
+                    .get("wallet_rules")
+                    .and_then(|rules| rules.get("families"))
+                    .is_some()
+                {
+                    self.push(Level::Warn, name, "remove wallet_rules.families; wallet families are derived from the agent's chains".into());
+                }
+            }
+            self.root(dir, &text);
+        } else {
+            if let Some(package) = manifest.get("package") {
+                self.chain_spellings(subject, package);
+            }
+            self.package(dir, subject);
+        }
+    }
+
+    fn chain_spellings(&mut self, subject: &str, entry: &toml::Value) {
+        if let Some(chains) = entry.get("chains").and_then(toml::Value::as_array) {
+            for chain in chains.iter().filter_map(toml::Value::as_str) {
+                let spelling = canonical_chain(chain);
+                if chain != spelling {
+                    self.push(
+                        Level::Warn,
+                        subject,
+                        format!("in chains, write {spelling:?} for {chain:?}"),
+                    );
+                }
+            }
+        }
+    }
+
     fn root(&mut self, dir: &Path, text: &str) {
         let root = match RootManifest::parse(text) {
             Ok(root) => root,
@@ -77,7 +127,7 @@ impl Doctor {
             }
         }
         for package in &root.packages {
-            self.package(&dir.join(&package.path), &package.path);
+            self.inspect(&dir.join(&package.path), &package.path, false);
         }
     }
 

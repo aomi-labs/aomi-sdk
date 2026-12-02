@@ -9,6 +9,7 @@ use std::path::Path;
 use alloy_json_abi::{JsonAbi, StateMutability};
 use aomi_idl::Idl;
 use aomi_sandbox::Family;
+use aomi_spec::vocabulary::{canonical_chain, wildcard};
 use aomi_spec::{CHAINS, Contract, PackageManifest};
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item};
@@ -181,16 +182,12 @@ impl Interface {
 }
 
 /// Adds each chain a listed `[package] chains` does not cover yet, by name
-/// or by its family word.
+/// or by its family wildcard.
 fn add_chains(
     doc: &mut DocumentMut,
     address: &BTreeMap<String, String>,
     family: Family,
 ) -> Result<(), Refusal> {
-    let word = match family {
-        Family::Evm => "evm",
-        Family::Svm => "svm",
-    };
     let package = doc
         .get_mut("package")
         .and_then(Item::as_table_mut)
@@ -202,10 +199,10 @@ fn add_chains(
         .as_array_mut()
         .ok_or_else(|| Refusal::new("manifest_invalid", "[package] chains is not an array"))?;
     for chain in address.keys() {
-        if !chains
-            .iter()
-            .any(|c| c.as_str() == Some(chain.as_str()) || c.as_str() == Some(word))
-        {
+        if !chains.iter().any(|c| {
+            c.as_str() == Some(chain.as_str())
+                || c.as_str().map(canonical_chain) == Some(wildcard(family))
+        }) {
             chains.push(chain.as_str());
         }
     }

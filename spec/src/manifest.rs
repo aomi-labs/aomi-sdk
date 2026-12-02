@@ -16,7 +16,9 @@ use crate::icon::check_icon;
 use crate::onchain::{Contract, DESCRIPTOR, Descriptor};
 use crate::provenance::PROVENANCE;
 use crate::version::{parse_engine, parse_version};
-use crate::vocabulary::{CHAINS, TAGS, family, word};
+use crate::vocabulary::{
+    CHAINS, TAGS, canonical_chain, chains_schema, family, read_chains, wildcard, word,
+};
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
 pub(crate) const MANIFEST: &str = "aomi.toml";
@@ -94,8 +96,10 @@ struct CardInfo {
     #[serde(rename = "engine")]
     #[schemars(required)]
     _engine: Option<String>,
-    /// Chain names, or `evm` / `svm` for any chain of that family; omit for
-    /// a chain-neutral package.
+    /// Chain names or family wildcards (`evm:*`, `svm:*`). Defaults to the
+    /// chains with an onchain address, or none for a chain-neutral package.
+    #[serde(default, deserialize_with = "read_chains")]
+    #[schemars(schema_with = "chains_schema")]
     chains: Option<Vec<String>>,
     /// What the package is for, from a fixed list.
     #[serde(default)]
@@ -107,16 +111,17 @@ struct CardInfo {
 }
 
 impl PackageManifest {
-    /// The JSON Schema of a package's `aomi.toml`, for editors (Taplo): the
+    /// The JSON Schema of a project or package `aomi.toml`, for editors: the
     /// sandbox's keys and the rest, each from its Rust types.
     pub fn schema() -> Value {
         let mut generator = SchemaSettings::draft07().into_generator();
         let config = generator.subschema_for::<PackageConfig>();
         let card = generator.subschema_for::<Card>();
+        let root = generator.subschema_for::<crate::RootManifest>();
         json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
             "title": "aomi.toml",
-            "allOf": [config, card],
+            "oneOf": [root, { "allOf": [config, card] }],
             "definitions": generator.take_definitions(true),
         })
     }
@@ -439,14 +444,6 @@ impl PackageManifest {
         if chains.is_empty() {
             return Err("[package] chains is empty; omit it for a chain-neutral package".into());
         }
-        for (i, chain) in chains.iter().enumerate() {
-            if family(chain).is_none() {
-                return Err(format!("[package] chain {chain:?} is not a known chain"));
-            }
-            if chains[..i].contains(chain) {
-                return Err(format!("[package] chain {chain} is listed twice"));
-            }
-        }
         if let Some(missing) = capabilities
             .transactions
             .iter()
@@ -459,7 +456,7 @@ impl PackageManifest {
         }
         let covered = |id: u64| {
             chains.iter().any(|chain| {
-                chain == "evm"
+                chain == wildcard(aomi_sandbox::Family::Evm)
                     || CHAINS
                         .iter()
                         .any(|(name, _, chain_id)| name == chain && *chain_id == Some(id))
@@ -560,7 +557,14 @@ impl StoredManifest<'_> {
     /// a chain-neutral package.
     pub fn chains(&self) -> Option<Vec<String>> {
         let chains = &self.0["package"]["chains"];
-        chains.is_array().then(|| entries(chains))
+        chains.as_array().map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|chain| family(chain).is_some())
+                .map(|chain| canonical_chain(chain).to_owned())
+                .collect()
+        })
     }
 
     /// `[package] tags` as a card shows them: the entries that read.
@@ -603,4 +607,94 @@ fn entries<T: DeserializeOwned>(list: &Value) -> Vec<T> {
     let list = list.as_array().into_iter().flatten();
     list.filter_map(|entry| T::deserialize(entry).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(fields: &str) -> Result<PackageManifest, ReleaseRejection> {
+        PackageManifest::parse(&format!(
+            "[package]\nname = \"example\"\ndescription = \"Example\"\nversion = \"1.0.0\"\nengine = \"^1.0\"\n{fields}"
+        ))
+    }
+
+    #[test]
+    fn chains_cover_transactions_and_typed_data_domains() {
+        for (chain, permission, covered) in [
+            ("base", "evm", true),
+            ("evm:*", "evm", true),
+            ("evm", "evm", true),
+            ("solana", "svm", true),
+            ("svm:*", "svm", true),
+            ("svm", "svm", true),
+            ("evm:*", "svm", false),
+            ("svm:*", "evm", false),
+        ] {
+            let package = manifest(&format!(
+                "chains = [{chain:?}]\n[capabilities]\ntransactions = [{permission:?}]"
+            ))
+            .unwrap();
+            assert_eq!(
+                package.check_chains().is_ok(),
+                covered,
+                "{chain}, {permission}"
+            );
+        }
+        for (chain, covered) in [
+            ("base", true),
+            ("ethereum", false),
+            ("evm:*", true),
+            ("svm:*", false),
+        ] {
+            let package = manifest(&format!("chains = [{chain:?}]\n[[capabilities.signatures]]\nkind = \"evm-typed-data\"\ndomains = [{{ chain_id = 8453 }}]")).unwrap();
+            assert_eq!(package.check_chains().is_ok(), covered, "{chain}");
+        }
+        for bad in ["*", "base:*", "solana:*", "1", "unknown"] {
+            assert!(manifest(&format!("chains = [{bad:?}]")).is_err());
+        }
+        assert!(manifest("chains = [\"svm\", \"svm:*\"]").is_err());
+    }
+
+    #[test]
+    fn deployment_keys_are_names_even_under_a_wildcard() {
+        for (name, f, address) in [
+            ("base", "evm", "0x0000000000000000000000000000000000000001"),
+            (
+                "solana",
+                "svm",
+                "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+            ),
+        ] {
+            let wildcard = format!("{f}:*");
+            for selector in [name, f, &wildcard] {
+                let package = |key| {
+                    manifest(&format!("chains = [{selector:?}]\n[onchain.pool]\naddress = {{ {key:?} = {address:?} }}")).unwrap()
+                };
+                assert!(package(name).descriptor(&BTreeMap::new()).is_ok());
+                assert!(package(&wildcard).descriptor(&BTreeMap::new()).is_err());
+                assert!(package(f).descriptor(&BTreeMap::new()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn stored_and_written_chain_words_have_one_spelling() {
+        let written = manifest("chains = [\"evm\", \"svm\", \"base\"]").unwrap();
+        let canonical = json!(["evm:*", "svm:*", "base"]);
+        assert_eq!(written.json["package"]["chains"], canonical);
+        let mut old = written.json.clone();
+        old["package"]["chains"] = json!(["evm", "svm", "base"]);
+        assert_eq!(
+            PackageManifest::stored(&old).unwrap().chains,
+            written.chains
+        );
+        assert_eq!(StoredManifest(&old).chains(), written.chains);
+        assert!(manifest("").unwrap().chains.is_none());
+        let inferred = manifest(
+            "[onchain.pool]\naddress = { base = \"0x0000000000000000000000000000000000000001\" }",
+        )
+        .unwrap();
+        assert_eq!(inferred.json["package"]["chains"], json!(["base"]));
+    }
 }

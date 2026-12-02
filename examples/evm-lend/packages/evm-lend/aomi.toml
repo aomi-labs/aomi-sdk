@@ -4,7 +4,7 @@ display_name = "Lend on Base"
 description = "Supply to or withdraw from Aave V3 on Base, and read a position."
 version = "1.0.0"
 engine = "^1.0"
-chains = ["base"]
+# The package inherits its chain from the pool address below.
 tags = ["lending"]
 skills = [{ id = "evm-lend", path = "skills/evm-lend.md", description = "Supply to or withdraw from Aave V3 on Base, and read a position." }]
 

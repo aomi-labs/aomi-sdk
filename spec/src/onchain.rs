@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::vocabulary::{CHAINS, word};
+use crate::vocabulary::{CHAINS, canonical_chain, wildcard, word};
 
 pub(crate) const DESCRIPTOR: &str = "descriptor.json";
 
@@ -906,7 +906,7 @@ impl Deployment {
             }
             if !chains
                 .iter()
-                .any(|declared| declared == chain || declared == word(family))
+                .any(|declared| declared == chain || canonical_chain(declared) == wildcard(family))
             {
                 return Err(format!("address chain {chain} is not in [package] chains"));
             }

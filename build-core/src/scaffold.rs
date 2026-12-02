@@ -125,7 +125,6 @@ pub fn new_agent(root: &Path, name: &str) -> Result<Value, Refusal> {
     entry["name"] = value(name);
     entry["display_name"] = value(name);
     entry["voice"] = value(&voice);
-    entry["chains"] = value(Array::from_iter(["evm", "svm"]));
     entry["packages"] = value(packages);
     entry["model_cost"] = value("builder");
     entry["audience"] = value("public");

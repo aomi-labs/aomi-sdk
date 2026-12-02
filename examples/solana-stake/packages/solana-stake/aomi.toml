@@ -4,6 +4,7 @@ display_name = "Stake SOL"
 description = "Liquid staking on Solana with Marinade: SOL to mSOL and back."
 version = "1.0.0"
 engine = "^1.0"
+# The chain name is explicit. The stage permission below takes its family.
 chains = ["solana"]
 tags = ["staking"]
 skills = [{ id = "solana-stake", path = "skills/solana-stake.md", description = "Stake SOL for mSOL with Marinade, or unstake at once." }]

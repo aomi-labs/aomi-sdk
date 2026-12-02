@@ -34,6 +34,32 @@ fn schema_matches_types() {
         );
     }
     assert!(card["properties"].get("world").is_none());
+    let names: Vec<_> = aomi_spec::CHAINS
+        .iter()
+        .map(|(name, ..)| *name)
+        .chain(["evm:*", "svm:*"])
+        .collect();
+    let agent = &schema["definitions"]["AgentConfig"];
+    for entry in [card, agent] {
+        assert_eq!(
+            entry["properties"]["chains"]["items"]["enum"],
+            serde_json::json!(names)
+        );
+        assert_eq!(entry["properties"]["chains"]["uniqueItems"], true);
+        assert!(
+            !entry["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|key| key == "chains")
+        );
+    }
+    assert!(
+        schema["definitions"]["WalletRules"]["properties"]
+            .get("families")
+            .is_none()
+    );
+    assert_eq!(schema["oneOf"][0]["$ref"], "#/definitions/RootManifest");
     let secret = &schema["definitions"]["SecretSlot"];
     assert_eq!(secret["properties"]["description"]["type"], "string");
     assert!(
