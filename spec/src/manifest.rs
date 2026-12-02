@@ -152,15 +152,15 @@ impl PackageManifest {
         // A release stored before SDK 8 names `world` `contract`; its row
         // and bundle keep that spelling, so the digest and the row match.
         let mut card = value.clone();
-        let old = card
-            .get_mut("package")
-            .and_then(toml::Value::as_table_mut)
-            .filter(|p| p.contains_key(OLD_WORLD) && !p.contains_key("world"))
-            .map(|p| {
-                let world = p[OLD_WORLD].clone();
-                p.insert("world".into(), world);
-            })
+        let old_world_key = value
+            .get("package")
+            .and_then(|p| p.get(OLD_WORLD))
             .is_some();
+        if let Some(package) = card.get_mut("package").and_then(toml::Value::as_table_mut)
+            && let Some(alias) = package.remove(OLD_WORLD)
+        {
+            package.entry("world").or_insert(alias);
+        }
         let Card { package, onchain } = card.try_into().map_err(invalid)?;
         if let Some(label) = onchain.keys().find(|l| !is_name(l) || *l == "wallet") {
             return Err(self::invalid(format!(
@@ -183,7 +183,7 @@ impl PackageManifest {
             description: package.description,
             icon: package.icon,
             world: package.world,
-            old_world_key: old,
+            old_world_key,
             chains,
             tags: package.tags,
             skills: package.skills,

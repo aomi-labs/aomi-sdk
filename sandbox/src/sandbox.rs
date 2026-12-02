@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+#[cfg(feature = "test-resolve")]
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 use crate::bindings::aomi::package::types::{Outcome, SignRequest};
 use crate::bindings::aomi::package::{chain, log, secrets, simulation};
 use crate::bindings::{Package, PackagePre};
-use crate::http::{Egress, HttpLedger, Pacer};
+use crate::http::{Egress, HttpLedger, Pacer, Resolver};
 use crate::{
     CallContext, Error, ErrorCode, HostServices, HttpRecord, Limits, Manifest, PackageConfig,
     ReadReply, SecretOwner, SimRequest, SimResult, ToolError, View, WORLD,
@@ -37,7 +38,7 @@ pub struct Sandbox {
     cache: Option<Cache>,
     linker: Linker<CallState>,
     pacer: Arc<Pacer>,
-    resolve: Arc<HashMap<String, SocketAddr>>,
+    resolve: Arc<Resolver>,
     ticker: Arc<AtomicBool>,
 }
 
@@ -86,7 +87,7 @@ pub(crate) struct Call {
     pub ctx: CallContext,
     pub services: Arc<dyn HostServices>,
     pub pacer: Arc<Pacer>,
-    pub resolve: Arc<HashMap<String, SocketAddr>>,
+    pub resolve: Arc<Resolver>,
     pub secrets: tokio::sync::Mutex<HashMap<String, Option<String>>>,
     pub ledger: Mutex<HttpLedger>,
     failure: Mutex<Option<Error>>,
@@ -182,12 +183,23 @@ impl Sandbox {
         Ok(l)
     }
 
+    /// A fixture sandbox. Only explicit loopback overrides can receive HTTP.
+    /// With no overrides, even a package's allowed hosts are refused before DNS.
+    #[cfg(feature = "test-resolve")]
+    pub fn local_only() -> wasmtime::Result<Self> {
+        let mut sandbox = Self::new()?;
+        Arc::make_mut(&mut sandbox.resolve).local_only = true;
+        Ok(sandbox)
+    }
+
     /// Test-only: send requests for the allowed `host` to a local plain-HTTP
     /// address instead of resolving it (curl `--resolve` style). The allowlist,
     /// pacing, injection and recording still run.
     #[cfg(feature = "test-resolve")]
     pub fn resolve(&mut self, host: &str, addr: SocketAddr) {
-        Arc::make_mut(&mut self.resolve).insert(host.to_owned(), addr);
+        Arc::make_mut(&mut self.resolve)
+            .hosts
+            .insert(host.to_owned(), addr);
     }
 
     /// The compiled-code cache: its hits and misses count loads that found a

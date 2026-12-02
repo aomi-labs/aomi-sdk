@@ -148,6 +148,47 @@ fn a_host_off_the_allowlist_is_refused_by_the_sandbox() {
 }
 
 #[test]
+fn a_component_without_cases_still_checks_its_description() {
+    let (folder, wasm) = example("hello-reader");
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["aomi.toml", "icon.svg"] {
+        std::fs::copy(folder.join(file), dir.path().join(file)).unwrap();
+    }
+    let (report, ok) = test(dir.path(), &wasm, &[]);
+    assert!(ok, "{report}");
+    assert_eq!(report["cases"], json!([]));
+}
+
+#[test]
+fn describe_cannot_reach_an_allowed_host_even_without_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, _) = example("hello-reader");
+    let manifest = std::fs::read_to_string(folder.join("aomi.toml"))
+        .unwrap()
+        .replace("coins.llama.fi", "describe.invalid");
+    std::fs::write(dir.path().join("aomi.toml"), manifest).unwrap();
+    std::fs::copy(folder.join("icon.svg"), dir.path().join("icon.svg")).unwrap();
+    let wasm = Path::new(ROOT).join("sandbox/tests/fixtures/describe-http.wasm");
+    for with_case in [false, true] {
+        if with_case {
+            std::fs::create_dir(dir.path().join("fixtures")).unwrap();
+            std::fs::copy(
+                folder.join("fixtures/price.json"),
+                dir.path().join("fixtures/price.json"),
+            )
+            .unwrap();
+        }
+        let (report, ok) = test(dir.path(), &wasm, &[]);
+        assert!(!ok, "{report}");
+        assert_eq!(report["error"]["code"], "tools_invalid", "{report}");
+        assert_eq!(
+            report["error"]["message"],
+            "[http_host_not_allowed] describe.invalid has no loopback fixture endpoint"
+        );
+    }
+}
+
+#[test]
 fn cases_are_chosen_by_name() {
     let (folder, wasm) = example("hello-reader");
     let (report, ok) = test(&folder, &wasm, &["--case", "price", "--case", "no-coins"]);

@@ -37,6 +37,8 @@ struct Abuse;
 
 impl Guest for Abuse {
     fn describe() -> Manifest {
+        #[cfg(feature = "describe-http")]
+        let _ = get("https://describe.invalid/");
         Manifest {
             contract: CONTRACT,
             tools: TOOLS

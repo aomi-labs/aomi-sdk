@@ -628,6 +628,13 @@
       },
       "type": "array"
     },
+    "svm_cluster": {
+      "description": "The SVM wallet's active cluster, also included in the agent's chains.\nWithout it, staged instruction checks that depend on the cluster defer to the host.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "svm_reads": {
       "description": "Recorded SVM reads, matched on cluster, method and exact params.",
       "items": {

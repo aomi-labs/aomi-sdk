@@ -29,6 +29,7 @@ pub struct Legs<'a> {
     /// The case's wallets: who `$wallet` is.
     pub evm_wallet: Option<&'a str>,
     pub svm_wallet: Option<&'a str>,
+    pub svm_cluster: Option<&'a str>,
 }
 
 /// One leg's findings.
@@ -44,6 +45,36 @@ impl Leg {
         Self {
             host: vec![note.into()],
             ..Self::default()
+        }
+    }
+
+    fn instruction(
+        &mut self,
+        index: usize,
+        row: &SvmAction,
+        accounts: &[Value],
+        wallet: Option<&str>,
+    ) {
+        if let Some(verify) = &row.verify {
+            self.host.push(format!("instruction {index}: builtin {verify} determines whether its row applies when staged"));
+            return;
+        }
+        self.rule.get_or_insert_with(|| row.guard_id.clone());
+        let key = |at: usize| accounts.get(at).and_then(|a| a["pubkey"].as_str());
+        let action = &row.action;
+        for &at in &row.user_signers {
+            match (key(at), wallet) {
+                (Some(key), _) if key == row.program_id => {}
+                (Some(key), Some(wallet)) if key == wallet => {}
+                (Some(_), Some(_)) => self.fails.push(format!("instruction {index} {action}: account {at} is not the wallet")),
+                (Some(_), None) => self.host.push(format!("instruction {index} {action}: account {at} must be the wallet; the case has no svm_wallet")),
+                (None, _) => self.host.push(format!("instruction {index} {action}: account {at} is missing or unresolved")),
+            }
+        }
+        for &at in &row.user_token_accounts {
+            if key(at) != Some(row.program_id.as_str()) {
+                self.host.push(format!("instruction {index} {action}: the owner of token account {at} is read from chain when staged"));
+            }
         }
     }
 
@@ -106,6 +137,9 @@ impl Legs<'_> {
         let Some(selector) = data.get(..4) else {
             return Leg::host("a native transfer: checked when staged");
         };
+        if selector == APPROVE {
+            return spender(guards, chain_id, to, &data, value);
+        }
         let found = guards.writes.iter().find(|row| {
             row.chain_id == chain_id
                 && row.target.eq_ignore_ascii_case(to)
@@ -113,9 +147,6 @@ impl Legs<'_> {
         });
         if let Some(row) = found {
             return self.write(row, &data, value);
-        }
-        if selector == APPROVE && data.len() >= 68 {
-            return spender(guards, chain_id, to, &data);
         }
         Leg::host(format!(
             "no [onchain] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows or evaluators decide when staged",
@@ -239,7 +270,15 @@ impl Legs<'_> {
         let Some(instructions) = instructions.as_array() else {
             return Leg::host("instructions not read here: checked when staged");
         };
-        let rows: Vec<&SvmAction> = guards.instructions.values().flatten().collect();
+        let Some(cluster) = self.svm_cluster else {
+            return Leg::host(
+                "the fixture has no active svm_cluster: the host selects instruction rows when staged",
+            );
+        };
+        let rows = guards
+            .instructions
+            .get(cluster)
+            .map_or(&[][..], Vec::as_slice);
         let mut leg = Leg::default();
         for (i, ix) in instructions.iter().enumerate() {
             let program = ix["program_id"].as_str().unwrap_or_default();
@@ -247,38 +286,19 @@ impl Legs<'_> {
                 .as_str()
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
                 .unwrap_or_default();
-            let Some(row) = rows.iter().find(|row| row.matches(program, &data)) else {
+            let mut matching = rows
+                .iter()
+                .filter(|row| row.matches(program, &data))
+                .peekable();
+            if matching.peek().is_none() {
                 leg.host.push(format!(
                     "instruction {i} ({program}): no [onchain] write; Aomi's built-in rows decide when staged"
                 ));
                 continue;
-            };
-            leg.rule.get_or_insert_with(|| row.guard_id.clone());
+            }
             let accounts = ix["accounts"].as_array().map_or(&[][..], Vec::as_slice);
-            for &at in &row.user_signers {
-                let key = accounts.get(at).and_then(|a| a["pubkey"].as_str());
-                match (key, self.svm_wallet) {
-                    (_, None) => leg.host.push(format!(
-                        "instruction {i} {}: account {at} must be the wallet; the case has no svm_wallet",
-                        row.action
-                    )),
-                    (Some(key), Some(wallet)) if key == wallet => {}
-                    _ => leg.fails.push(format!(
-                        "instruction {i} {}: account {at} is not the wallet",
-                        row.action
-                    )),
-                }
-            }
-            if !row.user_token_accounts.is_empty() {
-                leg.host.push(format!(
-                    "instruction {i} {}: the owners of token accounts {:?} are read from chain when staged",
-                    row.action, row.user_token_accounts
-                ));
-            }
-            if let Some(verify) = &row.verify {
-                leg.host.push(format!(
-                    "instruction {i}: builtin {verify} checks it too, when staged"
-                ));
+            for row in matching {
+                leg.instruction(i, row, accounts, self.svm_wallet);
             }
         }
         leg
@@ -287,29 +307,55 @@ impl Legs<'_> {
 
 /// An `approve` to a spender: covered by a package's `approval_spender`
 /// for this token, left to the catalogue for "any known ERC-20".
-fn spender(guards: &PackageGuards, chain_id: u64, token: &str, data: &[u8]) -> Leg {
-    let spender = Address::from_slice(&data[16..36]);
-    let token: Option<Address> = token.parse().ok();
-    let rows: Vec<_> = (guards.spenders.iter())
-        .filter(|s| s.chain_id == chain_id && s.spender == spender)
-        .collect();
-    if rows.iter().any(|s| s.token.is_some() && s.token == token) {
-        return Leg {
-            rule: Some("approval_spender".into()),
-            ..Leg::default()
-        };
+fn spender(
+    guards: &PackageGuards,
+    chain_id: u64,
+    token_text: &str,
+    data: &[u8],
+    value: Option<U256>,
+) -> Leg {
+    // approve(address,uint256) has exactly two static words. Its address
+    // word is left-padded with twelve zero bytes and its row is nonpayable.
+    if value != Some(U256::ZERO) || data.len() != 68 || data[4..16] != [0; 12] {
+        return Leg::host("approval needs canonical approve calldata and zero native value");
     }
-    let any = rows
+    let Ok(token) = token_text.parse::<Address>() else {
+        return Leg::host("invalid approval token address");
+    };
+    let spender = Address::from_slice(&data[16..36]);
+    let mut declarations = guards
+        .spenders
         .iter()
-        .any(|s| s.token.is_none() && s.standard == TokenStandard::Erc20);
-    Leg::host(match any {
-        true => format!(
-            "approval of {spender:#x} for any ERC-20 in Aomi's catalogue: the token is checked when staged"
-        ),
-        false => format!(
-            "no [onchain] approval_spender {spender:#x} for this token: Aomi's built-in rows decide when staged"
-        ),
-    })
+        .filter(|s| s.chain_id == chain_id && s.token == Some(token));
+    let Some(row) = declarations.clone().find(|s| s.spender == spender) else {
+        return Leg::host(format!(
+            "no token-specific approval_spender {spender:#x}: the host checks the catalogue when staged"
+        ));
+    };
+    if !matches!(row.standard, TokenStandard::Erc20 | TokenStandard::Erc721)
+        || !declarations.all(|other| other.standard == row.standard)
+    {
+        return Leg::host("approval needs an unambiguous ERC-20 or ERC-721 token standard");
+    }
+    // A catalogue deployment can supply a token standard or additional
+    // checks. An explicit package write can constrain the same selector.
+    if guards
+        .evaluators
+        .iter()
+        .flat_map(|e| &e.deployments)
+        .chain(&guards.writes)
+        .any(|r| {
+            r.chain_id == chain_id
+                && r.target.eq_ignore_ascii_case(token_text)
+                && r.selector.eq_ignore_ascii_case("095ea7b3")
+        })
+    {
+        return Leg::host("a guard row also covers this approval when staged");
+    }
+    Leg {
+        rule: Some("approval_spender".into()),
+        ..Leg::default()
+    }
 }
 
 /// Wei from a decimal or `0x` string, a number, or nothing (zero).
@@ -467,11 +513,15 @@ mod tests {
     }
 
     fn check(prepared: &Value) -> Value {
-        let guards = guards();
+        check_on(&guards(), Some("mainnet-beta"), prepared)
+    }
+
+    fn check_on(guards: &PackageGuards, cluster: Option<&str>, prepared: &Value) -> Value {
         let legs = Legs {
-            guards: Some(&guards),
+            guards: Some(guards),
             evm_wallet: Some(WALLET),
-            svm_wallet: Some("4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"),
+            svm_wallet: Some(SVM_WALLET),
+            svm_cluster: cluster,
         };
         legs.check(prepared).remove(0)
     }
@@ -525,30 +575,105 @@ mod tests {
     }
 
     #[test]
+    fn approve_requires_one_matching_token_standard() {
+        let mut guards = guards();
+        let data = json!({"signature": "approve(address,uint256)", "args": [ROUTER, "5"]});
+        let tx = evm(TOKEN, data, "0");
+        for (standard, expected) in [
+            (TokenStandard::Erc20, "pass"),
+            (TokenStandard::Erc721, "pass"),
+            (TokenStandard::Erc1155, "host"),
+        ] {
+            guards.spenders[0].standard = standard;
+            assert_eq!(check_on(&guards, None, &tx)["result"], expected);
+        }
+        let mut other = guards.spenders[0].clone();
+        other.spender = WALLET.parse().unwrap();
+        other.standard = TokenStandard::Erc721;
+        guards.spenders[0].standard = TokenStandard::Erc20;
+        guards.spenders.push(other);
+        assert_eq!(check_on(&guards, None, &tx)["result"], "host");
+        guards.spenders.pop();
+        guards.spenders[0].token = None;
+        assert_eq!(check_on(&guards, None, &tx)["result"], "host");
+    }
+
+    #[test]
+    fn approve_requires_zero_value_and_canonical_bytes() {
+        let data = format!("0x095ea7b3{:0>64}{:064x}", &ROUTER[2..], 5);
+        for (raw, value) in [
+            (data.clone(), "1"),
+            (data.clone(), "invalid"),
+            (format!("{data}00"), "0"),
+            (data[..data.len() - 2].to_owned(), "0"),
+            (data.replacen("b300", "b3ff", 1), "0"),
+        ] {
+            let tx = evm(TOKEN, json!({"raw":raw}), value);
+            assert_eq!(check(&tx)["result"], "host", "{tx}");
+        }
+    }
+
+    #[test]
     fn calls_no_row_declares_are_the_hosts() {
         let leg = check(&evm(TOKEN, json!({ "raw": "0xdeadbeef" }), "0"));
         assert_eq!(leg["result"], "host");
     }
 
+    const PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
+    const SVM_WALLET: &str = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi";
+    const FOREIGN: &str = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+
+    fn instruction(keys: &[&str]) -> Value {
+        let accounts: Vec<_> = keys
+            .iter()
+            .map(|key| json!({"pubkey":key, "is_signer":true, "is_writable":true}))
+            .collect();
+        let ixs = json!([{"program_id":PROGRAM, "accounts":accounts, "data_base64":"AQID"}]);
+        json!({"txs":[{"stage":"svm-stage-ix", "args":{"instructions":ixs.to_string()}}]})
+    }
+
     #[test]
     fn a_solana_signer_must_be_the_wallet() {
-        let ix = |signer: &str| {
-            let ixs = json!([{
-                "program_id": "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
-                "accounts": [{ "pubkey": signer, "is_signer": true, "is_writable": true }],
-                "data_base64": "AQID",
-            }]);
-            check(&json!({ "txs": [{ "stage": "svm-stage-ix", "args": {
-                "instructions": ixs.to_string(),
-            } }] }))
-        };
+        assert_eq!(check(&instruction(&[SVM_WALLET]))["result"], "pass");
+        assert_eq!(check(&instruction(&[FOREIGN]))["result"], "fail");
+    }
+
+    #[test]
+    fn solana_checks_overlapping_rows_only_on_the_active_cluster() {
+        let mut guards = guards();
+        let rows = guards.instructions.get_mut("mainnet-beta").unwrap();
+        let mut longer = rows[0].clone();
+        longer.discriminator = "010203".into();
+        longer.user_signers = vec![1];
+        longer.action = "deposit_checked".into();
+        rows.push(longer);
+        let devnet = vec![rows[0].clone()];
+        guards.instructions.insert("devnet".into(), devnet);
+        let tx = instruction(&[SVM_WALLET, FOREIGN]);
+        let leg = check_on(&guards, Some("mainnet-beta"), &tx);
+        assert_eq!(leg["result"], "fail", "{leg}");
         assert_eq!(
-            ix("4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi")["result"],
-            "pass"
+            leg["notes"][0],
+            "instruction 0 deposit_checked: account 1 is not the wallet"
         );
-        assert_eq!(
-            ix("9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin")["result"],
-            "fail"
-        );
+        assert_eq!(check_on(&guards, Some("devnet"), &tx)["result"], "pass");
+        for cluster in [None, Some("testnet")] {
+            assert_eq!(check_on(&guards, cluster, &tx)["result"], "host");
+        }
+    }
+
+    #[test]
+    fn solana_program_id_omits_an_optional_anchor_account() {
+        let mut guards = guards();
+        let row = &mut guards.instructions.get_mut("mainnet-beta").unwrap()[0];
+        row.user_token_accounts = vec![1];
+        for (keys, expected) in [
+            ([PROGRAM, PROGRAM], "pass"),
+            ([PROGRAM, FOREIGN], "host"),
+            ([FOREIGN, PROGRAM], "fail"),
+        ] {
+            let leg = check_on(&guards, Some("mainnet-beta"), &instruction(&keys));
+            assert_eq!(leg["result"], expected, "{leg}");
+        }
     }
 }

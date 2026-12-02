@@ -51,7 +51,7 @@ fn host_checks() -> Value {
         ],
         "stage": [
             "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [onchain] write declares",
-            "approvals of any ERC-20 in Aomi's catalogue (approval_spender = true)",
+            "approval token standards from the host catalogue and other verified packages; approvals of any catalogue ERC-20 (approval_spender = true)",
             "Solana token-account owners (token_owner checks)",
             "signature requests (domains and primary types)",
             "the full assessment: approval exposure, nested calls, simulation",
@@ -64,7 +64,7 @@ fn host_checks() -> Value {
 /// is packed and checked as `check` does first.
 pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
     let bundle = Bundle::pack(folder, wasm, &EvaluatorIds)?;
-    let sandbox = Sandbox::new().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
+    let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
     let checked = bundle.check(&sandbox, "local").await?;
     let cases = cases(folder, only)?;
     let name = bundle.manifest().config.package.name.clone();
@@ -182,7 +182,7 @@ impl Package {
         let hosts = &self.config.network.hosts;
         let exchanges = Arc::new(Mutex::new(fixture.exchanges()));
         let mock = Mock::start(hosts.clone(), exchanges.clone()).await?;
-        let mut sandbox = Sandbox::new().map_err(|e| e.to_string())?;
+        let mut sandbox = Sandbox::local_only().map_err(|e| e.to_string())?;
         for host in hosts {
             sandbox.resolve(host, mock.addr);
         }
@@ -200,7 +200,7 @@ impl Package {
         .await
         .map_err(|e| format!("load: {e:?}"))?;
         let replies = Arc::new(Mutex::new(fixture.replies()));
-        let chains = replies.lock().unwrap().chains();
+        let chains = fixture.chains(&replies.lock().unwrap());
         let services = Arc::new(Services {
             secrets: fixture.secrets.clone(),
             replies: replies.clone(),
@@ -228,6 +228,7 @@ impl Package {
                 guards: self.guards.as_ref(),
                 evm_wallet: fixture.evm_wallet.as_deref(),
                 svm_wallet: fixture.svm_wallet.as_deref(),
+                svm_cluster: fixture.svm_cluster.as_deref(),
             }
             .check(prepared),
             _ => Vec::new(),
@@ -239,12 +240,12 @@ impl Package {
 /// (person slots resolve only for one), agent `aomi/main`, the case's
 /// wallets and the chains its recorded replies name.
 fn context(fixture: &Fixture, chains: Vec<AgentChain>) -> CallContext {
-    let wallet = |family, address: &Option<String>| {
+    let wallet = |family, address: &Option<String>, active_chain| {
         Some(Wallet {
             family,
             address: address.clone()?,
             kind: WalletKind::Browser,
-            active_chain: None,
+            active_chain,
             operating_address: None,
         })
     };
@@ -254,8 +255,12 @@ fn context(fixture: &Fixture, chains: Vec<AgentChain>) -> CallContext {
         account_id: Some("account-1".into()),
         agent_id: "aomi/main".into(),
         wallets: [
-            wallet(ChainFamily::Svm, &fixture.svm_wallet),
-            wallet(ChainFamily::Evm, &fixture.evm_wallet),
+            wallet(
+                ChainFamily::Svm,
+                &fixture.svm_wallet,
+                fixture.svm_cluster.clone().map(Chain::Svm),
+            ),
+            wallet(ChainFamily::Evm, &fixture.evm_wallet, None),
         ]
         .into_iter()
         .flatten()
@@ -629,6 +634,24 @@ fn unchunk(mut rest: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svm_cluster_is_active_even_without_a_recorded_read() {
+        let fixture = Fixture::from_value(json!({
+            "tool":"deposit", "args":{}, "expect":{"data":{}},
+            "svm_wallet":"wallet", "svm_cluster":"devnet",
+            "svm_reads":[{"cluster":"mainnet-beta", "method":"getBalance", "params":[], "result":{}}]
+        })).unwrap();
+        let ctx = context(&fixture, fixture.chains(&fixture.replies()));
+        assert!(
+            matches!(&ctx.wallets[0].active_chain, Some(Chain::Svm(cluster)) if cluster == "devnet")
+        );
+        assert!(
+            ctx.chains
+                .iter()
+                .any(|chain| matches!(chain, Chain::Svm(cluster) if cluster == "devnet"))
+        );
+    }
 
     #[test]
     fn a_chunked_body_is_joined() {

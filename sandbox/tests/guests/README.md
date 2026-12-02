@@ -6,7 +6,7 @@ behaviour (`loop`, `memory`, `big`, `get`, `get_all`, `prepared_big`, `hmac`,
 `reveal`, `evm_read`, and the direct tool `card`, which answers text, a button and a PNG).
 It is a member of the aomi-sdk workspace.
 
-The tests load the committed builds in `../fixtures/`. Rebuild all three after changing
+The tests load the committed builds in `../fixtures/`. Rebuild the affected variants after changing
 the guest or `wit/`, from the aomi-sdk checkout:
 
 ```sh
@@ -18,6 +18,9 @@ cargo build -p sandbox-abuse-guest --target wasm32-wasip2 --release --features w
 
 cargo build -p sandbox-abuse-guest --target wasm32-wasip2 --release --features bad-manifest
 # copy the same file to sandbox/tests/fixtures/abuse-bad-manifest.wasm
+
+cargo build -p sandbox-abuse-guest --target wasm32-wasip2 --release --features describe-http
+# copy the same file to sandbox/tests/fixtures/describe-http.wasm
 ```
 
 `../fixtures/hello_reader.wasm` and `keyed_header.wasm` (with their `*.aomi.toml`) are the

@@ -149,6 +149,13 @@ impl Pacer {
     }
 }
 
+/// Host-side address overrides and the fixture runner's egress policy.
+#[derive(Clone, Default)]
+pub(crate) struct Resolver {
+    pub hosts: HashMap<String, SocketAddr>,
+    pub local_only: bool,
+}
+
 /// The call's `wasi:http` hooks.
 pub(crate) struct Egress {
     call: Arc<Call>,
@@ -296,8 +303,16 @@ impl Call {
 
     /// Resolves the host and refuses non-public addresses before connecting.
     async fn target(&self, host: &str) -> Result<Target, HttpError> {
-        if let Some(addr) = self.resolve.get(host) {
+        if let Some(addr) = self.resolve.hosts.get(host)
+            && (!self.resolve.local_only || addr.ip().is_loopback())
+        {
             return Ok(Target::Plain(*addr));
+        }
+        if self.resolve.local_only {
+            return Err(self.refuse_http(Error::new(
+                ErrorCode::HttpHostNotAllowed,
+                format!("{host} has no loopback fixture endpoint"),
+            )));
         }
         let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, 443))
             .await

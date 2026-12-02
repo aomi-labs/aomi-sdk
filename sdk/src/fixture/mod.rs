@@ -41,7 +41,7 @@ pub use chain::{
     AgentChain, EvmRead, ReadReply, Replies, SimCall, SimLog, SimOutcome, SimRead, SimReadResult,
     SimRequest, SimResult, SimStatus, Simulation, SvmRead, View,
 };
-#[cfg(feature = "testing")]
+#[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub(crate) use http::hmac as hmac_sha256;
 pub use http::{Exchange, Exchanges, Reply, Request, Seen};
 
@@ -68,6 +68,10 @@ pub struct Fixture {
     /// SVM wallet address in the call's scope, when the tool needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svm_wallet: Option<String>,
+    /// The SVM wallet's active cluster, also included in the agent's chains.
+    /// Without it, staged instruction checks that depend on the cluster defer to the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svm_cluster: Option<String>,
     /// EVM wallet address in the call's scope, when the tool needs one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evm_wallet: Option<String>,
@@ -226,6 +230,18 @@ impl Fixture {
             self.svm_reads.clone(),
             self.simulations.clone(),
         )
+    }
+
+    /// The chains available to the guest from its recorded calls and active wallet.
+    pub fn chains(&self, replies: &Replies) -> Vec<AgentChain> {
+        let mut chains = replies.chains();
+        if let Some(cluster) = &self.svm_cluster {
+            let chain = AgentChain::Svm(cluster.clone());
+            if !chains.contains(&chain) {
+                chains.push(chain);
+            }
+        }
+        chains
     }
 
     /// The case's HTTP exchanges, ready to answer requests.

@@ -249,16 +249,20 @@ impl Mock {
     fn new(fixture: &Fixture, manifest: Manifest) -> Self {
         let replies = fixture.replies();
         let wallets = [
-            (ChainFamily::Svm, &fixture.svm_wallet),
-            (ChainFamily::Evm, &fixture.evm_wallet),
+            (
+                ChainFamily::Svm,
+                &fixture.svm_wallet,
+                fixture.svm_cluster.clone().map(Chain::Svm),
+            ),
+            (ChainFamily::Evm, &fixture.evm_wallet, None),
         ]
         .into_iter()
-        .filter_map(|(family, address)| {
+        .filter_map(|(family, address, active_chain)| {
             Some(Wallet {
                 family,
                 address: address.clone()?,
                 kind: WalletKind::Browser,
-                active_chain: None,
+                active_chain,
                 operating_address: None,
             })
         })
@@ -270,8 +274,8 @@ impl Mock {
             account_id: Some("account-1".into()),
             agent_id: "aomi/main".into(),
             wallets,
-            chains: replies
-                .chains()
+            chains: fixture
+                .chains(&replies)
                 .into_iter()
                 .map(|chain| match chain {
                     AgentChain::Evm(id) => Chain::Evm(id),

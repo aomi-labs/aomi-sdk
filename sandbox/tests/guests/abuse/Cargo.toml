@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 [features]
 # Builds the `describe()` that claims contract 2 (tests/fixtures/abuse-contract2.wasm).
 wrong-contract = []
+# Exercises the fixture runner before it installs any HTTP exchanges.
+describe-http = []
 # Adds a tool named `bad-name` with a non-JSON schema (tests/fixtures/abuse-bad-manifest.wasm).
 bad-manifest = []
 

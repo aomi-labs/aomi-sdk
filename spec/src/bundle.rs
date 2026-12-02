@@ -837,16 +837,15 @@ mod tests {
         );
     }
 
-    /// The hello-reader example as a release stored before SDK 8 was
-    /// written: `[package] contract = 1`, canonical bytes.
-    fn old_hello() -> Vec<u8> {
+    /// Canonical hello-reader bundle with the given package world keys.
+    fn hello_with_world(keys: &str) -> Vec<u8> {
         let fixtures = Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../sandbox/tests/fixtures"
         ));
         let toml = std::fs::read_to_string(fixtures.join("hello_reader.aomi.toml"))
             .unwrap()
-            .replace("world = 1", "contract = 1");
+            .replace("world = 1", keys);
         let members = BTreeMap::from([
             (MANIFEST.to_owned(), toml.into_bytes()),
             (
@@ -867,7 +866,7 @@ mod tests {
     /// with its tools.
     #[tokio::test]
     async fn an_old_release_reloads_and_rolls_back() {
-        let bytes = old_hello();
+        let bytes = hello_with_world("contract = 1");
         let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
         assert_eq!(bundle.digest(), sha256(&bytes));
         assert_eq!(bundle.bytes(), bytes.as_slice());
@@ -895,27 +894,34 @@ mod tests {
     /// check (publish) refuse it.
     #[tokio::test]
     async fn a_new_release_says_world() {
-        let bundle = Bundle::open(old_hello(), &EvaluatorIds).unwrap();
-        let refused = bundle
-            .check(&Sandbox::new().unwrap(), "local")
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(refused.code, RejectionCode::ManifestInvalid);
-        assert_eq!(
-            refused.message,
-            "[package] contract is the name before SDK 8; write world = 1"
-        );
+        for keys in [
+            "contract = 1",
+            "world = 1\ncontract = 1",
+            "contract = 2\nworld = 1",
+        ] {
+            let bytes = hello_with_world(keys);
+            let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
+            let refused = bundle
+                .check(&Sandbox::new().unwrap(), "local")
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(refused.code, RejectionCode::ManifestInvalid);
+            assert_eq!(
+                refused.message,
+                "[package] contract is the name before SDK 8; write world = 1"
+            );
 
-        let dir = tempfile::tempdir().unwrap();
-        let members = read_tar(&old_hello(), false).unwrap();
-        for (path, data) in &members {
-            std::fs::write(dir.path().join(path), data).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let members = read_tar(&bytes, false).unwrap();
+            for (path, data) in &members {
+                std::fs::write(dir.path().join(path), data).unwrap();
+            }
+            let refused = Bundle::pack(dir.path(), None, &EvaluatorIds).err().unwrap();
+            assert_eq!(
+                refused.message,
+                "[package] contract is the name before SDK 8; write world = 1"
+            );
         }
-        let refused = Bundle::pack(dir.path(), None, &EvaluatorIds).err().unwrap();
-        assert_eq!(
-            refused.message,
-            "[package] contract is the name before SDK 8; write world = 1"
-        );
     }
 }
