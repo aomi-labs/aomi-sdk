@@ -179,13 +179,7 @@ impl Package {
         let unlisted = &fixture.unlisted;
         config.network.hosts.retain(|host| !unlisted.contains(host));
         (config.network.pace).retain(|pace| !unlisted.contains(&pace.host));
-        let hosts = &self.config.network.hosts;
-        let exchanges = Arc::new(Mutex::new(fixture.exchanges()));
-        let mock = Mock::start(hosts.clone(), exchanges.clone()).await?;
         let mut sandbox = Sandbox::local_only().map_err(|e| e.to_string())?;
-        for host in hosts {
-            sandbox.resolve(host, mock.addr);
-        }
         // SAFETY: `compiled` is `Sandbox::precompile` output this process
         // made in `run`, held only in its memory.
         let module = unsafe {
@@ -198,7 +192,14 @@ impl Package {
             )
         }
         .await
-        .map_err(|e| format!("load: {e:?}"))?;
+        .map_err(|e| format!("load: {e}"))?;
+        // Loading calls describe() again. Only the tool call may consume case exchanges.
+        let hosts = &module.config().network.hosts;
+        let exchanges = Arc::new(Mutex::new(fixture.exchanges()));
+        let mock = Mock::start(hosts.clone(), exchanges.clone()).await?;
+        for host in hosts {
+            sandbox.resolve(host, mock.addr);
+        }
         let replies = Arc::new(Mutex::new(fixture.replies()));
         let chains = fixture.chains(&replies.lock().unwrap());
         let services = Arc::new(Services {
@@ -634,6 +635,39 @@ fn unchunk(mut rest: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn describing_a_case_cannot_consume_its_recorded_exchange() {
+        let config = toml::from_str(
+            r#"
+            [package]
+            name = "describe-http"
+            [network]
+            hosts = ["describe.invalid"]
+        "#,
+        )
+        .unwrap();
+        let package = Package {
+            digest: "fixture".into(),
+            compiled: Sandbox::local_only()
+                .unwrap()
+                .precompile(include_bytes!(
+                    "../../sandbox/tests/fixtures/describe-http.wasm"
+                ))
+                .unwrap(),
+            config,
+            pace_key: "local/describe-http".into(),
+            guards: None,
+        };
+        let case = json!({
+            "tool":"get", "args":{"urls":[]}, "expect":{"data":[]},
+            "exchanges":[{"request":{"method":"GET", "host":"describe.invalid", "path":"/"}, "reply":{"status":200, "body":"ok"}}]
+        });
+        assert_eq!(
+            package.run(case).await.unwrap_err(),
+            "load: [http_host_not_allowed] describe.invalid has no loopback fixture endpoint"
+        );
+    }
 
     #[test]
     fn svm_cluster_is_active_even_without_a_recorded_read() {
