@@ -6,6 +6,7 @@
 //! Without the default `runtime` feature the crate holds only the `aomi.toml`
 //! config types, the limits and the error codes.
 
+mod capabilities;
 mod config;
 mod error;
 #[cfg(feature = "runtime")]
@@ -16,6 +17,7 @@ mod limits;
 #[cfg(feature = "runtime")]
 mod sandbox;
 
+pub use capabilities::RequestedSignature;
 pub use config::{
     Capabilities, Family, LimitsConfig, Network, Pace, PackageConfig, PackageInfo, Rate,
     SecretEncoding, SecretOwner, SecretSlot, SignatureCapability, SignatureDomain, SignatureKind,

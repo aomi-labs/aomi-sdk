@@ -38,14 +38,18 @@ Run from the project root. `--package <name>` names a package of the root
    tools. Add a tool only for an off-chain API, data shaping, or calldata
    the model would get wrong: `aomi build tool add <name> --package <pkg>`,
    then `aomi build gen --package <pkg>` and `aomi_sdk::onchain!()` in
-   `src/lib.rs` for typed calls (`pool::supplyCall { .. }.abi_encode()`).
+   `src/lib.rs` to embed the descriptor. On Solana, read program addresses from
+   `<label>::ADDRESS` and enable `svm` for transaction decoding. EVM
+   interfaces need the SDK’s `evm` feature for typed calls such as
+   `pool::supplyCall { .. }.abi_encode()`.
 5. `aomi build doctor` runs the server's publish checks without building
    and names stale `generated/` files. Fix every error; read every warning.
 6. `aomi build test` builds each package, packs and checks the bundle as
    publish will, then runs every `fixtures/<case>.json` on the built
    component in the real sandbox: recorded HTTP replies, chain reads and
    simulations, strict matching (an unrecorded request or an unused reply
-   fails the case). Staged transactions are checked against the package's
+   fails the case). Both runners enforce `[capabilities]` for transaction
+   families and signatures. Staged transactions are checked against the package's
    own `[onchain]` rows; checks that need Aomi's built-in rows run at
    publish or when staged (the report lists them). Tool logic also runs
    natively under `cargo test` with `aomi_sdk::testing::run_fixtures!`.

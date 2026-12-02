@@ -729,6 +729,7 @@ dependencies = [
  "alloy-sol-type-parser",
  "alloy-sol-types",
  "alloy-transport",
+ "aomi-sandbox",
  "aomi-sdk-macros",
  "base64 0.22.1",
  "bs58",

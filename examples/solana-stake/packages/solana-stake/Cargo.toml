@@ -8,12 +8,10 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# `svm` decodes the transaction; `evm` brings `onchain!()`, which every
-# package with `[onchain]` entries and tools compiles.
-aomi-sdk = { version = "8", features = ["svm", "evm"] }
+aomi-sdk = { version = "8", features = ["svm"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
-aomi-sdk = { version = "8", features = ["svm", "evm", "testing"] }
+aomi-sdk = { version = "8", features = ["svm", "testing"] }

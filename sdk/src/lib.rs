@@ -111,7 +111,6 @@ pub mod alloy {
     pub use alloy_sol_types as sol_types;
 }
 
-#[cfg(feature = "evm")]
 pub use aomi_sdk_macros::onchain;
 
 /// The `aomi:package` world version this SDK implements (`[package] world`

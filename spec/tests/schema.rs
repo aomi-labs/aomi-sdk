@@ -20,6 +20,15 @@ fn schema_matches_types() {
         panic!("aomi.schema.json was stale; rewrote it, review and commit it");
     }
     let schema: Value = serde_json::from_str(&committed).unwrap();
+    let secret = &schema["definitions"]["SecretSlot"];
+    assert_eq!(secret["properties"]["description"]["type"], "string");
+    assert!(
+        !secret["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key == "description")
+    );
     let contract = &schema["definitions"]["Contract"];
     assert_eq!(contract["additionalProperties"], false);
     for key in [

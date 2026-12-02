@@ -157,14 +157,7 @@ impl TypedDataDomain {
     /// An EIP-712 domain `chainId`: a number, or a decimal or `0x` hex
     /// string. Tables and the package signature check read it the same way.
     pub fn chain(value: &serde_json::Value) -> Option<u64> {
-        match value {
-            serde_json::Value::Number(number) => number.as_u64(),
-            serde_json::Value::String(text) => match text.strip_prefix("0x") {
-                Some(hex) => u64::from_str_radix(hex, 16).ok(),
-                None => text.parse().ok(),
-            },
-            _ => None,
-        }
+        aomi_sandbox::SignatureDomain::chain(value)
     }
 }
 

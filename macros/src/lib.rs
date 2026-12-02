@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use alloy_json_abi::JsonAbi;
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as Tokens};
 use quote::quote;
@@ -88,7 +87,10 @@ fn expand(folder: &str) -> Result<Tokens, String> {
 }
 
 /// The ABI's functions that the descriptor lists, as `sol!` call types.
+#[cfg(feature = "evm")]
 fn evm(file: &Path, label: &str, contract: &Value) -> Result<Tokens, String> {
+    use alloy_json_abi::JsonAbi;
+
     let abi: JsonAbi = serde_json::from_value(json(file)?).map_err(|e| e.to_string())?;
     let names = |key: &str, field: &str| -> Vec<String> {
         let items = contract[key].as_array().into_iter().flatten();
@@ -135,6 +137,13 @@ fn evm(file: &Path, label: &str, contract: &Value) -> Result<Tokens, String> {
         }
         pub use #interface::*;
     })
+}
+
+#[cfg(not(feature = "evm"))]
+fn evm(_: &Path, label: &str, _: &Value) -> Result<Tokens, String> {
+    Err(format!(
+        "[onchain.{label}] has an EVM interface; enable the aomi-sdk `evm` feature"
+    ))
 }
 
 fn json(path: &Path) -> Result<Value, String> {

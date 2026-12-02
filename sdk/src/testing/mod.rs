@@ -23,7 +23,7 @@
 //!   The mock enforces what the sandbox enforces per call: the host
 //!   allowlist (minus the case's `unlisted`), secret injection into headers
 //!   and queries, the `aomi-record` reply numbers, refused redirects, the
-//!   chain scope and allowed read methods, simulation senders, and the
+//!   declared transaction families and signatures, chain scope and allowed read methods, simulation senders, and the
 //!   request, read and simulation limits. Strict like the sandbox runner: an
 //!   unmatched request or read and an unused reply both fail the case.
 //!   Pacing, the timeout and the memory cap are not emulated.

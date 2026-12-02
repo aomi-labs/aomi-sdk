@@ -142,7 +142,7 @@ impl Tool for Sign {
         let id = reply.json::<Value>()?["id"].clone();
         log::emit(log::Level::Info, &format!("order {id}"));
         let request = SignRequest::typed_data(
-            json!({ "primaryType": "Order" }),
+            json!({ "primaryType": "Order", "domain": { "name": "Orders" } }),
             format!("Sign order {id}"),
         );
         Ok(Outcome::sign(json!({ "order": id }), request)
@@ -233,6 +233,26 @@ fn run(name: &str, vary: impl FnOnce(&mut Value)) -> std::result::Result<(), Str
 #[test]
 fn every_case_in_the_directory_passes() {
     assert_eq!(run_dir::<TestPackage>(DIR, "fixtures").unwrap(), 7);
+}
+
+#[test]
+fn undeclared_outcomes_are_host_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../../testdata/mock-package/aomi.toml")
+        .replace("transactions = [\"evm\"]", "transactions = []")
+        .replace("primary_types = [\"Order\"]", "primary_types = [\"Other\"]");
+    std::fs::write(dir.path().join("aomi.toml"), manifest).unwrap();
+    for (name, code) in [
+        ("approve-ready", "prepared_not_declared"),
+        ("sign", "sign_not_declared"),
+    ] {
+        let mut case = case(name);
+        case.dir = dir.path().to_owned();
+        let error = case.clone().run::<TestPackage>().unwrap_err();
+        assert!(error.contains(&format!("got refusal [{code}]")), "{error}");
+        case.json_mut()["expect"] = json!({"refused":code});
+        case.run::<TestPackage>().unwrap();
+    }
 }
 
 #[test]

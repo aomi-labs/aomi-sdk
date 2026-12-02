@@ -27,8 +27,8 @@ Notes:
 - `generated/descriptor.json` is committed: `onchain!()` compiles it, and publishing refuses a
   component built from another one. `aomi build gen` rewrites it from `aomi.toml`;
   `generated/onchain.ts` is not committed.
-- A package with `[onchain]` entries and tools must compile `aomi_sdk::onchain!()`, which needs the
-  `evm` feature, so `solana-stake` enables `svm` and `evm`.
+- A package with `[onchain]` entries and tools must compile `aomi_sdk::onchain!()`.
+  `solana-stake` uses `staking::ADDRESS` and enables `svm` to decode transactions.
 - `solana-stake/.../idl/staking.json` is Marinade's IDL as curated in the packages repo. The
   fixture transaction was built with `@solana/web3.js` 1.98.4: an unsigned legacy transaction with
   `create_idempotent` and a 1 SOL `deposit` for wallet

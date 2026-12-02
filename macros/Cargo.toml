@@ -13,8 +13,11 @@ proc-macro = true
 test = false
 doctest = false
 
+[features]
+evm = ["dep:alloy-json-abi"]
+
 [dependencies]
-alloy-json-abi = "=1.5.7"
+alloy-json-abi = { version = "=1.5.7", optional = true }
 proc-macro2 = "1"
 quote = "1"
 serde_json = "1"

@@ -45,7 +45,17 @@ jobs:
           cargo clippy --locked -p aomi-sandbox --no-default-features --lib -- -Dwarnings
 
       - name: Clippy (wasm32-wasip2)
-        run: cargo clippy --locked -p aomi-sdk -p hello-reader -p keyed-header -p evm-lend -p solana-stake --target wasm32-wasip2 -- -Dwarnings
+        run: cargo clippy --locked -p aomi-sdk -p hello-reader -p keyed-header -p evm-lend --target wasm32-wasip2 -- -Dwarnings
+
+      # Build it separately so the EVM example cannot enable alloy through feature unification.
+      - name: Clippy (Solana-only guest)
+        run: |
+          cargo clippy --locked -p solana-stake --target wasm32-wasip2 -- -Dwarnings
+          cargo tree --locked -p solana-stake --target wasm32-wasip2 -e normal,build --prefix none > "$RUNNER_TEMP/solana-deps.txt"
+          if grep '^alloy-' "$RUNNER_TEMP/solana-deps.txt"; then
+            echo "solana-stake pulled in alloy" >&2
+            exit 1
+          fi
 
       - name: Test (native)
         run: cargo test --locked --workspace --all-features

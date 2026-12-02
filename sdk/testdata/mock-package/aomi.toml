@@ -7,6 +7,11 @@ world = 1
 [capabilities]
 transactions = ["evm"]
 
+[[capabilities.signatures]]
+kind = "evm-typed-data"
+primary_types = ["Order"]
+domains = [{ name = "Orders" }]
+
 [[secrets]]
 name = "API_KEY"
 owner = "builder"

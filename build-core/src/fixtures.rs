@@ -25,8 +25,8 @@ use aomi_sandbox::bindings::aomi::package::types::{
     WalletKind,
 };
 use aomi_sandbox::{
-    CallContext, CallOutput, Chain, Error, ErrorCode, HostServices, Outcome, PackageConfig,
-    PackageModule, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult, View,
+    CallContext, CallOutput, Capabilities, Chain, Error, ErrorCode, HostServices, Outcome,
+    PackageConfig, PackageModule, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult, View,
 };
 use aomi_sdk::fixture::{
     self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
@@ -53,7 +53,7 @@ fn host_checks() -> Value {
             "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [onchain] write declares",
             "approval token standards from the host catalogue and other verified packages; approvals of any catalogue ERC-20 (approval_spender = true)",
             "Solana token-account owners (token_owner checks)",
-            "signature requests (domains and primary types)",
+            "signature chain scope, signer and continuation",
             "the full assessment: approval exposure, nested calls, simulation",
         ],
     })
@@ -216,7 +216,7 @@ impl Package {
             )
             .await;
         mock.task.abort();
-        let (observed, records) = observe(output)?;
+        let (observed, records) = observe(output, &self.config.capabilities)?;
         verdict(
             &fixture.expect,
             &observed,
@@ -286,18 +286,24 @@ fn context(fixture: &Fixture, chains: Vec<AgentChain>) -> CallContext {
 
 /// What the call produced, in the form a fixture's `expect` is written in,
 /// and its HTTP record count.
-fn observe(output: Result<CallOutput, Error>) -> Result<(Observed, usize), String> {
+fn observe(
+    output: Result<CallOutput, Error>,
+    capabilities: &Capabilities,
+) -> Result<(Observed, usize), String> {
+    let refused = |e: Error| Observed::Refused {
+        code: e.code.as_str().to_owned(),
+        message: e.message,
+    };
     let out = match output {
         Ok(out) => out,
-        Err(e) => {
-            let refused = Observed::Refused {
-                code: e.code.as_str().to_owned(),
-                message: e.message,
-            };
-            return Ok((refused, 0));
-        }
+        Err(e) => return Ok((refused(e), 0)),
     };
     let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|e| e.to_string());
+    if let Ok(outcome) = &out.result
+        && let Err(e) = outcome.check_capabilities(capabilities)
+    {
+        return Ok((refused(e), out.records.len()));
+    }
     let observed = match &out.result {
         Ok(Outcome::Data(reply)) => Observed::Data(parse(&reply.value)?),
         Ok(Outcome::Prepared(reply)) => Observed::Prepared(prepared(reply)?),
@@ -667,6 +673,54 @@ mod tests {
             package.run(case).await.unwrap_err(),
             "load: [http_host_not_allowed] describe.invalid has no loopback fixture endpoint"
         );
+    }
+
+    #[test]
+    fn sandbox_outcomes_require_manifest_capabilities() {
+        use aomi_sandbox::bindings::aomi::package::types::{EvmTypedData, NextCall, PreparedTx};
+        let staged = |stage| {
+            let tx = |stage| PreparedTx {
+                stage,
+                args: "{}".into(),
+                evidence: None,
+                follow_up: None,
+            };
+            Outcome::Prepared(PreparedReply {
+                txs: vec![tx(StageKind::EvmStageTx), tx(stage)],
+                // An undeclared second leg is refused before the host reads the summary.
+                summary: "invalid JSON".into(),
+                failure_rules: vec![],
+            })
+        };
+        let capabilities = Capabilities {
+            transactions: vec![aomi_sandbox::Family::Evm],
+            ..Default::default()
+        };
+        let sign = Outcome::Sign(SignReply {
+            request: SignRequest::EvmTypedData(EvmTypedData {
+                description: "Sign order".into(),
+                typed_data: json!({"primaryType":"Order", "domain":{"name":"Venue"}}).to_string(),
+            }),
+            summary: "{}".into(),
+            then: NextCall {
+                tool: "submit".into(),
+                note: String::new(),
+                state: "{}".into(),
+                expires_at: None,
+            },
+        });
+        for (outcome, code) in [
+            (staged(StageKind::SvmStageIx), "prepared_not_declared"),
+            (staged(StageKind::SvmStageTx), "prepared_not_declared"),
+            (sign, "sign_not_declared"),
+        ] {
+            let output = CallOutput {
+                result: Ok(outcome),
+                records: vec![],
+            };
+            let (actual, _) = observe(Ok(output), &capabilities).unwrap();
+            assert!(matches!(actual, Observed::Refused {code: actual, ..} if actual == code));
+        }
     }
 
     #[test]

@@ -67,6 +67,8 @@ const SVM_METHODS: [&str; 6] = [
 #[derive(Clone, Debug, Deserialize)]
 struct Manifest {
     #[serde(default)]
+    capabilities: aomi_sandbox::Capabilities,
+    #[serde(default)]
     secrets: Vec<Slot>,
     #[serde(default)]
     network: Network,
@@ -720,7 +722,11 @@ impl State {
                 code: e.code,
                 message: self.redact(&e.message),
             },
-            Ok(Ok(outcome)) => match check(&outcome).and_then(|()| observe(&outcome)) {
+            Ok(Ok(outcome)) => match check(&outcome).and_then(|()| {
+                check_capabilities(&outcome, &self.manifest.capabilities)
+                    .map_err(|e| host_error(e.code.as_str(), e.message))?;
+                observe(&outcome)
+            }) {
                 Ok(observed) => observed,
                 Err(e) => refused(&e),
             },
@@ -830,6 +836,37 @@ fn sim_result(result: &fixture::SimResult) -> Result<sim::SimResult, String> {
         calls,
         reads,
     })
+}
+
+fn check_capabilities(
+    outcome: &WitOutcome,
+    capabilities: &aomi_sandbox::Capabilities,
+) -> Result<(), aomi_sandbox::Error> {
+    use aomi_sandbox::{Family, RequestedSignature};
+    match outcome {
+        WitOutcome::Prepared(reply) => {
+            for (i, tx) in reply.txs.iter().enumerate() {
+                let family = match tx.stage {
+                    StageKind::EvmStageTx => Family::Evm,
+                    StageKind::SvmStageIx | StageKind::SvmStageTx => Family::Svm,
+                };
+                capabilities.check_transaction(family, i + 1)?;
+            }
+            Ok(())
+        }
+        WitOutcome::Sign(reply) => {
+            let (request, description) = match &reply.request {
+                SignRequest::EvmTypedData(r) => (
+                    RequestedSignature::EvmTypedData(&r.typed_data),
+                    &r.description,
+                ),
+                SignRequest::EvmPersonal(r) => (RequestedSignature::EvmMessage, &r.description),
+                SignRequest::SvmMessage(r) => (RequestedSignature::SvmMessage, &r.description),
+            };
+            capabilities.check_signature(request, description)
+        }
+        WitOutcome::Data(_) => Ok(()),
+    }
 }
 
 /// The sandbox's result caps (CONTRACT §9): JSON size, continuation state and

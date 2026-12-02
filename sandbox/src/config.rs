@@ -80,6 +80,10 @@ pub struct PackageInfo {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SecretSlot {
     pub name: String,
+    /// Help text shown in Build and the Library when configuring this secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub description: Option<String>,
     pub owner: SecretOwner,
     #[serde(default)]
     pub required: bool,
@@ -160,6 +164,20 @@ pub struct SignatureDomain {
     pub verifying_contract: Option<String>,
     pub name: Option<String>,
     pub version: Option<String>,
+}
+
+impl SignatureDomain {
+    /// An EIP-712 domain chain ID, as a JSON number or decimal or hex string.
+    pub fn chain(value: &serde_json::Value) -> Option<u64> {
+        match value {
+            serde_json::Value::Number(number) => number.as_u64(),
+            serde_json::Value::String(text) => match text.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16).ok(),
+                None => text.parse().ok(),
+            },
+            _ => None,
+        }
+    }
 }
 
 /// `[limits]` as written; [`crate::Limits::new`] clamps it.

@@ -275,6 +275,11 @@ impl Legs<'_> {
                 "the fixture has no active svm_cluster: the host selects instruction rows when staged",
             );
         };
+        let cluster = if cluster == "mainnet" {
+            "mainnet-beta"
+        } else {
+            cluster
+        };
         let rows = guards
             .instructions
             .get(cluster)
@@ -693,6 +698,7 @@ mod tests {
         guards.instructions.insert("devnet".into(), devnet);
         let tx = instruction(&[SVM_WALLET, FOREIGN]);
         let leg = check_on(&guards, Some("mainnet-beta"), &tx);
+        assert_eq!(check_on(&guards, Some("mainnet"), &tx), leg);
         assert_eq!(leg["result"], "fail", "{leg}");
         assert_eq!(
             leg["notes"][0],

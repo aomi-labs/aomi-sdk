@@ -389,6 +389,10 @@
     "SecretSlot": {
       "description": "One `[[secrets]]` slot. Exactly one use: `header` (with optional `format`),\n`query`, `hmac` or `reveal`.",
       "properties": {
+        "description": {
+          "description": "Help text shown in Build and the Library when configuring this secret.",
+          "type": "string"
+        },
         "encoding": {
           "allOf": [
             {

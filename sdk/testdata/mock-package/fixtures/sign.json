@@ -13,7 +13,7 @@
   "expect": {
     "sign": {
       "summary": { "order": 7 },
-      "request": { "typed_data": { "primaryType": "Order" }, "description": "Sign order 7" },
+      "request": { "typed_data": { "primaryType": "Order", "domain": { "name": "Orders" } }, "description": "Sign order 7" },
       "then": { "tool": "status", "note": "after signing", "state": { "order": 7 }, "expires_at": 1700000000 }
     }
   }

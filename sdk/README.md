@@ -63,7 +63,7 @@ code. See the two examples:
 | `http::{get, post, put, patch, delete}` | `.query/.header/.json/.body`, `.send().await`; `Response::{status, headers, bytes, text, json, record}` |
 | `secrets::{has, hmac_sha256, reveal}` | slots from `aomi.toml`; values stay in the host unless `reveal = true` |
 | `chain::evm(id)` | `call`, `balance`, `code`, `nonce`, `block_number`, `receipt`, `transaction`, `read`, `.at(View)`; feature `evm`: `.provider()`, an alloy `RootProvider` over the same reads (a "pending" block argument reads as "latest"; alloy crates re-exported as `aomi_sdk::alloy`) |
-| `onchain!()` (feature `evm`) | a module per `[onchain.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, and the described writes and reads as call types, `pool::supplyCall { .. }.abi_encode()` |
+| `onchain!()` | a module per `[onchain.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, plus typed EVM calls with feature `evm`, `pool::supplyCall { .. }.abi_encode()` |
 | `chain::svm(cluster)` | `account`, `balance`, `token_accounts`, `signatures`, `transaction`, `read` |
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
