@@ -358,17 +358,18 @@ fn spender(
     }
 }
 
-/// Wei from a decimal or `0x` string, a number, or nothing (zero).
+/// The staging host reads an optional decimal or hexadecimal wei string.
 fn amount(value: &Value) -> Option<U256> {
-    match value {
-        Value::Null => Some(U256::ZERO),
-        Value::Number(n) => n.as_u64().map(U256::from),
-        Value::String(text) if text.is_empty() => Some(U256::ZERO),
-        Value::String(text) => match text.strip_prefix("0x") {
-            Some(hex) => U256::from_str_radix(hex, 16).ok(),
-            None => text.parse().ok(),
-        },
-        _ => None,
+    if value.is_null() {
+        return Some(U256::ZERO);
+    }
+    let text = value.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        Some(hex) => U256::from_str_radix(hex, 16).ok(),
+        None => U256::from_str_radix(text, 10).ok(),
     }
 }
 
@@ -376,13 +377,22 @@ fn amount(value: &Value) -> Option<U256> {
 /// the host reads it: `{raw}`, `{signature, args}` (with an empty `raw`
 /// beside them), `{encode: {signature, args}}`, or a `0x` string.
 fn calldata(data: &Value) -> Result<Vec<u8>, String> {
-    let raw =
-        |text: &str| hex::decode(text.trim().trim_start_matches("0x")).map_err(|e| e.to_string());
+    let raw = |text: &str| {
+        let text = text.trim();
+        let body = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))
+            .unwrap_or(text);
+        hex::decode(body).map_err(|e| e.to_string())
+    };
     match data {
         Value::String(text) if text.trim_start().starts_with('{') => {
             calldata(&serde_json::from_str(text).map_err(|e| e.to_string())?)
         }
-        Value::String(text) => raw(text),
+        Value::String(text) if text.trim().starts_with("0x") || text.trim().starts_with("0X") => {
+            raw(text)
+        }
+        Value::String(_) => Err("string calldata requires a hex prefix".into()),
         Value::Object(object) => {
             let text = |key| {
                 object
@@ -401,10 +411,26 @@ fn calldata(data: &Value) -> Result<Vec<u8>, String> {
                 }
                 return encode(text("signature"), args);
             }
-            match object.get("encode").filter(|e| !e.is_null()) {
-                Some(encode) => calldata(encode),
-                None => raw(text("raw")),
+            if let Some(call) = object.get("encode").filter(|v| !v.is_null()) {
+                if object.get("raw").is_some_and(|v| {
+                    !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty())
+                }) {
+                    return Err("data contains both raw and encode".into());
+                }
+                #[derive(serde::Deserialize)]
+                struct EncodedCall {
+                    signature: String,
+                    #[serde(alias = "arguments")]
+                    args: Vec<Value>,
+                }
+                let call: EncodedCall =
+                    serde_json::from_value(call.clone()).map_err(|e| e.to_string())?;
+                return encode(&call.signature, &call.args);
             }
+            raw(object
+                .get("raw")
+                .and_then(Value::as_str)
+                .ok_or("data needs raw or encode")?)
         }
         _ => Err("data is neither an object nor a string".into()),
     }
@@ -604,6 +630,8 @@ mod tests {
         for (raw, value) in [
             (data.clone(), "1"),
             (data.clone(), "invalid"),
+            (data.clone(), ""),
+            (format!("0x{data}"), "0"),
             (format!("{data}00"), "0"),
             (data[..data.len() - 2].to_owned(), "0"),
             (data.replacen("b300", "b3ff", 1), "0"),
@@ -611,6 +639,20 @@ mod tests {
             let tx = evm(TOKEN, json!({"raw":raw}), value);
             assert_eq!(check(&tx)["result"], "host", "{tx}");
         }
+    }
+
+    #[test]
+    fn approve_reads_the_staged_value_and_calldata_forms() {
+        let approve = json!({"signature": "approve(address,uint256)", "args": [ROUTER, "5"]});
+        let mut tx = evm(TOKEN, json!({"encode": approve}), " 0X00 ");
+        assert_eq!(check(&tx)["result"], "pass");
+        tx["txs"][0]["args"]["value"] = Value::Null;
+        assert_eq!(check(&tx)["result"], "pass");
+        tx["txs"][0]["args"]["value"] = json!(0);
+        assert_eq!(check(&tx)["result"], "host");
+        tx["txs"][0]["args"]["value"] = json!("0");
+        tx["txs"][0]["args"]["data"]["raw"] = json!("0xdeadbeef");
+        assert_eq!(check(&tx)["result"], "host");
     }
 
     #[test]
