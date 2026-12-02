@@ -113,8 +113,9 @@ pub mod alloy {
 
 pub use aomi_sdk_macros::onchain;
 
-/// The `aomi:package` world version this SDK implements (`[package] world`
-/// in `aomi.toml`); `describe()` reports it.
+/// The `aomi:package` major this SDK implements; `describe()` reports it
+/// as the manifest's `contract`. `[package] engine` in `aomi.toml` is the
+/// range of `aomi:package` versions a package accepts.
 pub const WORLD: u32 = 1;
 
 /// A tool result: the outcome, or a package error the model sees as `[code] message`.
@@ -147,6 +148,21 @@ pub mod __private {
     pub use crate::tool::call;
     #[cfg(target_arch = "wasm32")]
     pub use wstd::runtime::block_on;
+
+    const MARK: &[u8] = concat!("aomi-sdk-version:", env!("CARGO_PKG_VERSION"), ";").as_bytes();
+
+    /// The SDK mark `package!` puts in the component: `aomi-sdk-version:<this
+    /// SDK's version>;`, read by `aomi-build-core` into the release's
+    /// provenance.
+    pub const SDK_MARK: [u8; MARK.len()] = {
+        let mut mark = [0; MARK.len()];
+        let mut i = 0;
+        while i < MARK.len() {
+            mark[i] = MARK[i];
+            i += 1;
+        }
+        mark
+    };
 }
 
 /// Exports the listed tools as the package: `describe` reports them and
@@ -185,5 +201,13 @@ macro_rules! package {
         }
 
         $crate::bindings::export!(AomiPackage with_types_in $crate::bindings);
+
+        // The SDK version, read into the release's provenance.
+        const _: () = {
+            #[cfg_attr(target_family = "wasm", unsafe(link_section = "aomi-sdk"))]
+            #[used]
+            static AOMI_SDK_VERSION: [u8; $crate::__private::SDK_MARK.len()] =
+                $crate::__private::SDK_MARK;
+        };
     };
 }

@@ -2,7 +2,8 @@
 name = "keyed-header"
 description = "Jupiter token prices with the builder's API key."
 icon = "icon.svg"
-world = 1
+version = "1.0.0"
+engine = "^1.0"
 
 [[secrets]]
 name = "JUPITER_API_KEY"

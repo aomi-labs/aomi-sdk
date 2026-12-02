@@ -19,6 +19,7 @@ release = [
     "dep:schemars",
     "dep:tar",
     "dep:toml",
+    "dep:wasmparser",
 ]
 
 [dependencies]
@@ -28,6 +29,7 @@ alloy-primitives = { version = "=1.5.7", default-features = false, features = ["
 anyhow = "1.0"
 bs58 = "0.5"
 hex = "0.4.3"
+semver = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_json_canonicalizer = "0.3.2"
@@ -39,6 +41,7 @@ roxmltree = { version = "0.21", optional = true }
 schemars = { workspace = true, optional = true }
 tar = { version = "0.4", optional = true }
 toml = { version = "0.8", optional = true }
+wasmparser = { version = "0.261", default-features = false, features = ["std", "component-model"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

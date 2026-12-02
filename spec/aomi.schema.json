@@ -80,6 +80,10 @@
             "null"
           ]
         },
+        "engine": {
+          "description": "The aomi:package versions it works with, e.g. ^1.0.",
+          "type": "string"
+        },
         "guards": {
           "description": "Path of `guards.json`.",
           "type": [
@@ -109,16 +113,15 @@
           },
           "type": "array"
         },
-        "world": {
-          "description": "The `aomi:package` world version the package is built against: 1.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
+        "version": {
+          "description": "The package's semver version, e.g. 1.4.0; the same version cannot be\npublished twice.",
+          "type": "string"
         }
       },
       "required": [
         "description",
-        "world"
+        "version",
+        "engine"
       ],
       "type": "object"
     },

@@ -63,7 +63,7 @@ fn host_checks() -> Value {
 /// `only`) on its component: `wasm`, else `folder/package.wasm`. The package
 /// is packed and checked as `check` does first.
 pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
-    let bundle = Bundle::pack(folder, wasm, &EvaluatorIds)?;
+    let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
     let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
     let checked = bundle.check(&sandbox, "local").await?;
     let cases = cases(folder, only)?;
@@ -108,6 +108,9 @@ pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<
     let mut report = json!({
         "package": name,
         "digest": bundle.digest(),
+        "version": checked.release.version,
+        "engine": checked.release.engine,
+        "provenance": checked.release.provenance,
         "passed": reports.len() - failed.len(),
         "failed": failed.len(),
         "cases": reports,

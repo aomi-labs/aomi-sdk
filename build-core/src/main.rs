@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aomi_sandbox::Sandbox;
-use aomi_spec::{Bundle, EvaluatorIds, PackageManifest, Release, ReleaseRejection, RootManifest};
+use aomi_spec::{
+    BuiltBy, Bundle, EvaluatorIds, PackageManifest, Release, ReleaseRejection, RootManifest,
+};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
@@ -178,7 +180,7 @@ impl Command {
         match self {
             Self::Check { path, wasm } => {
                 let bundle = if path.is_dir() {
-                    Bundle::pack(&path, wasm.as_deref(), &EvaluatorIds)?
+                    Bundle::pack(&path, wasm.as_deref(), &EvaluatorIds, &built_by())?
                 } else {
                     Bundle::from_tar(&read(&path)?, &EvaluatorIds)?
                 };
@@ -252,12 +254,16 @@ impl Command {
             Self::Tool(ToolCommand::Add { name, package }) => scaffold::tool_add(&package, &name),
             Self::Gen { package } => generate::run(&package),
             Self::Pack { folder, wasm, out } => {
-                let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds)?;
+                let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
                 std::fs::write(&out, bundle.bytes()).map_err(|e| Refusal::io(&out, e))?;
+                let manifest = bundle.manifest();
                 Ok(json!({
-                    "package": bundle.manifest().config.package.name,
+                    "package": manifest.config.package.name,
+                    "version": manifest.version.as_ref().map(ToString::to_string),
+                    "engine": manifest.engine_text,
                     "digest": bundle.digest(),
                     "size": bundle.bytes().len(),
+                    "provenance": bundle.provenance(),
                     "out": out,
                 }))
             }
@@ -287,12 +293,21 @@ fn is_root(text: &str) -> bool {
 }
 
 /// A package folder packed without building it: a package with code and
-/// no `package.wasm` packs with its `Cargo.toml` standing in for the
-/// component, whose bytes packing reads but does not judge.
+/// no `package.wasm` packs as if text-only, which checks every member but
+/// the component.
 fn pack_unbuilt(folder: &Path) -> Result<Bundle, ReleaseRejection> {
-    let cargo = folder.join("Cargo.toml");
-    let unbuilt = cargo.is_file() && !folder.join("package.wasm").is_file();
-    Bundle::pack(folder, unbuilt.then_some(cargo.as_path()), &EvaluatorIds)
+    Bundle::pack(folder, None, &EvaluatorIds, &built_by())
+}
+
+/// This binary, as the provenance of what it packs names it: its version
+/// and, when built with `AOMI_BUILD_CORE_REV` set, the aomi-sdk revision.
+pub(crate) fn built_by() -> BuiltBy {
+    BuiltBy {
+        build_core: env!("CARGO_PKG_VERSION").to_owned(),
+        build_core_rev: option_env!("AOMI_BUILD_CORE_REV")
+            .filter(|rev| !rev.is_empty())
+            .map(str::to_owned),
+    }
 }
 
 fn deployment(text: &str) -> Result<(String, String), String> {

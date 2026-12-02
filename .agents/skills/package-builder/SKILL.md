@@ -19,7 +19,14 @@ Run from the project root. `--package <name>` names a package of the root
 1. `aomi build init <dir> --publisher <slug>`: the root, `aomi.schema.json`
    and the first package. More: `aomi build new package <name>`,
    `aomi build new agent <name>`. Each package `aomi.toml` starts with
-   `#:schema`, so Taplo flags a wrong key as you type.
+   `#:schema`, so Taplo flags a wrong key as you type, and says
+   `version = "0.1.0"` (the package's semver; bump it for every publish,
+   the same version cannot be published twice; a tool rename or removal is
+   a major bump) and `engine = "^1.0"` (the `aomi:package` versions it
+   works with). `world = 1` and `contract = 1` are the old names: replace
+   them with `version` and `engine`. Agents may pin packages by range,
+   `packages = ["alice/price@^1.4"]`; without one they get `^<major>` of
+   the live release at agent publish.
 2. Write the skill: when to use the package, the steps, the rules. Name
    contracts by label (`pool`) and the person's address as `wallet`; never
    paste addresses into the text.

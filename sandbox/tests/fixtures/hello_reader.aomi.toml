@@ -2,7 +2,8 @@
 name = "hello-reader"
 description = "Current token prices from DefiLlama. No key needed."
 icon = "icon.svg"
-world = 1
+version = "1.0.0"
+engine = "^1.0"
 
 [network]
 hosts = ["coins.llama.fi"]

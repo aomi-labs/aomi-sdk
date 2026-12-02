@@ -49,10 +49,45 @@
   own `[onchain]` rows. One JSON report; a failed case fails the command.
 - The workspace `Cargo.lock` is tracked; CI and `aomi-build-core` builds use
   `--locked`.
-- `aomi.toml` `[package] world = 1` replaces `contract = 1` (the WIT world
-  version; a mismatch reads "world N; this host runs 1"). A release stored
-  with `contract = 1` still reads (its row and bundle are unchanged); packing
-  and publishing refuse `contract`.
+- Package versions (`sdk/wit/CONTRACT.md` §8, §14, §15). `aomi.toml`
+  `[package]` takes `version = "1.4.0"` (semver, required; pre-release
+  allowed, build metadata refused) and `engine = "^1.0"` (a Cargo range over
+  the `aomi:package` versions the package works with, required). They
+  replace `world = 1` (and `contract = 1` before it): a release stored with
+  either still reads (its row and bundle are unchanged) as
+  `engine = "^N.0"`; packing and publishing refuse both, and `engine` beside
+  either is refused. The JSON schema has `version` and `engine`, no `world`.
+- `aomi_spec::version`: `interfaces(wasm)` reads the `aomi:package/*@x.y.z`
+  imports of a component (top level only), `sdk_version(wasm)` its SDK mark,
+  `served`, `check_engine` (`engine_mismatch`, `engine_unsupported`),
+  `check_stored` (the same check on a stored release row, for the runtime),
+  `parse_version`, `parse_engine`, `default_range` and `resolve` (the release
+  a range runs: live when it matches, else the newest promoted match).
+  `aomi_spec` re-exports `semver`.
+- `aomi_sandbox::SERVED = ["1.0.0"]`: the newest `aomi:package` version of
+  each major the host links. A 2.0 is served beside 1.x.
+- `Bundle::pack` takes a `BuiltBy` (`BuiltBy::spec()` outside build-core) and
+  writes `provenance.json` (`aomi_spec::Provenance`: build-core version and
+  revision, SDK version, imported interfaces, bundle format; canonical JSON,
+  no timestamps). `Bundle::check` requires it and holds it to the component
+  (`provenance_invalid`); `Bundle::open` reads a bundle without it
+  (`Bundle::provenance() == None`). `Release` gains `version`, `engine` and
+  `provenance`.
+- `package!` marks the component with `aomi-sdk-version:<version>;` (custom
+  section `aomi-sdk`).
+- `RejectionCode` gains `VersionInvalid`, `EngineInvalid`, `EngineMismatch`,
+  `EngineUnsupported`, `ProvenanceInvalid`, `RangeInvalid`, `RangeUnsatisfied`.
+- Agents name packages by range: `packages = ["alice/price@^1.4"]` (also in
+  `defaults`; not on `tag:` selectors or in `exclude`). `AgentConfig::select`
+  stores bare ids and fills `versions` (written range, else the base's, else
+  `^<major>` / `^0.<minor>` / `=0.0.<patch>` / `*` from the live release),
+  refuses a range no promoted release matches, and returns publish warnings.
+  `Listable` gains `releases` (`ListedRelease`) and `live`; `Listing` gains
+  `base_versions`. A config stored without `versions` follows live releases.
+- `aomi-build-core`: `init`/`new package` write `version = "0.1.0"` and
+  `engine = "^1.0"`; `pack`, `check` and `test` print `version`, `engine` and
+  `provenance`; `AOMI_BUILD_CORE_REV` at build time is recorded as
+  `build_core_rev`.
 - New modules over the host imports: `http` (reqwest-shaped over `wstd`;
   `Response::record()` reads the host's `aomi-record` header), `secrets`,
   `chain`, `log`.

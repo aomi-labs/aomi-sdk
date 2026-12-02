@@ -375,7 +375,8 @@ mod tests {
 name = "circle"
 description = "Move USDC across chains with Circle Gateway."
 icon = "icon.svg"
-world = 1
+version = "1.0.0"
+engine = "^1.0"
 skills = [{ id = "gateway", path = "skills/gateway.md", description = "Gateway balances and transfers" }]
 guards = "guards.json"
 

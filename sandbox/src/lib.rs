@@ -25,9 +25,16 @@ pub use config::{
 };
 pub use error::{Error, ErrorCode};
 
-/// The `aomi:package` world version this host runs (`[package] world` in
-/// `aomi.toml`, `contract` in the WIT manifest).
+/// The `aomi:package` major this host runs: `contract` in the manifest a
+/// component's `describe()` returns.
 pub const WORLD: u32 = 1;
+
+/// The newest `aomi:package` version of each major this host links. A 2.0
+/// is added beside 1.x, never in place of it (sdk/wit/CONTRACT.md §15). A
+/// package's `[package] engine` must admit one of them, and every
+/// `aomi:package` interface its component imports must be served: the same
+/// major, at or below the served version.
+pub const SERVED: &[&str] = &["1.0.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;

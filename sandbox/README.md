@@ -1,7 +1,8 @@
 # aomi-sandbox
 
 Runs Aomi packages: WASM components built against `aomi:package@1.0.0`
-(`wit/package.wit`, world version 1). It depends on
+(`wit/package.wit`, major 1; `SERVED` lists the versions it links, `wit/CONTRACT.md` §15 the
+rules for adding one). It depends on
 nothing from Aomi beyond `wit/` (a link to the SDK's `sdk/wit`); the host plugs in
 through the `HostServices` trait. Without the default `runtime` feature it holds only the
 config types, limits and error codes.

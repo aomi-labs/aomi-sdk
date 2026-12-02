@@ -5,8 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use aomi_sandbox::Family;
+use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
+use crate::version::{Candidate, default_range, resolve};
 use crate::vocabulary::TAGS;
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
@@ -42,14 +44,21 @@ pub struct AgentConfig {
     pub display_name: String,
     pub voice: Option<String>,
     pub chains: Vec<String>,
-    /// `publisher/name` ids and `tag:<tag>` selectors; stored, the ids
-    /// [`AgentConfig::select`] resolved.
+    /// `publisher/name[@range]` ids and `tag:<tag>` selectors; stored, the
+    /// bare ids [`AgentConfig::select`] resolved, their ranges in
+    /// `versions`.
     #[serde(default)]
     pub packages: Vec<String>,
     /// Ids and `tag:` selectors on in the agent's chats until the person
     /// turns one off; stored as `packages` is, less what it selects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaults: Vec<String>,
+    /// Stored only: the semver range of each registry package id in
+    /// `packages` and `defaults`, filled by `select`. A written `versions`
+    /// key is refused. A config stored without it follows each package's
+    /// live release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub versions: BTreeMap<String, String>,
     /// Ids and `tag:` selectors taken out of what `packages`, `defaults` and
     /// `extends` select: exclude wins.
     #[serde(default)]
@@ -182,6 +191,9 @@ pub struct Listing {
     pub packages: HashMap<String, Listable>,
     /// The config `extends` names: its number, packages and defaults.
     pub base: Option<(i32, Vec<String>, Vec<String>)>,
+    /// The ranges that base config stored (its `versions`), kept for the
+    /// ids it brings in.
+    pub base_versions: BTreeMap<String, String>,
 }
 
 /// A package an agent may list, from its live release.
@@ -194,6 +206,59 @@ pub struct Listable {
     /// One of its tools is marked `writes`, or has network hosts and no
     /// `writes` key.
     pub writes: bool,
+    /// The releases a range may run: published ones that have been live at
+    /// least once, the live one included. Empty for a host package, which
+    /// takes no range.
+    pub releases: Vec<ListedRelease>,
+    /// The live release's number.
+    pub live: Option<i32>,
+}
+
+/// One release of a [`Listable`] package a range may resolve to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedRelease {
+    pub number: i32,
+    /// `0.0.<number>` for a release from before versioning.
+    pub version: Version,
+    pub verified: bool,
+    /// Whether it has provenance: published with versioning.
+    pub versioned: bool,
+    /// As [`Listable::direct`], for this release.
+    pub direct: Vec<String>,
+    /// As [`Listable::writes`], for this release.
+    pub writes: bool,
+}
+
+impl Listable {
+    /// The release `range` runs ([`resolve`]); `None` when none matches.
+    pub fn resolve(&self, range: &VersionReq, verified_only: bool) -> Option<&ListedRelease> {
+        let candidates: Vec<Candidate<'_, ListedRelease>> = (self.releases.iter())
+            .map(|release| Candidate {
+                number: release.number,
+                version: release.version.clone(),
+                verified: release.verified,
+                row: release,
+            })
+            .collect();
+        let live = candidates.iter().find(|c| Some(c.number) == self.live);
+        resolve(range, live, &candidates, verified_only).map(|c| c.row)
+    }
+
+    /// The live release, when it is among `releases`.
+    fn live_release(&self) -> Option<&ListedRelease> {
+        self.releases.iter().find(|r| Some(r.number) == self.live)
+    }
+
+    /// The tools of the release `range` picks, else the live release's.
+    fn tools(&self, range: Option<&String>) -> (&[String], bool) {
+        let picked = range
+            .and_then(|range| VersionReq::parse(range).ok())
+            .and_then(|range| self.resolve(&range, false));
+        match picked {
+            Some(release) => (&release.direct, release.writes),
+            None => (&self.direct, self.writes),
+        }
+    }
 }
 
 impl RootManifest {
@@ -278,11 +343,33 @@ impl AgentConfig {
                 return Err(fail(format!("chain {chain} is listed twice")));
             }
         }
-        for list in [&self.packages, &self.defaults, &self.exclude] {
+        if !self.versions.is_empty() {
+            return Err(range_invalid(format!(
+                "agent {name}: write ranges as publisher/name@range in packages, not in versions"
+            )));
+        }
+        for (list, ranged) in [
+            (&self.packages, true),
+            (&self.defaults, true),
+            (&self.exclude, false),
+        ] {
             for (i, selector) in list.iter().enumerate() {
-                let valid = match selector.strip_prefix("tag:") {
+                let (target, range) = split_range(selector);
+                if let Some(range) = range {
+                    if !ranged || target.starts_with("tag:") {
+                        return Err(range_invalid(format!(
+                            "agent {name}: a tag: selector or exclude entry takes no version range ({selector})"
+                        )));
+                    }
+                    if !is_id(target) || VersionReq::parse(range).is_err() {
+                        return Err(range_invalid(format!(
+                            "agent {name}: package \"{selector}\" is not publisher/name@<range>, such as alice/price@^1.4"
+                        )));
+                    }
+                }
+                let valid = match target.strip_prefix("tag:") {
                     Some(tag) => TAGS.contains(&tag),
-                    None => is_id(selector),
+                    None => is_id(target),
                 };
                 if !valid {
                     return Err(fail(format!(
@@ -290,8 +377,8 @@ impl AgentConfig {
                         TAGS.join("|")
                     )));
                 }
-                if list[..i].contains(selector) {
-                    return Err(fail(format!("package {selector} is listed twice")));
+                if list[..i].iter().any(|s| split_range(s).0 == target) {
+                    return Err(fail(format!("package {target} is listed twice")));
                 }
             }
         }
@@ -393,10 +480,14 @@ impl AgentConfig {
     /// Resolves `extends` and the selectors against `listing`: the base's
     /// packages, then `packages` (ids, and tags over every listable
     /// package), less what `exclude` selects; the same for `defaults`, less
-    /// `packages`. Both become those ids in order, and `extends` names the
-    /// config it pinned.
-    pub fn select(&mut self, listing: &Listing) -> Result<(), ReleaseRejection> {
-        let matches = |selector: &String| match selector.strip_prefix("tag:") {
+    /// `packages`. Both become those bare ids in order, `extends` names the
+    /// config it pinned, and `versions` holds each registry id's range: the
+    /// one written (`publisher/name@range`), else the one the base stored,
+    /// else the default from its live release ([`default_range`]). Returns
+    /// the warnings an agent publish shows.
+    pub fn select(&mut self, listing: &Listing) -> Result<Vec<String>, ReleaseRejection> {
+        let mut written: BTreeMap<String, String> = BTreeMap::new();
+        let mut matches = |selector: &String| match selector.strip_prefix("tag:") {
             Some(tag) => {
                 let mut ids: Vec<String> = (listing.packages.iter())
                     .filter(|(_, package)| package.tags.iter().any(|t| t == tag))
@@ -405,9 +496,16 @@ impl AgentConfig {
                 ids.sort();
                 ids
             }
-            None => vec![selector.clone()],
+            None => {
+                let (id, range) = split_range(selector);
+                if let Some(range) = range {
+                    written.insert(id.to_owned(), range.to_owned());
+                }
+                vec![id.to_owned()]
+            }
         };
         let (mut packages, mut defaults) = (Vec::new(), Vec::new());
+        let mut kept = BTreeMap::new();
         if let Some((id, _)) = self.base() {
             let Some((number, listed, on)) = &listing.base else {
                 return Err(invalid(format!(
@@ -418,14 +516,60 @@ impl AgentConfig {
             self.extends = Some(format!("{id}@{number}"));
             packages.extend(listed.iter().cloned());
             defaults.extend(on.iter().cloned());
+            kept.clone_from(&listing.base_versions);
         }
-        packages.extend(self.packages.iter().flat_map(matches));
-        defaults.extend(self.defaults.iter().flat_map(matches));
-        let mut taken: BTreeSet<String> = self.exclude.iter().flat_map(matches).collect();
+        packages.extend(self.packages.iter().flat_map(&mut matches));
+        defaults.extend(self.defaults.iter().flat_map(&mut matches));
+        let mut taken: BTreeSet<String> = self.exclude.iter().flat_map(&mut matches).collect();
         packages.retain(|id| taken.insert(id.clone()));
         defaults.retain(|id| taken.insert(id.clone()));
         (self.packages, self.defaults) = (packages, defaults);
-        Ok(())
+
+        let mut warnings = Vec::new();
+        let mut versions = BTreeMap::new();
+        for id in self.packages.iter().chain(&self.defaults) {
+            let Some(package) = listing.packages.get(id) else {
+                // `check` refuses it.
+                continue;
+            };
+            let range = match (written.get(id), kept.get(id)) {
+                (Some(range), _) | (None, Some(range)) => range.clone(),
+                // A host package takes no range.
+                (None, None) if package.releases.is_empty() => continue,
+                (None, None) => match package.live_release() {
+                    Some(live) => {
+                        if !live.versioned {
+                            warnings.push(format!(
+                                "{id} has no versioned release yet; the agent follows its live release until you publish it again"
+                            ));
+                        }
+                        default_range(&live.version, live.versioned)
+                    }
+                    None => "*".to_owned(),
+                },
+            };
+            let req = VersionReq::parse(&range).map_err(|_| {
+                range_invalid(format!(
+                    "agent {}: package \"{id}@{range}\" is not publisher/name@<range>, such as alice/price@^1.4",
+                    self.name
+                ))
+            })?;
+            if package.resolve(&req, false).is_none() {
+                let live = package
+                    .live_release()
+                    .map_or_else(|| "none".to_owned(), |r| r.version.to_string());
+                return Err(ReleaseRejection::new(
+                    RejectionCode::RangeUnsatisfied,
+                    format!(
+                        "agent {}: {id}@{range} matches no promoted release (live is {live})",
+                        self.name
+                    ),
+                ));
+            }
+            versions.insert(id.clone(), range);
+        }
+        self.versions = versions;
+        Ok(warnings)
     }
 
     /// The database cross-checks on the selected packages and defaults: each
@@ -443,7 +587,7 @@ impl AgentConfig {
             if self.read_only && READ_ONLY_OMITS.contains(&id.as_str()) {
                 return Err(fail(format!("a read_only agent cannot list {id}")));
             }
-            if self.read_only && package.writes {
+            if self.read_only && package.tools(self.versions.get(id)).1 {
                 return Err(fail(format!(
                     "a read_only agent cannot list {id}: one of its tools writes, or reaches the network without `writes = false`"
                 )));
@@ -461,7 +605,8 @@ impl AgentConfig {
             if !self.packages.contains(id) {
                 continue;
             }
-            tools.extend(package.direct.iter().map(|tool| format!("{prefix}_{tool}")));
+            let (direct, _) = package.tools(self.versions.get(id));
+            tools.extend(direct.iter().map(|tool| format!("{prefix}_{tool}")));
         }
         match self.shortcuts.iter().find(|s| !tools.contains(&s.tool)) {
             Some(shortcut) => Err(fail(format!(
@@ -473,6 +618,18 @@ impl AgentConfig {
     }
 }
 
+/// A `publisher/name@range` selector split at its `@`.
+fn split_range(selector: &str) -> (&str, Option<&str>) {
+    match selector.split_once('@') {
+        Some((id, range)) => (id, Some(range)),
+        None => (selector, None),
+    }
+}
+
+fn range_invalid(message: String) -> ReleaseRejection {
+    ReleaseRejection::new(RejectionCode::RangeInvalid, message)
+}
+
 /// `publisher/name`.
 fn is_id(id: &str) -> bool {
     id.split_once('/')
@@ -481,4 +638,219 @@ fn is_id(id: &str) -> bool {
 
 fn invalid(message: String) -> ReleaseRejection {
     ReleaseRejection::new(RejectionCode::ManifestInvalid, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(number: i32, version: &str, versioned: bool) -> ListedRelease {
+        ListedRelease {
+            number,
+            version: Version::parse(version).unwrap(),
+            verified: true,
+            versioned,
+            direct: vec![format!("quote_v{number}")],
+            writes: false,
+        }
+    }
+
+    fn listable(releases: Vec<ListedRelease>, live: Option<i32>) -> Listable {
+        Listable {
+            direct: vec!["quote".into()],
+            tags: vec!["lending".into()],
+            writes: false,
+            releases,
+            live,
+        }
+    }
+
+    /// alice/price: 1.0.0, 1.4.0, 2.0.0 live; alice/old: a release from
+    /// before versioning; alice/zero: 0.4.1; alice/tiny: a real 0.0.3;
+    /// aomi/wallets: a host package.
+    fn listing() -> Listing {
+        let packages = HashMap::from([
+            (
+                "alice/price".to_owned(),
+                listable(
+                    vec![
+                        release(1, "1.0.0", true),
+                        release(2, "1.4.0", true),
+                        release(3, "2.0.0", true),
+                    ],
+                    Some(3),
+                ),
+            ),
+            (
+                "alice/old".to_owned(),
+                listable(vec![release(4, "0.0.4", false)], Some(4)),
+            ),
+            (
+                "alice/zero".to_owned(),
+                listable(vec![release(1, "0.4.1", true)], Some(1)),
+            ),
+            (
+                "alice/tiny".to_owned(),
+                listable(vec![release(3, "0.0.3", true)], Some(3)),
+            ),
+            ("aomi/wallets".to_owned(), Listable::default()),
+        ]);
+        Listing {
+            packages,
+            ..Listing::default()
+        }
+    }
+
+    fn root(agent: &str) -> String {
+        format!(
+            "[project]\npublisher = \"alice\"\n\n[[agents]]\nname = \"a\"\ndisplay_name = \"A\"\nchains = [\"evm\"]\nmodel_cost = \"builder\"\naudience = \"public\"\n{agent}\n"
+        )
+    }
+
+    fn agent(fields: &str) -> Result<AgentConfig, ReleaseRejection> {
+        RootManifest::parse(&root(fields))?.agent("a", &BTreeMap::new(), &crate::CHAINS)
+    }
+
+    fn refused(fields: &str) -> (RejectionCode, String) {
+        let refusal = agent(fields).unwrap_err();
+        (refusal.code, refusal.message)
+    }
+
+    #[test]
+    fn ranges_parse_where_they_may_be_written() {
+        let config = agent(
+            "packages = [\"alice/price@^1.4\", \"alice/old\", \"tag:lending\"]\ndefaults = [\"alice/zero@~0.4\"]",
+        )
+        .unwrap();
+        assert_eq!(config.packages[0], "alice/price@^1.4");
+        assert_eq!(
+            refused("packages = [\"tag:lending@^1\"]"),
+            (
+                RejectionCode::RangeInvalid,
+                "agent a: a tag: selector or exclude entry takes no version range (tag:lending@^1)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            refused("exclude = [\"alice/price@^1\"]"),
+            (
+                RejectionCode::RangeInvalid,
+                "agent a: a tag: selector or exclude entry takes no version range (alice/price@^1)"
+                    .into()
+            )
+        );
+        assert_eq!(
+            refused("packages = [\"alice/price@latest\"]"),
+            (
+                RejectionCode::RangeInvalid,
+                "agent a: package \"alice/price@latest\" is not publisher/name@<range>, such as alice/price@^1.4".into()
+            )
+        );
+        assert_eq!(
+            refused("packages = [\"alice/price\"]\nversions = { \"alice/price\" = \"^1\" }"),
+            (
+                RejectionCode::RangeInvalid,
+                "agent a: write ranges as publisher/name@range in packages, not in versions".into()
+            )
+        );
+        assert_eq!(
+            refused("packages = [\"alice/price@^1\", \"alice/price\"]").1,
+            "agent a: package alice/price is listed twice"
+        );
+    }
+
+    #[test]
+    fn select_fills_written_and_default_ranges() {
+        let mut config = agent(
+            "packages = [\"alice/price@^1.4\", \"alice/old\", \"aomi/wallets\"]\ndefaults = [\"alice/zero\", \"alice/tiny\"]",
+        )
+        .unwrap();
+        let warnings = config.select(&listing()).unwrap();
+        assert_eq!(
+            config.packages,
+            ["alice/price", "alice/old", "aomi/wallets"]
+        );
+        assert_eq!(config.defaults, ["alice/zero", "alice/tiny"]);
+        let versions: Vec<(&str, &str)> = (config.versions.iter())
+            .map(|(id, range)| (id.as_str(), range.as_str()))
+            .collect();
+        assert_eq!(
+            versions,
+            [
+                ("alice/old", "*"),
+                ("alice/price", "^1.4"),
+                ("alice/tiny", "=0.0.3"),
+                ("alice/zero", "^0.4"),
+            ]
+        );
+        assert_eq!(
+            warnings,
+            [
+                "alice/old has no versioned release yet; the agent follows its live release until you publish it again"
+            ]
+        );
+        // Stored, the ranges round-trip; a config without them reads.
+        let stored: AgentConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(stored.versions, config.versions);
+        let mut old = serde_json::to_value(&config).unwrap();
+        old.as_object_mut().unwrap().remove("versions");
+        let old: AgentConfig = serde_json::from_value(old).unwrap();
+        assert!(old.versions.is_empty());
+
+        // The check reads the tools of the release each range runs: ^1.4
+        // runs 1.4.0 (release 2), not live 2.0.0.
+        let mut shortcut = agent(
+            "packages = [\"alice/price@^1\"]\nshortcuts = [{ command = \"q\", tool = \"price_quote_v2\" }]",
+        )
+        .unwrap();
+        shortcut.select(&listing()).unwrap();
+        assert_eq!(shortcut.versions["alice/price"], "^1");
+        shortcut.check(&listing()).unwrap();
+        // Defaulted to ^2 (live 2.0.0): release 3's tools.
+        let mut live = agent(
+            "packages = [\"alice/price\"]\nshortcuts = [{ command = \"q\", tool = \"price_quote_v3\" }]",
+        )
+        .unwrap();
+        live.select(&listing()).unwrap();
+        assert_eq!(live.versions["alice/price"], "^2");
+        live.check(&listing()).unwrap();
+    }
+
+    #[test]
+    fn a_tag_and_a_base_bring_ids_in_with_their_ranges() {
+        let mut listing = listing();
+        listing.base = Some((7, vec!["alice/price".into()], vec![]));
+        listing.base_versions = BTreeMap::from([("alice/price".into(), "^1".into())]);
+        let mut config = agent("extends = \"bob/base\"\npackages = [\"tag:lending\"]").unwrap();
+        config.select(&listing).unwrap();
+        assert_eq!(config.extends.as_deref(), Some("bob/base@7"));
+        // The base's range is kept; tag-selected ids get the default.
+        assert_eq!(config.versions["alice/price"], "^1");
+        assert_eq!(config.versions["alice/zero"], "^0.4");
+        assert_eq!(config.versions["alice/tiny"], "=0.0.3");
+        // A range written here wins over the base's.
+        let mut config = agent("extends = \"bob/base\"\npackages = [\"alice/price@^2\"]").unwrap();
+        config.select(&listing).unwrap();
+        assert_eq!(config.versions["alice/price"], "^2");
+    }
+
+    #[test]
+    fn a_range_no_promoted_release_matches_is_refused() {
+        let mut config = agent("packages = [\"alice/price@^3\"]").unwrap();
+        let refused = config.select(&listing()).unwrap_err();
+        assert_eq!(refused.code, RejectionCode::RangeUnsatisfied);
+        assert_eq!(
+            refused.message,
+            "agent a: alice/price@^3 matches no promoted release (live is 2.0.0)"
+        );
+        let mut listing = listing();
+        listing.packages.get_mut("alice/price").unwrap().live = None;
+        let mut config = agent("packages = [\"alice/price@^1.9\"]").unwrap();
+        let refused = config.select(&listing).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "agent a: alice/price@^1.9 matches no promoted release (live is none)"
+        );
+    }
 }

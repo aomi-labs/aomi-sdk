@@ -20,6 +20,20 @@ fn schema_matches_types() {
         panic!("aomi.schema.json was stale; rewrote it, review and commit it");
     }
     let schema: Value = serde_json::from_str(&committed).unwrap();
+    // `[package] version` and `engine` are required strings; `world` is
+    // gone (read only from stored releases).
+    let card = &schema["definitions"]["CardInfo"];
+    for key in ["version", "engine"] {
+        assert_eq!(card["properties"][key]["type"], "string", "{key}");
+        assert!(
+            card["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == key)
+        );
+    }
+    assert!(card["properties"].get("world").is_none());
     let secret = &schema["definitions"]["SecretSlot"];
     assert_eq!(secret["properties"]["description"]["type"], "string");
     assert!(

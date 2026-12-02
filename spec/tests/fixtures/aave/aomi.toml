@@ -3,7 +3,8 @@
 [package]
 name = "aave"
 description = "Supply, borrow, repay and withdraw on Aave v3."
-world = 1
+version = "1.0.0"
+engine = "^1.0"
 chains = ["ethereum", "base"]
 tags = ["lending"]
 

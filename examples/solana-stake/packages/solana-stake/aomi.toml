@@ -2,7 +2,8 @@
 name = "solana-stake"
 display_name = "Stake SOL"
 description = "Liquid staking on Solana with Marinade: SOL to mSOL and back."
-world = 1
+version = "1.0.0"
+engine = "^1.0"
 chains = ["solana"]
 tags = ["staking"]
 skills = [{ id = "solana-stake", path = "skills/solana-stake.md", description = "Stake SOL for mSOL with Marinade, or unstake at once." }]

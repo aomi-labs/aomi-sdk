@@ -772,6 +772,7 @@ dependencies = [
  "hex",
  "roxmltree",
  "schemars 1.2.3",
+ "semver 1.0.28",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
@@ -780,6 +781,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "wasmparser 0.261.0",
 ]
 
 [[package]]
