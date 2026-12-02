@@ -7,6 +7,11 @@ chains = ["solana"]
 tags = ["staking"]
 skills = [{ id = "solana-stake", path = "skills/solana-stake.md", description = "Stake SOL for mSOL with Marinade, or unstake at once." }]
 
+# The `stage_stake` tool returns Solana transactions to stage; the host
+# refuses a stage outcome whose family is not declared here.
+[capabilities]
+transactions = ["svm"]
+
 # Marinade's liquid staking program. Its Anchor IDL is idl/staking.json
 # (written by `aomi build onchain add staking --chain solana MarBms…`). The
 # IDL resolves the fixed accounts and program-derived addresses.
