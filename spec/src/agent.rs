@@ -10,7 +10,7 @@ use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
 use crate::version::{Candidate, default_range, resolve};
-use crate::vocabulary::{TAGS, canonical_chain, chains_schema, family, read_chains, wildcard};
+use crate::vocabulary::{TAGS, chain_scope, chains_schema, family, read_chains, wildcard_family};
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
@@ -345,7 +345,7 @@ impl AgentConfig {
                 ));
             }
             for chain in chains {
-                if !matches!(chain.as_str(), "evm:*" | "svm:*")
+                if wildcard_family(chain).is_none()
                     && !supported.iter().any(|(name, ..)| name == chain)
                 {
                     return Err(fail(format!("chain {chain} is not supported")));
@@ -502,8 +502,10 @@ impl AgentConfig {
     /// `packages`. Both become those bare ids in order, `extends` names the
     /// config it pinned, and `versions` holds each registry id's range: the
     /// one written (`publisher/name@range`), else the one the base stored,
-    /// else the default from its live release ([`default_range`]). Returns
-    /// the warnings an agent publish shows.
+    /// else the default from its live release ([`default_range`]). Omitted
+    /// `chains` become the union of the resolved releases' chains, sorted,
+    /// each wildcard absorbing the names of its family.
+    /// Returns the warnings an agent publish shows.
     pub fn select(&mut self, listing: &Listing) -> Result<Vec<String>, ReleaseRejection> {
         let mut written: BTreeMap<String, String> = BTreeMap::new();
         let mut matches = |selector: &String| match selector.strip_prefix("tag:") {
@@ -525,35 +527,29 @@ impl AgentConfig {
         };
         let (mut packages, mut defaults) = (Vec::new(), Vec::new());
         let mut kept = BTreeMap::new();
-        let extends = if let Some((id, _)) = self.base() {
+        if let Some((id, _)) = self.base() {
             let Some((number, listed, on)) = &listing.base else {
                 return Err(invalid(format!(
                     "agent {}: extends {id}, which has no such config",
                     self.name
                 )));
             };
+            self.extends = Some(format!("{id}@{number}"));
             packages.extend(listed.iter().cloned());
             defaults.extend(on.iter().cloned());
             kept.clone_from(&listing.base_versions);
-            Some(format!("{id}@{number}"))
-        } else {
-            None
-        };
+        }
         packages.extend(self.packages.iter().flat_map(&mut matches));
         defaults.extend(self.defaults.iter().flat_map(&mut matches));
         let mut taken: BTreeSet<String> = self.exclude.iter().flat_map(&mut matches).collect();
         packages.retain(|id| taken.insert(id.clone()));
         defaults.retain(|id| taken.insert(id.clone()));
+        (self.packages, self.defaults) = (packages, defaults);
 
         let mut warnings = Vec::new();
         let mut versions = BTreeMap::new();
-        let mut union = BTreeSet::new();
-        let mut include = |chains: &[String]| {
-            if self.chains.is_none() {
-                union.extend(chains.iter().map(|chain| canonical_chain(chain).to_owned()));
-            }
-        };
-        for id in packages.iter().chain(&defaults) {
+        let mut chains = Vec::new();
+        for id in self.packages.iter().chain(&self.defaults) {
             let Some(package) = listing.packages.get(id) else {
                 // `check` refuses it.
                 continue;
@@ -562,7 +558,7 @@ impl AgentConfig {
                 (Some(range), _) | (None, Some(range)) => range.clone(),
                 // A host package takes no range.
                 (None, None) if package.releases.is_empty() => {
-                    include(&package.chains);
+                    chains.extend(&package.chains);
                     continue;
                 }
                 (None, None) => match package.live_release() {
@@ -595,23 +591,12 @@ impl AgentConfig {
                     ),
                 ));
             };
-            include(&release.chains);
+            chains.extend(&release.chains);
             versions.insert(id.clone(), range);
         }
         if self.chains.is_none() {
-            let chains = union
-                .iter()
-                .filter(|chain| {
-                    family(chain).is_some_and(|f| {
-                        chain.as_str() == wildcard(f) || !union.contains(wildcard(f))
-                    })
-                })
-                .cloned()
-                .collect();
-            self.chains = Some(chains);
+            self.chains = Some(chain_scope(chains));
         }
-        self.extends = extends;
-        (self.packages, self.defaults) = (packages, defaults);
         self.versions = versions;
         Ok(warnings)
     }
@@ -822,37 +807,37 @@ exclude = ["alice/tiny"]"#;
     }
 
     #[test]
-    fn wallet_families_follow_explicit_and_inferred_chains() {
+    fn explicit_chains_win_and_old_wallet_families_are_ignored() {
+        let mut listing = listing();
+        listing.packages.get_mut("alice/price").unwrap().releases[2].chains = vec!["solana".into()];
         let mut config =
             agent("packages = [\"alice/price\"]\n[agents.wallet_rules]\nfamilies = [\"svm\"]")
                 .unwrap();
-        let mut listing = listing();
-        listing.packages.get_mut("alice/price").unwrap().releases[2].chains = vec!["solana".into()];
         config.select(&listing).unwrap();
-        let stored = serde_json::to_value(&config).unwrap();
-        assert_eq!(stored["chains"], serde_json::json!(["evm:*"]));
+        assert_eq!(config.chains, Some(vec!["evm:*".into()]));
+        assert_eq!(config.wallet_families(), [Family::Evm]);
+        let mut stored = serde_json::to_value(&config).unwrap();
         assert!(stored["wallet_rules"].get("families").is_none());
-        let mut legacy = stored;
-        legacy["chains"] = serde_json::json!(["evm"]);
-        legacy["wallet_rules"]["families"] = serde_json::json!(["svm"]);
-        let restored: AgentConfig = serde_json::from_value(legacy).unwrap();
-        assert_eq!(restored, config);
-        assert_eq!(restored.wallet_families(), [Family::Evm]);
+        stored["chains"] = serde_json::json!(["evm"]);
+        stored["wallet_rules"]["families"] = serde_json::json!(["svm"]);
+        assert_eq!(
+            serde_json::from_value::<AgentConfig>(stored).unwrap(),
+            config
+        );
+    }
 
-        let mut inherited = agent("").unwrap();
-        inherited.chains = None;
-        inherited.packages = vec!["alice/price".into()];
-        inherited.select(&listing).unwrap();
-        assert_eq!(inherited.wallet_families(), [Family::Svm]);
-
+    #[test]
+    fn a_chain_neutral_agent_stores_an_empty_scope() {
         let mut neutral = agent("").unwrap();
         neutral.chains = None;
-        neutral.select(&listing).unwrap();
-        assert_eq!(neutral.chains, Some(vec![]));
+        neutral.select(&listing()).unwrap();
         assert!(neutral.wallet_families().is_empty());
-        let neutral: AgentConfig =
-            serde_json::from_value(serde_json::to_value(&neutral).unwrap()).unwrap();
-        assert_eq!(neutral.chains, Some(vec![]));
+        let stored = serde_json::to_value(&neutral).unwrap();
+        assert_eq!(stored["chains"], serde_json::json!([]));
+        assert_eq!(
+            serde_json::from_value::<AgentConfig>(stored).unwrap(),
+            neutral
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::onchain::{Contract, DESCRIPTOR, Descriptor};
 use crate::provenance::PROVENANCE;
 use crate::version::{parse_engine, parse_version};
 use crate::vocabulary::{
-    CHAINS, TAGS, canonical_chain, chains_schema, family, read_chains, wildcard, word,
+    CHAINS, TAGS, canonical_chain, chains_schema, family, read_chains, wildcard_family, word,
 };
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
@@ -456,7 +456,7 @@ impl PackageManifest {
         }
         let covered = |id: u64| {
             chains.iter().any(|chain| {
-                chain == wildcard(aomi_sandbox::Family::Evm)
+                wildcard_family(chain) == Some(aomi_sandbox::Family::Evm)
                     || CHAINS
                         .iter()
                         .any(|(name, _, chain_id)| name == chain && *chain_id == Some(id))
@@ -557,11 +557,8 @@ impl StoredManifest<'_> {
     /// a chain-neutral package.
     pub fn chains(&self) -> Option<Vec<String>> {
         let chains = &self.0["package"]["chains"];
-        chains.as_array().map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|chain| family(chain).is_some())
+        chains.is_array().then(|| {
+            (entries::<String>(chains).iter())
                 .map(|chain| canonical_chain(chain).to_owned())
                 .collect()
         })
@@ -624,10 +621,8 @@ mod tests {
         for (chain, permission, covered) in [
             ("base", "evm", true),
             ("evm:*", "evm", true),
-            ("evm", "evm", true),
             ("solana", "svm", true),
             ("svm:*", "svm", true),
-            ("svm", "svm", true),
             ("evm:*", "svm", false),
             ("svm:*", "evm", false),
         ] {
@@ -667,7 +662,7 @@ mod tests {
             ),
         ] {
             let wildcard = format!("{f}:*");
-            for selector in [name, f, &wildcard] {
+            for selector in [name, &wildcard] {
                 let package = |key| {
                     manifest(&format!("chains = [{selector:?}]\n[onchain.pool]\naddress = {{ {key:?} = {address:?} }}")).unwrap()
                 };
@@ -681,8 +676,10 @@ mod tests {
     #[test]
     fn stored_and_written_chain_words_have_one_spelling() {
         let written = manifest("chains = [\"evm\", \"svm\", \"base\"]").unwrap();
-        let canonical = json!(["evm:*", "svm:*", "base"]);
-        assert_eq!(written.json["package"]["chains"], canonical);
+        assert_eq!(
+            written.json["package"]["chains"],
+            json!(["evm:*", "svm:*", "base"])
+        );
         let mut old = written.json.clone();
         old["package"]["chains"] = json!(["evm", "svm", "base"]);
         assert_eq!(

@@ -35,7 +35,11 @@ struct Doctor {
 /// agents and packages, or one package folder.
 pub fn run(path: &Path) -> Value {
     let mut doctor = Doctor::default();
-    doctor.inspect(path, ".", true);
+    match std::fs::read_to_string(path.join("aomi.toml")) {
+        Err(e) => doctor.error(".", format!("aomi.toml: {e}")),
+        Ok(text) if crate::is_root(&text) => doctor.root(path, &text),
+        Ok(_) => doctor.package(path, "."),
+    }
     if doctor.code {
         doctor.toolchain();
     }
@@ -56,56 +60,24 @@ impl Doctor {
         });
     }
 
-    fn inspect(&mut self, dir: &Path, subject: &str, allow_project: bool) {
-        let text = match std::fs::read_to_string(dir.join("aomi.toml")) {
-            Ok(text) => text,
-            Err(e) => return self.error(subject, format!("aomi.toml: {e}")),
-        };
-        let manifest = match text.parse::<toml::Table>() {
-            Ok(table) => table,
-            Err(e) => return self.error(subject, format!("aomi.toml: {e}")),
-        };
-        if allow_project && manifest.contains_key("project") {
-            for agent in manifest
-                .get("agents")
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let name = agent
-                    .get("name")
-                    .and_then(toml::Value::as_str)
-                    .unwrap_or(subject);
-                self.chain_spellings(name, agent);
-                if agent
-                    .get("wallet_rules")
-                    .and_then(|rules| rules.get("families"))
-                    .is_some()
-                {
-                    self.push(Level::Warn, name, "remove wallet_rules.families; wallet families are derived from the agent's chains".into());
-                }
+    /// Old spellings an `[[agents]]` entry or `[package]` table still reads.
+    fn old_spellings(&mut self, subject: &str, written: &toml::Value) {
+        let chains = written.get("chains").and_then(toml::Value::as_array);
+        for chain in chains.into_iter().flatten().filter_map(toml::Value::as_str) {
+            let spelling = canonical_chain(chain);
+            if chain != spelling {
+                let message = format!("in chains, write {spelling:?} for {chain:?}");
+                self.push(Level::Warn, subject, message);
             }
-            self.root(dir, &text);
-        } else {
-            if let Some(package) = manifest.get("package") {
-                self.chain_spellings(subject, package);
-            }
-            self.package(dir, subject);
         }
-    }
-
-    fn chain_spellings(&mut self, subject: &str, entry: &toml::Value) {
-        if let Some(chains) = entry.get("chains").and_then(toml::Value::as_array) {
-            for chain in chains.iter().filter_map(toml::Value::as_str) {
-                let spelling = canonical_chain(chain);
-                if chain != spelling {
-                    self.push(
-                        Level::Warn,
-                        subject,
-                        format!("in chains, write {spelling:?} for {chain:?}"),
-                    );
-                }
-            }
+        if written
+            .get("wallet_rules")
+            .and_then(|rules| rules.get("families"))
+            .is_some()
+        {
+            let message =
+                "remove wallet_rules.families; wallet families are derived from the agent's chains";
+            self.push(Level::Warn, subject, message.into());
         }
     }
 
@@ -114,6 +86,11 @@ impl Doctor {
             Ok(root) => root,
             Err(e) => return self.error(".", e.to_string()),
         };
+        let written = text.parse::<toml::Table>().unwrap_or_default();
+        let written = written.get("agents").and_then(toml::Value::as_array);
+        for (agent, entry) in root.agents.iter().zip(written.into_iter().flatten()) {
+            self.old_spellings(&agent.name, entry);
+        }
         for agent in &root.agents {
             let mut files = BTreeMap::new();
             if let Some(voice) = &agent.voice {
@@ -127,7 +104,7 @@ impl Doctor {
             }
         }
         for package in &root.packages {
-            self.inspect(&dir.join(&package.path), &package.path, false);
+            self.package(&dir.join(&package.path), &package.path);
         }
     }
 
@@ -138,6 +115,12 @@ impl Doctor {
         match crate::pack_unbuilt(folder) {
             Err(e) => self.error(subject, e.to_string()),
             Ok(bundle) => {
+                let written = bundle
+                    .member("aomi.toml")
+                    .and_then(|text| std::str::from_utf8(text).ok()?.parse::<toml::Table>().ok());
+                if let Some(package) = written.as_ref().and_then(|table| table.get("package")) {
+                    self.old_spellings(subject, package);
+                }
                 let name = &bundle.manifest().config.package.name;
                 if folder.file_name().is_some_and(|f| f != name.as_str()) {
                     let message = format!("the folder is not named after the package {name}");

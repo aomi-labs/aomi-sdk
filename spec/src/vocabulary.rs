@@ -53,24 +53,7 @@ pub const TAGS: [&str; 13] = [
     "wallet",
 ];
 
-/// The spelling stored in a new release. Older manifests used the bare family.
-pub fn canonical_chain(chain: &str) -> &str {
-    match chain {
-        "evm" => "evm:*",
-        "svm" => "svm:*",
-        other => other,
-    }
-}
-
-/// How Library and Build display a chain selector.
-pub fn chain_label(chain: &str) -> &str {
-    match canonical_chain(chain) {
-        "evm:*" => "All EVM chains",
-        "svm:*" => "All Solana chains",
-        name => name,
-    }
-}
-
+/// `evm:*` or `svm:*`: every chain of the family the host serves.
 pub fn wildcard(family: Family) -> &'static str {
     match family {
         Family::Evm => "evm:*",
@@ -78,16 +61,39 @@ pub fn wildcard(family: Family) -> &'static str {
     }
 }
 
-/// The family of a wildcard or one of [`CHAINS`].
-pub fn family(word: &str) -> Option<Family> {
-    match canonical_chain(word) {
-        "evm:*" => Some(Family::Evm),
-        "svm:*" => Some(Family::Svm),
-        _ => CHAINS
-            .iter()
-            .find(|(name, ..)| *name == word)
-            .map(|(_, family, _)| *family),
+/// The family a wildcard covers, in either spelling: older manifests wrote
+/// the bare family word.
+pub(crate) fn wildcard_family(chain: &str) -> Option<Family> {
+    [Family::Evm, Family::Svm]
+        .into_iter()
+        .find(|f| chain == wildcard(*f) || chain == word(*f))
+}
+
+/// The spelling a release stores: a wildcard as `evm:*` / `svm:*`.
+pub fn canonical_chain(chain: &str) -> &str {
+    match wildcard_family(chain) {
+        Some(f) => wildcard(f),
+        None => chain,
     }
+}
+
+/// How Library and Build display a chain selector.
+pub fn chain_label(chain: &str) -> &str {
+    match wildcard_family(chain) {
+        Some(Family::Evm) => "All EVM chains",
+        Some(Family::Svm) => "All Solana chains",
+        None => chain,
+    }
+}
+
+/// The family of a wildcard or one of [`CHAINS`].
+pub fn family(chain: &str) -> Option<Family> {
+    wildcard_family(chain).or_else(|| {
+        CHAINS
+            .iter()
+            .find(|(name, ..)| *name == chain)
+            .map(|(_, family, _)| *family)
+    })
 }
 
 /// `evm` or `svm`.
@@ -96,6 +102,24 @@ pub fn word(family: Family) -> &'static str {
         Family::Evm => "evm",
         Family::Svm => "svm",
     }
+}
+
+/// An agent's chain scope from its packages' chains: known selectors only,
+/// sorted, without repeats, a wildcard absorbing the names of its family.
+#[cfg(feature = "release")]
+pub(crate) fn chain_scope(chains: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    let chains: std::collections::BTreeSet<String> = (chains.into_iter())
+        .map(|chain| canonical_chain(chain.as_ref()).to_owned())
+        .collect();
+    let absorbed = |chain: &str| {
+        wildcard_family(chain).is_none()
+            && family(chain).is_some_and(|f| chains.contains(wildcard(f)))
+    };
+    chains
+        .iter()
+        .filter(|chain| family(chain).is_some() && !absorbed(chain))
+        .cloned()
+        .collect()
 }
 
 /// Read chain selectors from TOML or stored JSON, including the old wildcard spellings.
@@ -153,5 +177,15 @@ mod tests {
         ] {
             assert_eq!(chain_label(chain), label);
         }
+    }
+
+    #[cfg(feature = "release")]
+    #[test]
+    fn a_wildcard_absorbs_the_names_of_its_family() {
+        assert_eq!(
+            chain_scope(["solana", "base", "evm", "evm:*", "unknown"]),
+            ["evm:*", "solana"]
+        );
+        assert_eq!(chain_scope(["solana", "svm", "base"]), ["base", "svm:*"]);
     }
 }

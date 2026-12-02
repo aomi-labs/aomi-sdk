@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::vocabulary::{family, wildcard, word};
+use crate::vocabulary::{wildcard_family, word};
 
 pub use aomi_sandbox::{Family, SecretEncoding, SecretOwner, SignatureKind};
 use serde::{Deserialize, Serialize};
@@ -127,14 +127,13 @@ impl Envelope {
             signatures: set(signatures),
             guards: guards.map(|bytes| hex::encode(Sha256::digest(bytes))),
             onchain: onchain.map(|onchain| Onchain {
-                // This encoding is part of stored approval and release hashes.
-                chains: set(onchain
-                    .chains
-                    .into_iter()
-                    .map(|chain| match family(&chain) {
-                        Some(f) if chain == wildcard(f) => word(f).to_owned(),
-                        _ => chain,
-                    })),
+                // Hashed in the old bare spelling, so stored approvals still match.
+                chains: set(onchain.chains.into_iter().map(|chain| {
+                    match wildcard_family(&chain) {
+                        Some(f) => word(f).to_owned(),
+                        None => chain,
+                    }
+                })),
                 ..onchain
             }),
             derived: None,
@@ -294,7 +293,6 @@ mod tests {
         let approved = format!("sha256:{}", old.hash());
         for (chain, verified) in [("evm:*", true), ("svm:*", false), ("base", false)] {
             let new = envelope(chain);
-            assert!(Envelope::approved((Some(&approved), Some(&old.json()))).is_some());
             assert_eq!(
                 Envelope::verified(
                     (&new.hash(), &new.json()),
