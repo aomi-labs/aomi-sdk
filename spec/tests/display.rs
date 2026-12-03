@@ -2414,35 +2414,45 @@ mod review5 {
         assert_eq!(shown.and_then(|s| s.title), None);
     }
 
-    /// R2's class: a 1.0 release whose unused instruction names a type the
-    /// IDL does not define (1.0 never checked) still opens and shows its
-    /// other instructions; a 1.1 package is refused it.
+    /// R2's class: a stored 1.0 release whose unused instruction names a
+    /// type the IDL does not define (1.0 never checked) still opens and
+    /// shows its other instructions; a new release is refused it, whatever
+    /// the engine (RV-SDK6).
     #[test]
     fn a_1_0_release_opens_past_a_broken_instruction() {
-        let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
-        idl["instructions"].as_array_mut().unwrap().push(json!({
-            "name": "legacy", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8],
-            "accounts": [], "args": [{ "name": "x", "type": { "defined": "Missing" } }],
-        }));
-        let idl = idl.to_string();
+        let idl = |defined: bool| {
+            let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
+            idl["instructions"].as_array_mut().unwrap().push(json!({
+                "name": "legacy", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8],
+                "accounts": [], "args": [{ "name": "x", "type": { "defined": "Missing" } }],
+            }));
+            if defined {
+                idl["types"].as_array_mut().unwrap().push(json!({
+                    "name": "Missing", "type": { "kind": "struct", "fields": [{ "name": "v", "type": "u8" }] },
+                }));
+            }
+            idl.to_string()
+        };
         let text = |engine: &str| {
             format!(
                 "[package]\nname = \"stake\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"{engine}\"\nchains = [\"solana\"]\n[onchain.staking]\naddress = {{ solana = \"{PROGRAM}\" }}\nwrite = [\"deposit\", \"legacy\"]\n[onchain.staking.title]\ndeposit = \"Stake SOL\"\n"
             )
         };
-        let packed = |engine: &str| {
+        let packed = |engine: &str, defined: bool| {
             pack(&[
                 ("aomi.toml", text(engine).as_str()),
-                ("idl/staking.json", idl.as_str()),
+                ("idl/staking.json", idl(defined).as_str()),
             ])
         };
-        let refusal = packed("^1.1").err().map(|r| r.message);
-        assert!(
-            refusal.as_deref().is_some_and(|m| m.contains("Missing")),
-            "{refusal:?}"
-        );
-        let bundle = packed("^1.0").unwrap_or_else(|e| panic!("{}", e.message));
-        let reopened = Bundle::open(bundle.bytes().to_vec(), &EvaluatorIds)
+        for engine in ["^1.0", "^1.1"] {
+            let refusal = packed(engine, false).err().map(|r| r.message);
+            assert!(
+                refusal.as_deref().is_some_and(|m| m.contains("Missing")),
+                "{engine}: {refusal:?}"
+            );
+        }
+        let bundle = packed("^1.0", true).unwrap_or_else(|e| panic!("{}", e.message));
+        let reopened = swapped(&bundle, "idl/staking.json", &idl(false))
             .unwrap_or_else(|e| panic!("{}", e.message));
         let staking = &reopened.descriptor().unwrap().contracts["staking"];
         let deposit = staking.writes.iter().find(|w| w.name == "deposit").unwrap();
@@ -2453,5 +2463,112 @@ mod review5 {
             .collect();
         let shown = staking.display_ix(&accounts, &data, &Host).unwrap();
         assert_eq!(shown.title.as_deref(), Some("Stake SOL"));
+    }
+}
+
+/// `bundle` as stored with `path` holding `text`: a release packed before
+/// pack checked what it now does, reopened.
+fn swapped(bundle: &Bundle, path: &str, text: &str) -> Result<Bundle, ReleaseRejection> {
+    use std::io::Read;
+    let mut archive = tar::Archive::new(bundle.bytes());
+    let mut builder = tar::Builder::new(Vec::new());
+    for entry in archive.entries().unwrap() {
+        let mut entry = entry.unwrap();
+        let name = entry.path().unwrap().to_string_lossy().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == path {
+            data = text.as_bytes().to_vec();
+        }
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, &name, data.as_slice())
+            .unwrap();
+    }
+    Bundle::from_tar(&builder.into_inner().unwrap(), &EvaluatorIds)
+}
+
+mod review6 {
+    use super::*;
+
+    /// The staking IDL with deposit's `lamports` typed `Lamports`, which it
+    /// defines or not.
+    fn lamports_idl(defined: bool) -> String {
+        let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
+        for ix in idl["instructions"].as_array_mut().unwrap() {
+            if ix["name"] == "deposit" {
+                ix["args"][0]["type"] = json!({ "defined": "Lamports" });
+            }
+        }
+        if defined {
+            idl["types"].as_array_mut().unwrap().push(json!({
+                "name": "Lamports", "type": { "kind": "struct", "fields": [{ "name": "v", "type": "u64" }] },
+            }));
+        }
+        idl.to_string()
+    }
+
+    /// An untitled `deposit` under `engine`.
+    fn untitled(engine: &str) -> String {
+        format!(
+            "[package]\nname = \"stake\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"{engine}\"\nchains = [\"solana\"]\n[onchain.staking]\naddress = {{ solana = \"{PROGRAM}\" }}\nwrite = [\"deposit\"]\n"
+        )
+    }
+
+    /// RV-SDK6: a new `^1.0` release whose untitled deposit names a type
+    /// the IDL does not define is refused, as under `^1.1`: signing review
+    /// could not read its amount.
+    #[test]
+    fn a_new_release_resolves_every_write() {
+        for engine in ["^1.0", "^1.1"] {
+            let refusal = pack(&[
+                ("aomi.toml", untitled(engine).as_str()),
+                ("idl/staking.json", lamports_idl(false).as_str()),
+            ])
+            .err()
+            .map(|r| r.message);
+            assert!(
+                refusal.as_deref().is_some_and(|m| m.contains("Lamports")),
+                "{engine}: {refusal:?}"
+            );
+        }
+    }
+
+    /// The same deposit in a stored 1.0 release still opens; its signing
+    /// review shows the arguments' raw bytes rather than dropping the
+    /// amount, and the release check refuses it as a new release.
+    #[tokio::test]
+    async fn a_stored_1_0_release_opens_and_shows_raw_arguments() {
+        let bundle = pack(&[
+            ("aomi.toml", untitled("^1.0").as_str()),
+            ("idl/staking.json", lamports_idl(true).as_str()),
+        ])
+        .unwrap_or_else(|e| panic!("{}", e.message));
+        let stored = swapped(&bundle, "idl/staking.json", &lamports_idl(false))
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let staking = &stored.descriptor().unwrap().contracts["staking"];
+        let deposit = staking.writes.iter().find(|w| w.name == "deposit").unwrap();
+        let mut data = hex::decode(&deposit.selector[2..]).unwrap();
+        data.extend(1_000_000_000u64.to_le_bytes());
+        let accounts: Vec<String> = (0..deposit.accounts.len())
+            .map(|_| STATE.to_owned())
+            .collect();
+        let review = (stored.descriptor().unwrap())
+            .review_ix("stake", "staking", &accounts, &data, TICKET, &Host)
+            .unwrap();
+        assert!(
+            review.contains("arguments not decoded, raw 0x00ca9a3b00000000"),
+            "{review}"
+        );
+        let sandbox = aomi_sandbox::Sandbox::new().unwrap();
+        let refusal = stored.check_component(&sandbox, "local").await.err();
+        let refusal = refusal.map(|r| r.message);
+        assert!(
+            refusal.as_deref().is_some_and(|m| m.contains("Lamports")),
+            "{refusal:?}"
+        );
     }
 }

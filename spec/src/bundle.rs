@@ -231,6 +231,7 @@ impl Bundle {
             members.insert(path, bytes);
         }
         if let Some(descriptor) = manifest.descriptor(&members)? {
+            descriptor.check_new().map_err(manifest_invalid)?;
             members.insert(DESCRIPTOR.to_owned(), descriptor.bytes(&members));
         }
         if wasm.is_some() || folder.join(COMPONENT).exists() {
@@ -555,6 +556,10 @@ impl Bundle {
         };
         let manifest = &self.manifest;
         crate::version::check_engine(&manifest.engine, &manifest.engine_text, &imports)?;
+        // Open reads a stored 1.0 descriptor leniently; a new release is strict.
+        if let Some(descriptor) = &self.descriptor {
+            descriptor.check_new().map_err(manifest_invalid)?;
+        }
         let provenance = self.provenance.clone().ok_or_else(|| {
             crate::provenance::invalid(format!(
                 "the bundle has no {PROVENANCE}; pack it with aomi-build-core 8 or later"
@@ -781,6 +786,10 @@ fn encode(members: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, ReleaseRejecti
             .map_err(failed)?;
     }
     builder.into_inner().map_err(failed)
+}
+
+fn manifest_invalid(message: String) -> ReleaseRejection {
+    ReleaseRejection::new(RejectionCode::ManifestInvalid, message)
 }
 
 fn manifest_text(bytes: &[u8]) -> Result<&str, ReleaseRejection> {

@@ -47,6 +47,8 @@ wasmparser = { version = "0.261", default-features = false, features = ["std", "
 # tests/display.rs: a tool's `#[aomi_sdk::fields]` schema, as `describe` reports it.
 aomi-sdk = { workspace = true }
 schemars = { workspace = true }
+# tests/display.rs: a stored release's bundle, rebuilt with one member swapped.
+tar = "0.4"
 tempfile = "3"
 tokio = { version = "1.47.0", features = ["full"] }
 
