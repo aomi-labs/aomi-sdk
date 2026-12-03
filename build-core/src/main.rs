@@ -40,9 +40,11 @@ enum Command {
     /// guard ids name the publisher `local`. A folder keeps the release in
     /// `.aomi-release.json`, which a backend's `--packages-dir` runs it from.
     /// `untitled` lists the tools, writes and skill-named reads without a
-    /// title. A package with `[onchain]` token entries needs `--tokens`: they
-    /// are held against that `aomi/tokens` folder or bundle, as publish holds
-    /// them against the live registry (and the SDK's native coins).
+    /// title; `coverage` is the same as one line to print (`all titled` or
+    /// `no title: ...`). A package with `[onchain]` token entries needs
+    /// `--tokens`: they are held against that `aomi/tokens` folder or bundle,
+    /// as publish holds them against the live registry (and the SDK's native
+    /// coins). `aomi build` fetches the registry from the Build API.
     Check {
         path: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
@@ -214,7 +216,9 @@ impl Command {
                     {
                         return Err(Refusal::new(
                             "manifest_invalid",
-                            "[onchain] token entries are checked against aomi/tokens: pass --tokens <its folder or bundle>",
+                            "[onchain] token entries are checked against the aomi/tokens registry, \
+                             and none was given: `aomi build check` fetches it from the Build API; \
+                             offline, pass --tokens <aomi/tokens folder or bundle file>",
                         ));
                     }
                     None => TokenRegistry::default(),
@@ -245,7 +249,10 @@ impl Command {
                 }
                 // What a person would see untitled: warnings, not refusals.
                 let untitled = bundle.untitled(&checked.release.tools);
-                Ok(json!({ "release": checked.release, "untitled": untitled }))
+                let coverage = coverage(&untitled);
+                Ok(
+                    json!({ "release": checked.release, "untitled": untitled, "coverage": coverage }),
+                )
             }
             Self::Test {
                 folder,
@@ -320,6 +327,14 @@ impl Command {
             }
             Self::Doctor { path } => Ok(doctor::run(&path)),
         }
+    }
+}
+
+/// `check`'s `untitled` as one line for a person: `doctor`'s wording.
+fn coverage(untitled: &[String]) -> String {
+    match untitled {
+        [] => "all titled".to_owned(),
+        _ => format!("no title: {}", untitled.join(", ")),
     }
 }
 
