@@ -106,7 +106,7 @@ fn upload(members: &[(&str, &[u8])]) -> Vec<u8> {
 async fn manager_publish(tar: &[u8]) -> Value {
     let checked = match Bundle::from_tar(tar, &EvaluatorIds) {
         Ok(bundle) => bundle
-            .check(&Sandbox::new().unwrap(), "local")
+            .check(&Sandbox::new().unwrap(), "local", None)
             .await
             .map(|c| c.release),
         Err(rejection) => Err(rejection),

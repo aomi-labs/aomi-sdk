@@ -1,11 +1,109 @@
-//! The Library icon rule (CONTRACT.md §8). The UI draws an icon as a CSS mask
+//! The icon rules (CONTRACT.md §8, §17). The UI draws an icon as a CSS mask
 //! in the accent colour, so the file only describes a shape: a square SVG in
-//! `currentColor` that runs, fetches and declares nothing. `aomi-build
-//! check-icon` (aomi-sdk) and Build's icon field apply these rules with the
-//! same messages.
+//! `currentColor` that runs, fetches and declares nothing. Build's icon
+//! field applies these rules with the same messages. An `aomi:package` 1.1
+//! release's icons are static shapes only: the elements and attributes
+//! below, nothing that animates or filters.
 
 /// The icon cap.
 const ICON_CAP: usize = 32 * 1024;
+
+/// A token icon's cap: drawn at 12 to 16 pixels.
+const TOKEN_CAP: usize = 8 * 1024;
+
+/// What an icon is for, which sets its rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Icon {
+    /// The package icon of a release a 1.0 host could run: the Library
+    /// rule as 1.0 had it.
+    Library,
+    /// Any other icon of a 1.1 release (package, contract, tool): static
+    /// shapes, 32 KB.
+    Mark,
+    /// A token's: static shapes, 8 KB.
+    Token,
+}
+
+/// The elements a 1.1 icon may have.
+const ELEMENTS: [&str; 19] = [
+    "svg",
+    "g",
+    "defs",
+    "symbol",
+    "use",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "clipPath",
+    "mask",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "title",
+    "desc",
+];
+
+/// The attributes (and `style` properties) a 1.1 icon may have.
+const ATTRIBUTES: [&str; 54] = [
+    "id",
+    "class",
+    "version",
+    "viewBox",
+    "preserveAspectRatio",
+    "width",
+    "height",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "fx",
+    "fy",
+    "d",
+    "points",
+    "transform",
+    "href",
+    "space",
+    "style",
+    "fill",
+    "fill-rule",
+    "fill-opacity",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-opacity",
+    "opacity",
+    "color",
+    "clip-path",
+    "clip-rule",
+    "clipPathUnits",
+    "mask",
+    "maskUnits",
+    "maskContentUnits",
+    "offset",
+    "stop-color",
+    "stop-opacity",
+    "gradientUnits",
+    "gradientTransform",
+    "spreadMethod",
+    "vector-effect",
+    "aria-hidden",
+    "role",
+];
 
 /// The properties that carry a colour; each is `currentColor` or `none`.
 const COLOURS: [&str; 6] = [
@@ -17,14 +115,19 @@ const COLOURS: [&str; 6] = [
     "lighting-color",
 ];
 
-/// Checks the icon file `name` with contents `svg`. The error names the rule.
-pub(crate) fn check_icon(name: &str, svg: &[u8]) -> Result<(), String> {
+/// Checks the icon file `name` with contents `svg` as `role` has it. The
+/// error names the rule.
+pub(crate) fn check_icon(name: &str, svg: &[u8], role: Icon) -> Result<(), String> {
     if !name.to_ascii_lowercase().ends_with(".svg") {
         return Err("the icon must be an .svg file".into());
     }
-    if svg.len() > ICON_CAP {
+    let (cap, limit) = match role {
+        Icon::Token => (TOKEN_CAP, "8 KB for a token icon"),
+        Icon::Library | Icon::Mark => (ICON_CAP, "32 KB"),
+    };
+    if svg.len() > cap {
         return Err(format!(
-            "the icon is {} bytes; the limit is 32 KB",
+            "the icon is {} bytes; the limit is {limit}",
             svg.len()
         ));
     }
@@ -69,6 +172,47 @@ pub(crate) fn check_icon(name: &str, svg: &[u8]) -> Result<(), String> {
         }
         for attribute in node.attributes() {
             check_attribute(attribute.name(), attribute.value())?;
+        }
+        if role != Icon::Library && node.is_element() {
+            check_static(node)?;
+        }
+    }
+    Ok(())
+}
+
+/// A 1.1 icon's element: one of [`ELEMENTS`] in the SVG namespace, with
+/// [`ATTRIBUTES`] only (a `style` declaration counts as one).
+fn check_static(node: roxmltree::Node) -> Result<(), String> {
+    const SVG: &str = "http://www.w3.org/2000/svg";
+    let tag = node.tag_name();
+    if !ELEMENTS.contains(&tag.name()) || tag.namespace().is_some_and(|ns| ns != SVG) {
+        return Err(format!(
+            "<{}> is not allowed; an icon is static shapes: {}",
+            tag.name(),
+            ELEMENTS.join(", ")
+        ));
+    }
+    for attribute in node.attributes() {
+        let name = attribute.name();
+        let foreign = attribute.namespace().is_some_and(|ns| {
+            ![
+                "http://www.w3.org/1999/xlink",
+                "http://www.w3.org/XML/1998/namespace",
+            ]
+            .contains(&ns)
+        });
+        if foreign || !ATTRIBUTES.contains(&name) {
+            return Err(format!("the attribute {name} is not allowed on an icon"));
+        }
+        if name == "style"
+            && let Some((property, _)) = (attribute.value().split(';'))
+                .filter_map(|declaration| declaration.split_once(':'))
+                .find(|(property, _)| !ATTRIBUTES.contains(&property.trim()))
+        {
+            return Err(format!(
+                "the style property {} is not allowed on an icon",
+                property.trim()
+            ));
         }
     }
     Ok(())
@@ -126,7 +270,7 @@ mod tests {
     }
 
     fn refusal(text: &str) -> String {
-        check_icon("icon.svg", text.as_bytes()).unwrap_err()
+        check_icon("icon.svg", text.as_bytes(), Icon::Library).unwrap_err()
     }
 
     #[test]
@@ -142,15 +286,21 @@ mod tests {
     <use xlink:href="#p"/>
   </g>
 </svg>"##;
-        check_icon("Icon.SVG", icon.as_bytes()).unwrap();
-        check_icon("icon.svg", svg(r#"<path d="M0 0h1"/>"#).as_bytes()).unwrap();
+        check_icon("Icon.SVG", icon.as_bytes(), Icon::Library).unwrap();
+        check_icon("Icon.SVG", icon.as_bytes(), Icon::Mark).unwrap();
+        check_icon(
+            "icon.svg",
+            svg(r#"<path d="M0 0h1"/>"#).as_bytes(),
+            Icon::Token,
+        )
+        .unwrap();
     }
 
     #[test]
     fn the_file_is_a_small_utf8_svg() {
         let ok = svg("");
         assert_eq!(
-            check_icon("icon.png", ok.as_bytes()).unwrap_err(),
+            check_icon("icon.png", ok.as_bytes(), Icon::Library).unwrap_err(),
             "the icon must be an .svg file"
         );
         let big = svg(&format!("<!--{}-->", "x".repeat(ICON_CAP)));
@@ -159,7 +309,7 @@ mod tests {
             format!("the icon is {} bytes; the limit is 32 KB", big.len())
         );
         assert_eq!(
-            check_icon("icon.svg", b"<svg \xff/>").unwrap_err(),
+            check_icon("icon.svg", b"<svg \xff/>", Icon::Library).unwrap_err(),
             "the icon is not UTF-8 text"
         );
         assert_eq!(
@@ -170,6 +320,61 @@ mod tests {
             refusal("<html viewBox='0 0 1 1'/>"),
             "the root element must be <svg>"
         );
+    }
+
+    #[test]
+    fn a_token_icon_is_at_most_8_kb() {
+        let at = |size: usize| {
+            let pad = size - svg("").len() - "<!---->".len();
+            let icon = svg(&format!("<!--{}-->", "x".repeat(pad)));
+            assert_eq!(icon.len(), size);
+            check_icon("t.svg", icon.as_bytes(), Icon::Token)
+        };
+        assert!(at(TOKEN_CAP).is_ok());
+        assert_eq!(
+            at(TOKEN_CAP + 1).unwrap_err(),
+            "the icon is 8193 bytes; the limit is 8 KB for a token icon"
+        );
+    }
+
+    #[test]
+    fn a_1_1_icon_is_static_shapes() {
+        let mark = |body: &str| check_icon("m.svg", svg(body).as_bytes(), Icon::Mark);
+        for (body, message) in [
+            (
+                r#"<path d="M0 0h1"><animate attributeName="fill" to="red"/></path>"#,
+                "<animate> is not allowed",
+            ),
+            (
+                r#"<set attributeName="d" to="M0 0"/>"#,
+                "<set> is not allowed",
+            ),
+            (r#"<filter id="f"/>"#, "<filter> is not allowed"),
+            (r#"<text>USDC</text>"#, "<text> is not allowed"),
+            (
+                r#"<i:path xmlns:i="https://x.test/ns" d="M0 0"/>"#,
+                "<path> is not allowed",
+            ),
+            (
+                r#"<path d="M0 0" begin="0s"/>"#,
+                "the attribute begin is not allowed",
+            ),
+            (
+                r#"<path xmlns:i="https://x.test/ns" i:label="x" d="M0 0"/>"#,
+                "the attribute label is not allowed",
+            ),
+            (
+                r#"<path style="fill: currentColor; animation: spin 1s" d="M0 0"/>"#,
+                "the style property animation is not allowed",
+            ),
+        ] {
+            let error = mark(body).unwrap_err();
+            assert!(error.starts_with(message), "{body}: {error}");
+            // The Library rule of 1.0 releases stays as it was.
+            let library = check_icon("m.svg", svg(body).as_bytes(), Icon::Library);
+            assert!(library.is_ok() || !library.unwrap_err().starts_with(message));
+        }
+        mark(r##"<defs><linearGradient id="g"><stop offset="0" stop-color="currentColor" stop-opacity=".5"/></linearGradient></defs><g transform="scale(2)" fill-opacity=".5"><circle cx="1" cy="1" r="1" fill="currentColor"/><use href="#g"/></g>"##).unwrap();
     }
 
     #[test]

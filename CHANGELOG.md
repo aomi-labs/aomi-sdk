@@ -32,8 +32,10 @@ that uses a 1.1 display key needs `engine = "^1.1"`.
   `result.<output>`, bound to a token argument's decimals or `native`).
 - Title placeholders: `{arg}` (inputs by interface name, tuple members as `{arg.member}`, Solana
   accounts too), `{arg.name}` (a token's full name), `{result.<output>}` / `{result.0}` (reads
-  and tools only), `{chain}`. The build refuses a placeholder that names nothing, an integer bound
-  to no token, any other type, an output on a write, and a title over 48 characters or lines.
+  and data tools only), `{chain}`. The build refuses a placeholder that names nothing or a name
+  two values share, an integer bound to no token, any other type, an output on a write or a
+  `writes = true` tool, invisible or control characters, and a title wider than 48 (characters,
+  each placeholder counted as 6). A release a 1.0 host could run keeps 1.0's title rule.
 - `[package] onchain = "onchain.toml"`: more `[onchain]` sections in a file of the same schema,
   merged; a label in both is refused. The release row's manifest holds the merged sections.
 - `[tools.<name>]`: `title`, `icon`, `group`. Tool fields carry `x-aomi` (`"chain"`, `"wallet"`,
@@ -45,9 +47,16 @@ that uses a 1.1 display key needs `engine = "^1.1"`.
   `x-aomi`.
 - `aomi_spec::display`: the template language and the one rendering the host uses.
   `Deployment::display_call` (EVM calldata and return data), `display_ix` (a Solana
-  instruction), `display_account` (a decoded Solana account) and `display::tool_display` return
-  the title and typed chips (amount, token, contract, wallet; never the called contract) through
-  the host's `display::Lookup` (wallet, vouched token, named contract, decimals, chain names).
+  instruction), `display_account` (a decoded Solana account at an address) and
+  `display::tool_display` (with the call's `ToolOutcome`) return the title and typed chips
+  (amount with exact `units`, vouched token, named contract, the person's wallet; never the call's
+  own contract or account, nor anything unresolved) through the host's `display::Lookup`. A title
+  renders only when every value resolves. Amounts are exact at any decimals.
+- Token checks: `TokenRegistry::of(<aomi/tokens descriptor>)`, `Descriptor::check_tokens`,
+  `Bundle::check_tokens`; `Bundle::check` takes the registry (`aomi-build-core check --tokens`).
+  Under 1.1 no two `[onchain]` labels share an address.
+- Icons: every 1.1 icon is static SVG shapes (an element and attribute allowlist); token icons
+  at most 8 KB. The envelope's `onchain.icons` binds each contract and token icon's sha256.
 - Coverage: `aomi-build-core check` prints `untitled` beside the release (model tools, `[onchain]`
   writes and skill-named reads without a title); `doctor` warns about the writes and reads.
   `Bundle::untitled`, `Descriptor::untitled`.
@@ -55,6 +64,10 @@ that uses a 1.1 display key needs `engine = "^1.1"`.
 ### Changed
 
 - `aomi_sandbox::SERVED = ["1.1.0"]`; the WIT package is `aomi:package@1.1.0`.
+- A 1.1 key needs an engine no 1.0 host could run (`^1.0.1` is refused too); detected by key
+  presence (`account = false`, `amounts = {}`), 1.1 placeholders and `x-aomi` in a tool schema.
+- `normalize_tool_schema` removes `x-aomi` from schema nodes only (a property named `x-aomi`
+  stays).
 - `Descriptor::review` and `review_ix` take a `display::Lookup` instead of a symbol function; the
   heading is the rendered title (an unvouched token shows as its short address, not the words
   before the placeholder).

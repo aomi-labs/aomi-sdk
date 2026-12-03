@@ -169,21 +169,24 @@ fn walk_account<'a>(
     account_name: &str,
     body: &'a [u8],
 ) -> Result<(Value, Cursor<'a>), WalkError> {
-    let entry = idl
-        .accounts
-        .iter()
-        .find(|a| a.name == account_name)
+    let type_node = account_type(idl, account_name)
         .ok_or_else(|| WalkError::UnknownDefined(account_name.to_string()))?;
-
-    // `entry.r#type` is the raw `type` JSON. Two shapes are common:
-    //  1. inline: `{ "kind": "struct", "fields": [...] }`
-    //  2. forward-ref: the type is empty / { "defined": ... } and the
-    //     real struct lives in `idl.types[*]` under the same name.
-    let type_node = effective_type_node(idl, &entry.r#type, account_name);
 
     let mut cursor = Cursor::new(body);
     let value = walk(idl, &mut cursor, type_node)?;
     Ok((value, cursor))
+}
+
+/// The type account `account_name` decodes as, which
+/// [`decode_account_fields`] walks. `accounts[*].type` is the raw `type`
+/// JSON. Two shapes are common:
+///  1. inline: `{ "kind": "struct", "fields": [...] }`
+///  2. forward-ref: the type is empty / { "defined": ... } and the real
+///     struct lives in `idl.types[*]`, under the name it gives or the
+///     account's own.
+pub fn account_type<'a>(idl: &'a Idl, account_name: &str) -> Option<&'a Value> {
+    let entry = idl.accounts.iter().find(|a| a.name == account_name)?;
+    Some(effective_type_node(idl, &entry.r#type, account_name))
 }
 
 /// Resolve `accounts[*].type` to the structural definition. When the

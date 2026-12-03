@@ -20,6 +20,8 @@ const ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24
 const BASE_USDC: &str = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const WALLET: &str = "0x1111111111111111111111111111111111111111";
 const STATE: &str = "8szGkuLTAux9XMgZ2vtY39jVSowEcpBfFfD8hXSEqdGC";
+const TICKET: &str = "11111111111111111111111111111111";
+const PROGRAM: &str = "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD";
 
 const HEAD: &str = r#"[package]
 name = "aave"
@@ -135,8 +137,14 @@ impl Lookup for Host {
             icon: None,
         })
     }
-    fn contract(&self, _: &str, _: &str) -> Option<String> {
-        None
+    fn contract(&self, _: &str, address: &str) -> Option<String> {
+        match address {
+            STATE => Some("Marinade state".into()),
+            // The program's address with its last letter's case changed: a
+            // different key.
+            "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7ad" => Some("Other program".into()),
+            _ => None,
+        }
     }
     fn decimals(&self, _: &str, address: &str) -> Option<u8> {
         (address == "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So").then_some(9)
@@ -218,6 +226,7 @@ fn a_write_renders_its_title_and_chips() {
                 chain: "base".into(),
                 address: Some(BASE_USDC.into()),
                 amount: "1.5".into(),
+                units: Some("1500000".into()),
                 decimals: Some(6),
                 token: Some(usdc()),
             },
@@ -250,8 +259,41 @@ fn a_write_renders_its_title_and_chips() {
     );
 }
 
+/// A router whose ABI names two arguments alike and returns unnamed outputs.
+const ROUTER_ABI: &str = r#"[
+  { "type": "function", "name": "pay", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [{ "name": "to", "type": "address" }, { "name": "amount", "type": "uint256" }, { "name": "to", "type": "address" }, { "name": "token", "type": "address" }] },
+  { "type": "function", "name": "quote", "stateMutability": "view",
+    "inputs": [{ "name": "token", "type": "address" }],
+    "outputs": [{ "name": "", "type": "uint256" }, { "name": "", "type": "address" }] }
+]"#;
+
+fn router(onchain: &str) -> Result<Bundle, ReleaseRejection> {
+    let text = format!(
+        "{HEAD}[onchain.router]\naddress = {{ base = \"0x2222222222222222222222222222222222222222\" }}\nwrite = [\"pay\"]\n{onchain}"
+    );
+    pack(&[("aomi.toml", &text), ("abi/router.json", ROUTER_ABI)])
+}
+
 #[test]
 fn a_read_renders_its_inputs_and_outputs() {
+    let bundle = router(
+        "[onchain.router.title]\nquote = \"Quote {result.0} {result.1}\"\n[onchain.router.amounts]\n\"result.0\" = \"result.1\"\n",
+    )
+    .unwrap();
+    let router = &bundle.descriptor().unwrap().contracts["router"];
+    let data = calldata("quote(address)", vec![address(WALLET)]);
+    let output =
+        DynSolValue::Tuple(vec![uint(2_500_000, 256), address(BASE_USDC)]).abi_encode_params();
+    let shown = router
+        .display_call("base", &data, Some(&output), &Host)
+        .unwrap();
+    assert_eq!(shown.title.as_deref(), Some("Quote 2.5 USDC"));
+    // Without its return data the title does not render; the input's chip does.
+    let shown = router.display_call("base", &data, None, &Host).unwrap();
+    assert_eq!(shown.title, None);
+    assert!(matches!(&shown.chips[..], [Chip::Wallet { name, .. }] if name == "Rabby"));
+    // Named outputs, on Aave.
     let bundle = aave("").unwrap();
     let pool = &bundle.descriptor().unwrap().contracts["pool"];
     let data = calldata("getUserAccountData(address)", vec![address(WALLET)]);
@@ -260,13 +302,32 @@ fn a_read_renders_its_inputs_and_outputs() {
         .display_call("base", &data, Some(&output), &Host)
         .unwrap();
     assert_eq!(shown.title.as_deref(), Some("Check position of Rabby"));
+    // A write's bytes under a read's selector are not that read.
+    let supply = calldata(
+        "supply(address,uint256,address,uint16)",
+        vec![
+            address(BASE_USDC),
+            uint(1, 256),
+            address(WALLET),
+            uint(0, 16),
+        ],
+    );
+    let shown = pool
+        .display_call("base", &supply, Some(&output), &Host)
+        .unwrap();
+    assert_eq!(shown.title.as_deref(), Some("Supply 0.000001 USDC"));
 }
 
 #[test]
 fn display_keys_need_engine_1_1() {
     let text = format!("{HEAD}{POOL}").replace("engine = \"^1.1\"", "engine = \"^1.0\"");
     let refusal = pack(&[("aomi.toml", &text)]).err().unwrap();
-    assert_eq!(refusal.code, RejectionCode::EngineInvalid);
+    assert_eq!(
+        refusal.code,
+        RejectionCode::EngineInvalid,
+        "{}",
+        refusal.message
+    );
     assert_eq!(
         refusal.message,
         "[onchain.ausdc] token needs aomi:package 1.1, and engine ^1.0 admits 1.0: write engine = \"^1.1\""
@@ -292,7 +353,7 @@ write = ["supply"]
     );
     assert!(with("name = \"Pool {x}\"").contains("without braces"));
     assert!(token("\"acme/tokens\"").contains("a reference is \"aomi/tokens\""));
-    assert!(token("{ symbol = \"US DC\", name = \"x\", decimals = 6 }").contains("no spaces"));
+    assert!(token("{ symbol = \"US DC\", name = \"x\", decimals = 6 }").contains("ASCII"));
     assert!(
         token("{ symbol = \"USDCUSDCUSDCUSDCX\", name = \"x\", decimals = 6 }").contains("1 to 16")
     );
@@ -401,11 +462,9 @@ fn amounts_bind_where_both_exist() {
     );
     assert!(pool("asset = \"amount\"").contains("no write or read has an integer asset"));
     assert!(pool("ltv = \"user\"").contains("no write or read"));
-    // A read's output binds to a read's address input.
-    let text = format!(
-        "{HEAD}[onchain.pool]\naddress = {{ base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }}\n[onchain.pool.amounts]\n\"result.totalDebtBase\" = \"user\"\n[onchain.pool.title]\ngetUserAccountData = \"Owe {{result.totalDebtBase}} {{user}}\"\n"
-    );
-    pack(&[("aomi.toml", &text)]).unwrap();
+    // A read's output binds to a read's address input or output.
+    router("[onchain.router.amounts]\n\"result.0\" = \"token\"\n").unwrap();
+    router("[onchain.router.amounts]\n\"result.0\" = \"result.1\"\n").unwrap();
 }
 
 #[test]
@@ -542,10 +601,14 @@ fn solana_instructions_and_accounts_render() {
 
     let ticket = json!({ "stateAddress": STATE, "beneficiary": STATE, "lamportsAmount": 250_000_000u64, "createdEpoch": 1 });
     let shown = staking
-        .display_account("TicketAccountData", &ticket, &Host)
+        .display_account("TicketAccountData", TICKET, &ticket, &Host)
         .unwrap();
     assert_eq!(shown.title.as_deref(), Some("Check ticket for 0.25 SOL"));
-    assert!(staking.display_account("Nothing", &ticket, &Host).is_none());
+    assert!(
+        staking
+            .display_account("Nothing", TICKET, &ticket, &Host)
+            .is_none()
+    );
 }
 
 #[test]
@@ -579,7 +642,7 @@ fn solana_rules_are_checked() {
 mod tool {
     use aomi_sdk::bindings::aomi::package::types::ToolDef;
     use aomi_sdk::{Ctx, Outcome, Result, Tool};
-    use aomi_spec::display::{Chip, ToolDisplay, check_tool, tool_display};
+    use aomi_spec::display::{Chip, ToolDisplay, ToolOutcome, check_tool, tool_display};
     use serde::Deserialize;
     use serde_json::{Value, json};
 
@@ -647,25 +710,24 @@ mod tool {
             title: Some(title.into()),
             icon: None,
             group: Some("wallet".into()),
+            writes: false,
         };
         check_tool(&schema, &display).unwrap();
         let args = json!({ "chain_id": 8453, "token_in": super::BASE_USDC, "token_out": super::BASE_USDC, "amount_in": "2" });
         let out = json!({ "amount_out": "1990000" });
-        let shown = tool_display(
-            &schema,
-            Some(title),
-            &args,
-            Some(&out),
-            "8453",
-            &super::Host,
-        );
+        let data = ToolOutcome::Data(&out);
+        let shown = tool_display(&schema, &display, &args, data, "8453", &super::Host);
         assert_eq!(shown.title.as_deref(), Some("Swap 2 USDC for USDC"));
         assert!(matches!(&shown.chips[0], Chip::Amount { amount, .. } if amount == "2"));
-        let got = "Got {result.amount_out} {token_out}";
-        let shown = tool_display(&schema, Some(got), &args, Some(&out), "8453", &super::Host);
+        let got = ToolDisplay {
+            title: Some("Got {result.amount_out} {token_out}".into()),
+            ..display.clone()
+        };
+        let shown = tool_display(&schema, &got, &args, data, "8453", &super::Host);
         assert_eq!(shown.title.as_deref(), Some("Got 1.99 USDC"));
         // Without its result the title does not render; the chips do.
-        let shown = tool_display(&schema, Some(got), &args, None, "8453", &super::Host);
+        let pending = ToolOutcome::Pending;
+        let shown = tool_display(&schema, &got, &args, pending, "8453", &super::Host);
         assert_eq!((shown.title, shown.chips.len()), (None, 1));
 
         // The provider never sees x-aomi.
@@ -679,5 +741,414 @@ mod tool {
             },
         );
         assert!(refused.unwrap_err().contains("bound to no token"));
+    }
+}
+
+/// RV-SDK's blockers (notes/unified-packages/trace/REVIEW-RV-SDK.md), each
+/// red on 8.1.0 `a5f79ad`.
+mod review {
+    use super::*;
+    use aomi_spec::TokenRegistry;
+
+    #[test]
+    fn a_wallet_or_contract_is_never_a_token_name() {
+        let pool = aave("").unwrap();
+        let data = calldata(
+            "withdraw(address,uint256,address)",
+            vec![address(WALLET), uint(1, 256), address(WALLET)],
+        );
+        let shown = pool.descriptor().unwrap().contracts["pool"]
+            .display_call("base", &data, None, &Host)
+            .unwrap();
+        assert_eq!(
+            shown.title.as_deref(),
+            Some("Withdraw 0x1111…1111 to Rabby")
+        );
+    }
+
+    #[test]
+    fn names_and_titles_show_as_written() {
+        let pool = "[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }\nwrite = [\"supply\"]\n";
+        let refusal = refused(&format!("{pool}name = \"Aave\u{202e}loop\"\n"));
+        assert!(refusal.contains("invisible"), "{refusal}");
+        let token = |table: &str| {
+            refused(&format!(
+                "[onchain.coin]\naddress = {{ base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }}\ntoken = {table}\n"
+            ))
+        };
+        assert!(
+            token("{ symbol = \"USD\u{0421}\", name = \"x\", decimals = 6 }").contains("ASCII")
+        );
+        assert!(
+            token("{ symbol = \"X\", name = \"A\u{200b}B\", decimals = 6 }").contains("invisible")
+        );
+        let refusal = refused(&format!(
+            "{pool}[onchain.pool.title]\nsupply = \"Supply\u{2066} {{asset}}\"\n"
+        ));
+        assert!(refusal.contains("invisible"), "{refusal}");
+    }
+
+    #[test]
+    fn two_arguments_alike_are_never_shown() {
+        let refusal = router("[onchain.router.title]\npay = \"Pay {to}\"\n")
+            .err()
+            .unwrap();
+        assert!(
+            refusal.message.contains("names two values"),
+            "{}",
+            refusal.message
+        );
+        let refusal = router("[onchain.router.amounts]\namount = \"to\"\n")
+            .err()
+            .unwrap();
+        assert!(
+            refusal.message.contains("no write or read"),
+            "{}",
+            refusal.message
+        );
+        // The other arguments still show; the repeated ones give no chip.
+        let bundle = router(
+            "[onchain.router.title]\npay = \"Pay {amount} {token}\"\n[onchain.router.amounts]\namount = \"token\"\n",
+        )
+        .unwrap();
+        let router = &bundle.descriptor().unwrap().contracts["router"];
+        let data = calldata(
+            "pay(address,uint256,address,address)",
+            vec![
+                address(WALLET),
+                uint(3_000_000, 256),
+                address(WALLET),
+                address(BASE_USDC),
+            ],
+        );
+        let shown = router.display_call("base", &data, None, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Pay 3 USDC"));
+        assert!(!shown.chips.iter().any(|c| matches!(c, Chip::Wallet { .. })));
+    }
+
+    #[test]
+    fn an_argument_and_an_account_alike_bind_nothing() {
+        // `msol_mint` names an account; an argument of that name would make
+        // both ambiguous: an amount binding to it applies nowhere.
+        let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
+        let instructions = idl["instructions"].as_array_mut().unwrap();
+        let unstake = instructions
+            .iter_mut()
+            .find(|ix| ix["name"] == "liquid_unstake")
+            .unwrap();
+        unstake["args"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "name": "msol_mint", "type": "pubkey" }));
+        let idl = idl.to_string();
+        let solana = |text: &str| {
+            let files = [("aomi.toml", text), ("idl/staking.json", idl.as_str())];
+            pack(&files).err().unwrap().message
+        };
+        let refusal = solana(SOLANA);
+        assert!(
+            refusal.contains("{msol_amount} is a number bound to no token"),
+            "{refusal}"
+        );
+        let text = SOLANA.replace(
+            "Unstake {msol_amount} {msol_mint}",
+            "Unstake to {msol_mint}",
+        );
+        let refusal = solana(&text);
+        assert!(
+            refusal.contains("{msol_mint} names two values"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_chain_without_the_contract_has_no_display() {
+        let pool = aave("").unwrap();
+        let data = calldata(
+            "supply(address,uint256,address,uint16)",
+            vec![
+                address(BASE_USDC),
+                uint(1, 256),
+                address(WALLET),
+                uint(0, 16),
+            ],
+        );
+        let pool = &pool.descriptor().unwrap().contracts["pool"];
+        assert!(pool.display_call("polygon", &data, None, &Host).is_none());
+    }
+
+    #[test]
+    fn solana_keys_compare_exactly_and_the_account_read_is_no_chip() {
+        let bundle = solana(SOLANA, false).unwrap();
+        let staking = &bundle.descriptor().unwrap().contracts["staking"];
+        let other = "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7ad";
+        let ticket = json!({ "stateAddress": STATE, "beneficiary": TICKET, "lamportsAmount": 1, "createdEpoch": 1 });
+        let shown = staking
+            .display_account("TicketAccountData", TICKET, &ticket, &Host)
+            .unwrap();
+        assert!(
+            matches!(&shown.chips[1..], [Chip::Contract { name, .. }] if name == "Marinade state")
+        );
+        // The program itself is no chip; a key differing only in case is.
+        let ticket = json!({ "stateAddress": PROGRAM, "beneficiary": other, "lamportsAmount": 1, "createdEpoch": 1 });
+        let shown = staking
+            .display_account("TicketAccountData", TICKET, &ticket, &Host)
+            .unwrap();
+        assert!(
+            matches!(&shown.chips[1..], [Chip::Contract { name, .. }] if name == "Other program")
+        );
+    }
+
+    #[test]
+    fn engine_ranges_admitting_1_0_take_no_1_1_key() {
+        let engine = |engine: &str, text: &str| {
+            text.replace("engine = \"^1.1\"", &format!("engine = \"{engine}\""))
+        };
+        let refusal = pack(&[("aomi.toml", &engine("^1.0.1", &format!("{HEAD}{POOL}")))])
+            .err()
+            .unwrap();
+        assert_eq!(
+            refusal.code,
+            RejectionCode::EngineInvalid,
+            "{}",
+            refusal.message
+        );
+        let plain = "[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }\nwrite = [\"supply\"]\n";
+        for key in ["account = false\n", "[onchain.pool.amounts]\n"] {
+            let text = engine("^1.0", &format!("{HEAD}{plain}{key}"));
+            let refusal = pack(&[("aomi.toml", &text)]).err().unwrap();
+            assert_eq!(refusal.code, RejectionCode::EngineInvalid, "{key}");
+        }
+        let text = engine(
+            "^1.0",
+            &format!("{HEAD}{plain}[onchain.pool.title]\nsupply = \"Supply {{asset.name}}\"\n"),
+        );
+        assert!(
+            pack(&[("aomi.toml", &text)])
+                .err()
+                .unwrap()
+                .message
+                .contains("^1.1")
+        );
+    }
+
+    #[test]
+    fn a_1_0_release_with_a_write_title_still_opens() {
+        // 1.0 took trailing spaces and counted characters as written.
+        let plain = "[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }\nwrite = [\"supply\", \"withdraw\"]\n[onchain.pool.title]\nsupply = \"Supply {asset} \"\nwithdraw = \"Pay {asset} {to} {asset} {to} {asset} {to}\"\n";
+        let text = format!("{HEAD}{plain}").replace("engine = \"^1.1\"", "engine = \"^1.0\"");
+        let bundle = pack(&[("aomi.toml", &text)]).unwrap();
+        let reopened = Bundle::open(bundle.bytes().to_vec(), &EvaluatorIds).unwrap();
+        let pool = &reopened.descriptor().unwrap().contracts["pool"];
+        let data = calldata(
+            "supply(address,uint256,address,uint16)",
+            vec![
+                address(BASE_USDC),
+                uint(1, 256),
+                address(WALLET),
+                uint(0, 16),
+            ],
+        );
+        let shown = pool.display_call("base", &data, None, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Supply USDC "));
+        // Under ^1.1 both are refused.
+        assert!(pack(&[("aomi.toml", &format!("{HEAD}{plain}"))]).is_err());
+    }
+
+    #[test]
+    fn widths_count_each_placeholder_as_six() {
+        let title = |title: &str| {
+            let text = format!("{HEAD}{POOL}").replace("Supply {amount} {asset}", title);
+            pack(&[("aomi.toml", &text)])
+        };
+        // 36 characters + two placeholders = 48; one more is 49.
+        let fits = format!("Supply {{amount}} {{asset}} {}", "x".repeat(27));
+        assert!(title(&fits).is_ok());
+        let over = title(&format!("{fits}x")).err().unwrap().message;
+        assert!(over.contains("49 wide"), "{over}");
+        // A long source can fit; short placeholders still count six.
+        let long = "Swap {amount} {asset} for {asset} to {onBehalfOf}";
+        assert!(long.chars().count() > 48 && title(long).is_ok());
+    }
+
+    /// The registry: aomi/tokens' USDC on Base.
+    fn registry() -> TokenRegistry {
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
+        let bundle = pack(&[("aomi.toml", text)]).unwrap();
+        TokenRegistry::of(bundle.descriptor().unwrap())
+    }
+
+    #[test]
+    fn token_entries_are_held_against_the_registry() {
+        let registry = registry();
+        // aave's USDC ref has an Ethereum address the registry lacks.
+        let bundle = aave("").unwrap();
+        let refusal = bundle.check_tokens("aomi", &registry).unwrap_err().message;
+        assert!(
+            refusal.contains("has no token at 0xa0b8") && refusal.contains("ethereum"),
+            "{refusal}"
+        );
+        let only_base = format!("{HEAD}{POOL}").replace(
+            "address = { ethereum = \"0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\", base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }",
+            "address = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }",
+        );
+        let bundle = pack(&[("aomi.toml", &only_base)]).unwrap();
+        bundle.check_tokens("aomi", &registry).unwrap();
+        // An own token may not read as a registry token elsewhere.
+        for (symbol, name) in [
+            ("USDC", "Mine"),
+            ("uSDc", "Mine"),
+            ("U5DC", "Mine"),
+            ("MINE", "USD Coin"),
+        ] {
+            let text = only_base.replace(
+                "symbol = \"aUSDC\", name = \"Aave USDC\"",
+                &format!("symbol = \"{symbol}\", name = \"{name}\""),
+            );
+            let bundle = pack(&[("aomi.toml", &text)]).unwrap();
+            let refusal = bundle.check_tokens("acme", &registry).err();
+            let expect = symbol != "U5DC";
+            assert_eq!(refusal.is_some(), expect, "{symbol} {name}");
+        }
+        // Nor declare a registry address as its own.
+        let own = only_base.replace(
+            "token = \"aomi/tokens\"",
+            "token = { symbol = \"USDC\", name = \"Fake\", decimals = 6 }",
+        );
+        let refusal = pack(&[("aomi.toml", &own)])
+            .unwrap()
+            .check_tokens("acme", &registry)
+            .unwrap_err()
+            .message;
+        assert!(
+            refusal.contains("write token = \"aomi/tokens\""),
+            "{refusal}"
+        );
+        // The registry's own release passes against itself.
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.1\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
+        pack(&[("aomi.toml", text)])
+            .unwrap()
+            .check_tokens("local", &registry)
+            .unwrap();
+    }
+
+    #[test]
+    fn one_label_per_address() {
+        let twice = format!(
+            "{POOL}[onchain.other]\naddress = {{ base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }}\n"
+        );
+        let refusal = pack(&[("aomi.toml", &format!("{HEAD}{twice}"))])
+            .err()
+            .unwrap();
+        assert!(
+            refusal.message.contains("one label per contract"),
+            "{}",
+            refusal.message
+        );
+    }
+
+    #[test]
+    fn approval_covers_icon_bytes() {
+        let other = ICON.replace("r=\"9\"", "r=\"8\"");
+        let a = aave("").unwrap().envelope();
+        let b = pack(&[
+            ("aomi.toml", &format!("{HEAD}{POOL}")),
+            ("icons/atoken.svg", &other),
+        ])
+        .unwrap()
+        .envelope();
+        assert_ne!(a.hash(), b.hash());
+        let icons = &a.onchain.as_ref().unwrap().icons;
+        assert_eq!(
+            icons.keys().collect::<Vec<_>>(),
+            ["icons/atoken.svg", "icons/pool.svg"]
+        );
+    }
+
+    #[test]
+    fn every_icon_location_takes_the_static_rule() {
+        let moving = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h1"><animate attributeName="fill" to="red"/></path></svg>"#;
+        let base = format!("{HEAD}{POOL}");
+        let package = base.replace(
+            "version = \"1.0.0\"",
+            "version = \"1.0.0\"\nicon = \"icons/bad.svg\"",
+        );
+        let tool = format!("{base}[tools.swap]\nicon = \"icons/bad.svg\"\n");
+        for text in [
+            package,
+            base.replace("icons/pool.svg", "icons/bad.svg"),
+            base.replace("icons/atoken.svg", "icons/bad.svg"),
+            tool,
+        ] {
+            let refusal = pack(&[("aomi.toml", &text), ("icons/bad.svg", moving)])
+                .err()
+                .unwrap();
+            assert!(
+                refusal.message.contains("<animate> is not allowed"),
+                "{}",
+                refusal.message
+            );
+        }
+        let sized = |size: usize| {
+            let head = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><!--"#;
+            format!(
+                "{head}{}--></svg>",
+                "x".repeat(size - head.len() - "--></svg>".len())
+            )
+        };
+        let token = base.replace("icons/atoken.svg", "icons/big.svg");
+        assert!(pack(&[("aomi.toml", &token), ("icons/big.svg", &sized(8192))]).is_ok());
+        let refusal = pack(&[("aomi.toml", &token), ("icons/big.svg", &sized(8193))])
+            .err()
+            .unwrap();
+        assert!(
+            refusal.message.contains("8 KB for a token icon"),
+            "{}",
+            refusal.message
+        );
+        // A contract icon has the package cap.
+        let contract = base.replace("icons/pool.svg", "icons/big.svg");
+        assert!(pack(&[("aomi.toml", &contract), ("icons/big.svg", &sized(9000))]).is_ok());
+    }
+
+    /// A program whose account names its struct by another name.
+    const MARKET_IDL: &str = r#"{
+  "address": "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+  "metadata": { "name": "market", "version": "0.1.0" },
+  "instructions": [],
+  "accounts": [{ "name": "Market", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8], "type": { "defined": { "name": "MarketState" } } }],
+  "types": [{ "name": "MarketState", "type": { "kind": "struct", "fields": [
+    { "name": "mint", "type": "pubkey" },
+    { "name": "amount", "type": "u64" },
+    { "name": "fee", "type": { "option": "u64" } },
+    { "name": "admin", "type": { "coption": "pubkey" } }
+  ] } }]
+}"#;
+
+    fn market(title: &str) -> Result<Bundle, ReleaseRejection> {
+        let text = format!(
+            "[package]\nname = \"market\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"solana\"]\n[onchain.market]\naddress = {{ solana = \"MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD\" }}\n[onchain.market.title]\nMarket = \"{title}\"\n[onchain.market.amounts]\n\"result.amount\" = \"result.mint\"\n"
+        );
+        pack(&[("aomi.toml", &text), ("idl/market.json", MARKET_IDL)])
+    }
+
+    #[test]
+    fn an_account_type_alias_resolves_as_the_decoder_does() {
+        let bundle = market("Check {result.amount} {result.mint}").unwrap();
+        let program = &bundle.descriptor().unwrap().contracts["market"];
+        let msol = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
+        // `fee` is an absent option: not named, it does not matter.
+        let fields =
+            json!({ "mint": msol, "amount": 2_000_000_000u64, "fee": null, "admin": null });
+        let shown = program
+            .display_account("Market", TICKET, &fields, &Host)
+            .unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Check 2 mSoL…m7So"));
+        // The decoder reads no coption: neither does a title.
+        let refusal = market("Check {result.admin}").err().unwrap().message;
+        assert!(
+            refusal.contains("{result.admin} is coption<pubkey>"),
+            "{refusal}"
+        );
     }
 }

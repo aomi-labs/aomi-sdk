@@ -42,8 +42,6 @@ fn strip_unsupported_provider_schema_keywords(schema: &mut Value, is_root: bool)
             // OpenAI Responses strict-mode tool schemas support `minItems` /
             // `maxItems` for arrays, but reject `uniqueItems`.
             object.remove("uniqueItems");
-            // Display types for the host (CONTRACT.md §17), not the model.
-            object.remove("x-aomi");
             if is_root {
                 // OpenAI strict tool schemas and Anthropic tool schemas reject
                 // top-level composition. Runtime validators enforce these
@@ -145,6 +143,34 @@ enum ChildSchemas {
     List,
     /// Carries no schema (`type`, `description`, `required`, …).
     None,
+}
+
+/// The keyword a tool's display types are under (CONTRACT.md §17).
+const X_AOMI: &str = "x-aomi";
+
+/// The path of the first schema node in `schema`, itself (at `path`)
+/// included, that carries `x-aomi`; only schema nodes are searched, never
+/// property names, examples or defaults.
+pub(crate) fn annotated(schema: &Value, path: &str) -> Option<String> {
+    let object = schema.as_object()?;
+    if object.contains_key(X_AOMI) {
+        return Some(path.to_owned());
+    }
+    object.iter().find_map(|(key, value)| {
+        let at = match path {
+            "" => key.clone(),
+            path => format!("{path}.{key}"),
+        };
+        match child_schema_kind(key) {
+            ChildSchemas::Map => (value.as_object()?.iter())
+                .find_map(|(name, child)| annotated(child, &format!("{at}.{name}"))),
+            ChildSchemas::Direct => annotated(value, &at),
+            ChildSchemas::List => {
+                (value.as_array()?.iter()).find_map(|child| annotated(child, &at))
+            }
+            ChildSchemas::None => None,
+        }
+    })
 }
 
 fn child_schema_kind(key: &str) -> ChildSchemas {
@@ -254,6 +280,9 @@ fn repair_schema_nodes(schema: &mut Value, is_root: bool) {
     let Value::Object(object) = schema else {
         return;
     };
+    // Display types for the host (CONTRACT.md §17), not the model: removed
+    // from schema nodes only, so a property named `x-aomi` stays.
+    object.remove(X_AOMI);
 
     if is_root && !object.contains_key("type") {
         object.insert("type".to_string(), Value::String("object".to_string()));
@@ -472,6 +501,31 @@ fn check_object_nodes(object: &serde_json::Map<String, Value>, path: &str) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_types_leave_schema_nodes_only() {
+        let schema = json!({
+            "type": "object",
+            "x-aomi": { "result": { "type": "object", "properties": {} } },
+            "properties": {
+                "x-aomi": { "type": "string" },
+                "token": { "type": "string", "x-aomi": "token", "examples": [{ "x-aomi": 1 }] }
+            }
+        });
+        assert_eq!(annotated(&schema, ""), Some(String::new()));
+        assert_eq!(
+            annotated(&schema["properties"]["token"], "token"),
+            Some("token".into())
+        );
+        let provider = normalize_tool_schema(schema);
+        assert!(provider["properties"]["x-aomi"].is_object());
+        assert!(provider.get("x-aomi").is_none());
+        assert!(provider["properties"]["token"].get("x-aomi").is_none());
+        assert_eq!(provider["properties"]["token"]["examples"][0]["x-aomi"], 1);
+        // Example data is no schema node.
+        let example = json!({ "type": "string", "examples": [{ "x-aomi": 1 }] });
+        assert_eq!(annotated(&example, ""), None);
+    }
 
     #[test]
     fn the_wallet_arg_is_added_once_and_never_over_a_tool_s_own() {

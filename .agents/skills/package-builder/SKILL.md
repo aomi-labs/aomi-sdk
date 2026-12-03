@@ -93,21 +93,29 @@ Run from the project root. `--package <name>` names a package of the root
    title a person sees in the trace. `aomi build check` lists the gaps in
    `untitled` (doctor warns about writes and reads); leave none.
    - `[onchain.<label>.title] supply = "Supply {amount} {asset}"`, reads too
-     (`getReserveData = "Check {asset} reserve"`; Solana: account types). At
-     most 48 characters, one line, starting with a word.
+     (`getReserveData = "Check {asset} reserve"`; Solana: account types). One
+     line starting with a letter or digit, at most 48 wide: characters, each
+     placeholder counted as 6 (`Swap {amount_in} {token_in} for {token_out}`
+     is 30).
    - Placeholders name interface values: inputs by name (tuple members
      `{params.loanToken}`, Solana accounts too), `{result.<output>}` on reads
-     only, `{x.name}` for a token's full name, `{chain}`. An address shows as
-     wallet, vouched token, named contract or short address; an integer only
-     when `[onchain.<label>.amounts] amount = "asset"` (or `"native"`) binds
-     it to a token's decimals. Strings, bools and unbound integers are refused.
-   - Name contracts (`name = "Aave pool"`), mark plain Solana accounts
-     `account = true`, tokens `token = "aomi/tokens"` (shared ones) or
-     `token = { symbol, name, decimals, icon }` (the protocol's own).
-     Monochrome SVG icons only. Long lists go in `[package] onchain =
+     and data tools only, `{x.name}` for a vouched token's full name,
+     `{chain}`. An address shows as wallet, vouched token, named contract or
+     short address; an integer only when `[onchain.<label>.amounts] amount =
+     "asset"` (or `"native"`) binds it to a token's decimals. Strings, bools,
+     unbound integers and names two arguments share are refused. A title
+     whose values do not resolve is not shown, so don't count on it.
+   - Name contracts (`name = "Aave pool"`, one label per address), mark plain
+     Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
+     ones; check with `--tokens <aomi/tokens folder>`) or `token = { symbol,
+     name, decimals, icon }` (the protocol's own; ASCII symbol, never one that
+     reads as a registry ticker). Icons: monochrome static SVG shapes, token
+     icons at most 8 KB. Long lists go in `[package] onchain =
      "onchain.toml"` (same schema).
    - Tools: `[tools.<name>] title`, typed by `#[aomi(chain|token = "x"|amount = "x"|wallet)]`
-     under `#[aomi_sdk::fields]`; `{result.<field>}` needs `Tool::result_schema`.
+     under `#[aomi_sdk::fields]`; `{result.<field>}` needs `Tool::result_schema`
+     and no `writes = true`. Amounts are strings (`"0.46"`) or integers, never
+     floats. With two chain fields, every token names its chain.
 8. `aomi build publish [--package <name>] [--agent <name>] [--promote]`
    with a builder key (`AOMI_BUILDER_KEY` or `--key-file`). Then
    `aomi build releases <package|agent> <name>`,
