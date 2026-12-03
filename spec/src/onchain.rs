@@ -688,6 +688,18 @@ impl Descriptor {
         Ok(Self { contracts })
     }
 
+    /// What a new release holds besides what reopening a stored one does:
+    /// every listed write and account type resolves, whatever the engine,
+    /// so signing review can read every instruction's arguments.
+    pub(crate) fn check_new(&self) -> Result<(), String> {
+        for (label, d) in &self.contracts {
+            (d.check_types(true))
+                .and_then(|()| d.check_resolves(true))
+                .map_err(|e| format!("[onchain.{label}] {e}"))?;
+        }
+        Ok(())
+    }
+
     /// The file pack writes, its interfaces in `members`: RFC 8785 JSON, so
     /// the same section always packs to the same file, in B1's format.
     pub(crate) fn bytes(&self, members: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
@@ -1081,8 +1093,8 @@ impl Descriptor {
 
     /// The review of a Solana instruction to program `label` of package
     /// `package`: the title, and its arguments decoded from the IDL with the
-    /// accounts its checks name, or a note that they did not decode. `None`
-    /// for any other instruction.
+    /// accounts its checks name, or their raw bytes with a note that they
+    /// did not decode. `None` for any other instruction.
     pub fn review_ix(
         &self,
         package: &str,
@@ -1122,7 +1134,10 @@ impl Descriptor {
         }
         let mut details = format!("{label}.{}({})", write.name, shown.join(", "));
         if decoded.is_none() {
-            details += "; arguments not decoded";
+            // Never drop what did not decode: show its bytes.
+            let at = (write.selector.len() - 2) / 2;
+            let raw = hex::encode(data.get(at..).unwrap_or_default());
+            details += &format!("; arguments not decoded, raw 0x{raw}");
         } else if integers {
             details += "; integers in base units";
         }
@@ -1286,19 +1301,44 @@ impl Deployment {
         current.then_some(shown)
     }
 
-    /// The writes the release check holds to resolving under `grammar`:
-    /// all under 1.1; under 1.0 (which never checked) the titled ones.
-    fn checked(&self, grammar: Grammar) -> impl Iterator<Item = &Write> {
-        (self.writes.iter()).filter(move |w| grammar == Grammar::V1_1 || w.title.is_some())
+    /// The writes a check holds to resolving: with `all` every one, else
+    /// (reopening a stored 1.0 release, which never checked) the titled
+    /// ones.
+    fn checked(&self, all: bool) -> impl Iterator<Item = &Write> {
+        (self.writes.iter()).filter(move |w| all || w.title.is_some())
     }
 
-    /// Every write and account type the release check holds to resolving
-    /// under `grammar` does (1.0 has no account titles).
-    fn check_resolves(&self, grammar: Grammar) -> Result<(), String> {
-        for write in self.checked(grammar) {
+    /// The account types a check holds to resolving: with `all` every one,
+    /// else none (1.0 has no account titles).
+    fn checked_accounts(&self, all: bool) -> impl Iterator<Item = &Value> {
+        self.accounts.iter().filter(move |_| all)
+    }
+
+    /// Every reference a checked instruction's or account type's value can
+    /// reach resolves, titled or not, as the decoder and display read it.
+    fn check_types(&self, all: bool) -> Result<(), String> {
+        if self.family != Family::Svm {
+            return Ok(());
+        }
+        for write in self.checked(all) {
+            for arg in &write.args {
+                aomi_idl::check_type(&self.types, &arg["type"])
+                    .map_err(|e| format!("write {}: {}: {e}", write.name, arg["name"]))?;
+            }
+        }
+        for account in self.checked_accounts(all) {
+            aomi_idl::check_type(&self.types, &account["type"])
+                .map_err(|e| format!("account {}: {e}", account["name"]))?;
+        }
+        Ok(())
+    }
+
+    /// Every checked write and account type resolves to a view.
+    fn check_resolves(&self, all: bool) -> Result<(), String> {
+        for write in self.checked(all) {
             self.write_view(write)?;
         }
-        for account in self.accounts.iter().filter(|_| grammar == Grammar::V1_1) {
+        for account in self.checked_accounts(all) {
             self.account_view(account)?;
         }
         Ok(())
@@ -1865,31 +1905,16 @@ impl Deployment {
                 ));
             }
         }
-        // Every reference a listed instruction's or account type's value
-        // can reach resolves, titled or not, as the decoder and display
-        // read it. 1.0 never checked: there only a titled write's must, so
-        // a 1.0 release keeps opening past an instruction it never shows.
-        if family == Family::Svm {
-            let types = &deployment.types;
-            for write in deployment.checked(grammar) {
-                for arg in &write.args {
-                    aomi_idl::check_type(types, &arg["type"])
-                        .map_err(|e| format!("write {}: {}: {e}", write.name, arg["name"]))?;
-                }
-            }
-            for account in deployment
-                .accounts
-                .iter()
-                .filter(|_| grammar == Grammar::V1_1)
-            {
-                aomi_idl::check_type(types, &account["type"])
-                    .map_err(|e| format!("account {}: {e}", account["name"]))?;
-            }
-        }
+        // Every listed instruction and account type resolves. 1.0 never
+        // checked: reopening a stored 1.0 release holds only its titled
+        // writes to it, so it keeps opening past an instruction it never
+        // shows. A new release holds every one ([`Descriptor::check_new`]).
+        let all = grammar == Grammar::V1_1;
+        deployment.check_types(all)?;
         if !contract.title.is_empty() || !contract.amounts.is_empty() {
             deployment.compile_titles(&contract.title, &path, grammar)?;
         }
-        deployment.check_resolves(grammar)?;
+        deployment.check_resolves(all)?;
         Ok(deployment)
     }
 
@@ -2001,14 +2026,15 @@ impl Deployment {
             });
             Ok::<_, String>(())
         };
-        for write in self.checked(grammar) {
+        let all = grammar == Grammar::V1_1;
+        for write in self.checked(all) {
             let view = self.write_view(write)?;
             check(&write.name, &view, write.title.as_ref())?;
         }
         for (i, read) in self.reads.iter().enumerate() {
             check(name(read), &self.read_view(i), self.read_titles.get(read))?;
         }
-        for account in self.accounts.iter().filter(|_| grammar == Grammar::V1_1) {
+        for account in self.checked_accounts(all) {
             let view = self.account_view(account)?;
             let account = account["name"].as_str().unwrap_or_default();
             check(account, &view, self.read_titles.get(account))?;
