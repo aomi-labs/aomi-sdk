@@ -76,7 +76,11 @@ Run from the project root. `--package <name>` names a package of the root
      `{chain}`. An address shows as wallet, vouched token, named contract or
      short address; an integer only when `[onchain.<label>.amounts] amount =
      "asset"` (or `"native"`) binds it to a token's decimals. Strings, bools,
-     unbound integers and names two arguments share are refused. A title
+     unbound integers and names two arguments share are refused. Array
+     elements bind element by element: `"amounts[]" = "coins[]"`, or with
+     `tokens = ["dai", "usdc", "usdt"]` on the contract `"amounts[]" =
+     "tokens[]"` and `dx = "tokens[i]"` (Curve); `"swaps[].fromAmount" =
+     "swaps[].sendingAssetId"` (LI.FI). Each non-zero element is a chip. A title
      whose values do not resolve is not shown, so don't count on it.
    - Name contracts (`name = "Aave pool"`, one label per address), mark plain
      Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared

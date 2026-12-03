@@ -74,6 +74,12 @@ pub struct Contract {
     /// `native`. A binding applies to each write and read that has both.
     #[serde(default)]
     pub amounts: BTreeMap<String, String>,
+    /// The tokens an array argument's elements are amounts of, in order
+    /// (`["dai", "usdc", "usdt"]`, a Curve pool's coins): `[onchain]` labels
+    /// deployed on each chain of `address`. `amounts` names them as
+    /// `"tokens[]"` (element by element) or `"tokens[<index argument>]"`.
+    #[serde(default)]
+    pub tokens: Vec<String>,
 }
 
 /// The package that names the tokens many packages use; a `token` entry
@@ -394,6 +400,9 @@ pub struct Deployment {
     /// As written in `amounts`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub amounts: BTreeMap<String, String>,
+    /// `tokens` as addresses, by chain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tokens: BTreeMap<String, Vec<String>>,
     /// The titles of reads, by canonical signature (EVM) or account type
     /// (Solana), as written in `title`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1143,6 +1152,7 @@ impl Deployment {
     }
 
     fn bind(&self, fields: &mut Fields) {
+        fields.listed = !self.tokens.is_empty();
         for (key, target) in &self.amounts {
             fields.bind(key, target);
         }
@@ -1173,7 +1183,12 @@ impl Deployment {
         chips: bool,
     ) -> Display {
         let template = title.and_then(|t| Template::stored(t, fields));
-        let call = Call::new(fields, inputs, outputs, chain, excluded, lookup);
+        let listed = self
+            .tokens
+            .get(chain)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let call = Call::new(fields, inputs, outputs, chain, excluded, listed, lookup);
         match chips {
             true => call.display(template.as_ref()),
             false => Display {
@@ -1540,8 +1555,22 @@ impl Deployment {
             token: None,
             account: contract.account,
             amounts: contract.amounts.clone(),
+            tokens: BTreeMap::new(),
             read_titles: BTreeMap::new(),
         };
+        for chain in contract.address.keys() {
+            let mut list = Vec::new();
+            for token in &contract.tokens {
+                let at =
+                    (onchain.get(token).and_then(|t| t.address.get(chain))).ok_or_else(|| {
+                        format!("tokens: {token} is no [onchain] label with an address on {chain}")
+                    })?;
+                list.push(checked_address(family, at)?);
+            }
+            if !list.is_empty() {
+                deployment.tokens.insert(chain.clone(), list);
+            }
+        }
         deployment.token = (contract.token.as_ref())
             .map(|token| deployment.compile_token(label, token, onchain))
             .transpose()?;
@@ -1559,6 +1588,7 @@ impl Deployment {
                 && contract.token.is_none()
                 && contract.title.is_empty()
                 && contract.amounts.is_empty()
+                && contract.tokens.is_empty()
                 && contract.approval_spender == Approvals::default();
             if !plain {
                 return Err(format!(
@@ -1769,12 +1799,23 @@ fn evm_fields(inputs: &[Value], outputs: Option<&[Value]>) -> Fields {
 
 fn evm_slots(params: &[Value], parent: &Key, fields: &mut Fields) {
     let names: Vec<String> = (0..params.len()).map(|i| arg(params, i)).collect();
-    for name in repeated(names.iter().map(String::as_str)) {
+    let repeated = repeated(names.iter().map(String::as_str));
+    for name in &repeated {
         fields.ambiguous(parent.join(name));
     }
     for (param, name) in params.iter().zip(&names) {
-        let key = parent.join(name);
-        let ty = param["type"].as_str().unwrap_or_default();
+        if repeated.contains(&name.as_str()) {
+            continue;
+        }
+        let declared = param["type"].as_str().unwrap_or_default();
+        // An array's elements are `<name>[]`, one array deep.
+        let (key, ty) = match declared.strip_suffix(']').and_then(|t| t.rsplit_once('[')) {
+            None => (parent.join(name), declared),
+            Some((element, _)) if !element.ends_with(']') && !parent.path.contains("[]") => {
+                (parent.join(&format!("{name}[]")), element)
+            }
+            Some(_) => continue,
+        };
         if ty == "tuple" {
             let members = param["components"].as_array().map(Vec::as_slice);
             evm_slots(members.unwrap_or_default(), &key, fields);
@@ -1788,13 +1829,14 @@ fn evm_slots(params: &[Value], parent: &Key, fields: &mut Fields) {
                     max: U256::MAX >> (256 - bits),
                 },
                 Some(Err(_)) if ty == "uint" => show::Kind::Uint { max: U256::MAX },
+                _ if ty.starts_with("int") => show::Kind::Int,
                 _ => show::Kind::Other,
             },
         };
         let role = (kind == show::Kind::Address).then_some(Role::Address);
         fields.push(show::Slot {
             key,
-            declared: ty.to_owned(),
+            declared: declared.to_owned(),
             kind,
             role,
         });
@@ -1830,18 +1872,29 @@ fn svm_fields(args: &[Value], accounts: &[String], types: &[Value]) -> Fields {
 /// the wrapper it reads (`option`) is looked through. The declared type is
 /// as written (`option<pubkey>`).
 fn svm_members(members: &[Value], parent: &Key, types: &[Value], fields: &mut Fields, depth: u8) {
-    for name in repeated(members.iter().filter_map(|m| m["name"].as_str())) {
+    let repeated = repeated(members.iter().filter_map(|m| m["name"].as_str()));
+    for name in &repeated {
         fields.ambiguous(parent.join(name));
     }
-    for field in members {
-        let Some(name) = field["name"].as_str() else {
-            continue;
-        };
-        let key = parent.join(name);
-        let mut ty = aomi_idl::resolve(types, &field["type"]);
+    // A type as the decoder reads it, through `defined` and `option`.
+    fn read<'a>(types: &'a [Value], ty: &'a Value) -> &'a Value {
+        let mut ty = aomi_idl::resolve(types, ty);
         while let Some(inner) = ty.get("option") {
             ty = aomi_idl::resolve(types, inner);
         }
+        ty
+    }
+    for field in members {
+        let Some(name) = field["name"].as_str().filter(|n| !repeated.contains(n)) else {
+            continue;
+        };
+        let ty = read(types, &field["type"]);
+        // A `vec` or `array`'s elements are `<name>[]`, one array deep.
+        let (key, ty) = match ty.get("vec").or_else(|| ty["array"].get(0)) {
+            None => (parent.join(name), ty),
+            Some(_) if parent.path.contains("[]") => continue,
+            Some(element) => (parent.join(&format!("{name}[]")), read(types, element)),
+        };
         if ty.get("kind").is_some() || ty.get("defined").is_some() {
             if let Some(members) = ty["fields"].as_array().filter(|_| depth < 4) {
                 svm_members(members, &key, types, fields, depth + 1);
@@ -1857,6 +1910,7 @@ fn svm_members(members: &[Value], parent: &Key, types: &[Value], fields: &mut Fi
                     max: U256::MAX >> (256 - bits),
                 }
             }
+            "i8" | "i16" | "i32" | "i64" | "i128" => show::Kind::Int,
             _ => show::Kind::Other,
         };
         let role = (kind == show::Kind::Address).then_some(Role::Address);

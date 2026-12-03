@@ -143,6 +143,8 @@ pub(crate) enum Kind {
     Uint {
         max: U256,
     },
+    /// A signed integer: an index, never an amount.
+    Int,
     /// A JSON number of a tool, which may have lost digits.
     Number,
     Text,
@@ -252,6 +254,9 @@ pub(crate) struct Fields {
     pub ambiguous: Vec<Key>,
     /// A tool: `{chain}` is its chain field.
     pub tool: bool,
+    /// Its contract lists `tokens`, which `tokens[]` and `tokens[<index>]`
+    /// name.
+    pub listed: bool,
 }
 
 impl Fields {
@@ -295,11 +300,34 @@ impl Fields {
         chains.next().filter(|_| chains.next().is_none())
     }
 
-    /// Binds integer `key` to the token at `target` ([`NATIVE`] or an address
-    /// value): `[onchain.<label>.amounts]`. Returns whether it applies here:
-    /// both exist, unambiguous, with those types.
+    /// Binds integer `key` to the token at `target`: `[onchain.<label>.amounts]`.
+    /// A single integer to [`NATIVE`], an address value, or
+    /// `tokens[<integer value>]` (the listed token it indexes); an array's
+    /// elements (`amounts[]`, `swaps[].amount`) element by element to an
+    /// array of addresses (`coins[]`, `swaps[].token`) or `tokens[]`.
+    /// Returns whether it applies here: both exist, unambiguous, with those
+    /// types, and `tokens` only where no value has that name.
     pub(crate) fn bind(&mut self, key: &str, target: &str) -> bool {
-        let token = target == NATIVE || self.slot(target).is_some_and(|s| s.kind == Kind::Address);
+        let array = key.contains("[]");
+        let listed =
+            self.listed && self.slot("tokens").is_none() && self.slot("tokens[]").is_none();
+        let token = match target
+            .strip_prefix("tokens[")
+            .and_then(|t| t.strip_suffix(']'))
+        {
+            _ if target == NATIVE => !array,
+            Some("") => array && listed,
+            Some(index) => {
+                !array
+                    && listed
+                    && (self.slot(index))
+                        .is_some_and(|s| matches!(s.kind, Kind::Uint { .. } | Kind::Int))
+            }
+            None => {
+                target.contains("[]") == array
+                    && self.slot(target).is_some_and(|s| s.kind == Kind::Address)
+            }
+        };
         match (self.find(&Key::parse(key))).map(|i| &mut self.slots[i]) {
             Some(slot) if token && matches!(slot.kind, Kind::Uint { .. }) => {
                 slot.role = Some(Role::Amount {
@@ -669,6 +697,9 @@ fn placeholder(name: &str, fields: &Fields) -> Result<Part, String> {
     if fields.is_ambiguous(&key) {
         return Err("names two values (two arguments, or an argument and an account)".into());
     }
+    if key.path.contains("[]") {
+        return Err("names an array's elements; a title names one value".into());
+    }
     if key.output && !fields.outputs {
         return Err("names an output; only reads have outputs (and tools that return data)".into());
     }
@@ -703,9 +734,12 @@ pub(crate) struct Call<'a> {
     /// The call's own addresses (the contract or program called, the
     /// account read): never chips.
     pub excluded: &'a [&'a str],
+    /// The contract's `tokens` on the call's chain.
+    pub listed: &'a [String],
     pub lookup: &'a dyn Lookup,
-    /// Each slot's amount, resolved once for its title text and chip.
-    amounts: Vec<OnceCell<Option<Amount>>>,
+    /// Each slot's amounts (an array's: each non-zero element's), resolved
+    /// once for title text and chips.
+    amounts: Vec<OnceCell<Vec<Amount>>>,
 }
 
 /// What an address is to the person.
@@ -754,6 +788,7 @@ impl<'a> Call<'a> {
         outputs: Option<&'a Value>,
         chain: &'a str,
         excluded: &'a [&'a str],
+        listed: &'a [String],
         lookup: &'a dyn Lookup,
     ) -> Self {
         Self {
@@ -762,6 +797,7 @@ impl<'a> Call<'a> {
             outputs,
             chain,
             excluded,
+            listed,
             lookup,
             amounts: fields.slots.iter().map(|_| OnceCell::new()).collect(),
         }
@@ -786,7 +822,10 @@ impl<'a> Call<'a> {
             false => self.inputs,
         };
         for name in key.path.split('.') {
-            at = at.get(name)?;
+            at = match at {
+                Value::Array(items) => items.get(name.parse::<usize>().ok()?)?,
+                at => at.get(name)?,
+            };
         }
         (!at.is_null()).then_some(at)
     }
@@ -871,9 +910,10 @@ impl<'a> Call<'a> {
                     None => echo(&text),
                 })
             }
-            Role::Amount { .. } => (self.amount(i))
-                .filter(|a| a.scaled)
-                .map(|a| a.shown.clone()),
+            Role::Amount { .. } => match self.amounts(i) {
+                [amount] if amount.scaled => Some(amount.shown.clone()),
+                _ => None,
+            },
             Role::Chain => self.lookup.chain_name(&text()?),
             Role::Wallet => {
                 let (chain, address) = (self.chain_at(slot)?, text()?);
@@ -885,30 +925,62 @@ impl<'a> Call<'a> {
         }
     }
 
-    /// The amount at slot `i`, resolved once.
-    fn amount(&self, i: usize) -> Option<&Amount> {
-        let resolve = || self.resolve(&self.fields.slots[i]);
-        self.amounts[i].get_or_init(resolve).as_ref()
+    /// The amounts at slot `i`, resolved once: one for a single value, each
+    /// non-zero element's for an array's elements.
+    fn amounts(&self, i: usize) -> &[Amount] {
+        let slot = &self.fields.slots[i];
+        let resolve = || match slot.key.path.split_once("[]") {
+            None => self.resolve(slot, None).into_iter().collect(),
+            Some((array, _)) => {
+                let array = Key {
+                    output: slot.key.output,
+                    path: array.to_owned(),
+                };
+                let len = self
+                    .value(&array)
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                (0..len)
+                    .filter_map(|i| self.resolve(slot, Some(i)))
+                    .filter(|a| a.units.as_deref() != Some("0") && a.whole.as_deref() != Some("0"))
+                    .collect()
+            }
+        };
+        self.amounts[i].get_or_init(resolve)
     }
 
     /// The amount at `slot`, with its token: the native coin, the token at
     /// an address (by the host's token facts or decimals), or a symbol the
     /// host vouches for. Base units with unknown decimals stay unscaled;
     /// `units` and `whole` keep the exact quantity wherever it is known.
-    fn resolve(&self, slot: &Slot) -> Option<Amount> {
+    /// `element` is the index of an array's element.
+    fn resolve(&self, slot: &Slot, element: Option<usize>) -> Option<Amount> {
         let Some(Role::Amount { token, raw }) = &slot.role else {
             return None;
         };
-        let text = self.text(&slot.key)?;
-        let (chain, address, facts) = match token.as_str() {
-            NATIVE => {
+        let text = self.text(&at(&slot.key, element)?)?;
+        let listed = |i: usize| {
+            let (chain, address) = (self.chain_of(None)?, self.listed.get(i)?.clone());
+            let facts = self.lookup.token(&chain, &address);
+            Some((chain, Some(address), facts))
+        };
+        let index = token
+            .strip_prefix("tokens[")
+            .and_then(|t| t.strip_suffix(']'));
+        let (chain, address, facts) = match (token.as_str(), index) {
+            (NATIVE, _) => {
                 let chain = self.chain_of(None)?;
                 let facts = self.lookup.native(&chain);
                 (chain, None, facts)
             }
-            token => {
+            (_, Some("")) => listed(element?)?,
+            (_, Some(index)) => listed(self.text(&Key::parse(index))?.parse().ok()?)?,
+            (token, None) => {
                 let target = self.fields.slot(token)?;
-                let (chain, value) = (self.chain_at(target)?, self.text(&target.key)?);
+                let (chain, value) = (
+                    self.chain_at(target)?,
+                    self.text(&at(&target.key, element)?)?,
+                );
                 if looks_like_address(&value) {
                     let facts = self.lookup.token(&chain, &value);
                     (chain, Some(value), facts)
@@ -1031,7 +1103,8 @@ impl<'a> Call<'a> {
     /// their exact quantity); a token chip only when no amount is of it.
     fn chips(&self) -> Vec<Chip> {
         let mut chips: Vec<Chip> = Vec::new();
-        let amounts = (0..self.fields.slots.len()).filter_map(|i| self.amount(i)?.clone().chip());
+        let amounts = (0..self.fields.slots.len())
+            .flat_map(|i| self.amounts(i).iter().cloned().filter_map(Amount::chip));
         let others = (self.fields.slots.iter()).filter_map(|s| self.chip(s));
         for chip in amounts.chain(others) {
             let covered = match &chip {
@@ -1051,6 +1124,19 @@ impl<'a> Call<'a> {
             Chip::Wallet { .. } => 3,
         });
         chips
+    }
+}
+
+/// `key` at an array's element `element` (`amounts[]` at 2 is
+/// `amounts.2`); `None` for an array's elements without one.
+fn at(key: &Key, element: Option<usize>) -> Option<Key> {
+    match (key.path.contains("[]"), element) {
+        (false, _) => Some(key.clone()),
+        (true, Some(i)) => Some(Key {
+            output: key.output,
+            path: key.path.replacen("[]", &format!(".{i}"), 1),
+        }),
+        (true, None) => None,
     }
 }
 
@@ -1276,7 +1362,7 @@ pub fn tool_display(
         ToolOutcome::Data(data) if fields.outputs => Some(data),
         _ => None,
     };
-    let call = Call::new(&fields, args, outputs, chain, &[], lookup);
+    let call = Call::new(&fields, args, outputs, chain, &[], &[], lookup);
     call.display(template.as_ref())
 }
 
@@ -1380,7 +1466,7 @@ mod tests {
 
     fn render(fields: &Fields, title: &str, inputs: Value) -> Display {
         let template = compile(title, fields).unwrap();
-        let call = Call::new(fields, &inputs, None, "base", &[USDC], &Host);
+        let call = Call::new(fields, &inputs, None, "base", &[USDC], &[], &Host);
         call.display(Some(&template))
     }
 

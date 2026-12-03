@@ -395,7 +395,12 @@ the title to the host's fallback.
 **Amounts.** `[onchain.<label>.amounts] <integer> = "<token address argument>"` (or
 `"result.<output>" = …` for a read, or `= "native"` for the chain's coin) binds an integer to a
 token's decimals in every write and read that has both. A binding that applies nowhere is
-refused. A tool binds with `#[aomi(amount = "<token field>")]` (whole tokens, such as `"0.46"`)
+refused. An array's elements are `<arg>[]` (`swaps[].fromAmount` for a member of
+each tuple; one array deep) and bind element by element: `"amounts[]" = "coins[]"` (an array of
+addresses), or `"amounts[]" = "tokens[]"` (the contract's `tokens` list, in order); a single
+integer binds to the listed token an integer argument indexes, `dx = "tokens[i]"`. Each non-zero
+element is a chip; a title never names an array's elements. `tokens[..]` names the list only in
+a function without a value called `tokens`. A tool binds with `#[aomi(amount = "<token field>")]` (whole tokens, such as `"0.46"`)
 or `#[aomi(amount_raw = "<token field>")]` (base units). A tool amount is a string or an integer:
 a JSON number loses digits. A token field's chain is the chain field it names, else the tool's one
 chain field, else the call's; a named chain field without a value shows nothing, never another
@@ -410,6 +415,7 @@ or `native` amount.
 | `icon` | path of a monochrome SVG (icons, below); the package icon when unset |
 | `token = "aomi/tokens"` | a token Aomi's token registry package names; symbol, name, decimals and icon come from there |
 | `token = { symbol, name, decimals, icon?, underlying? }` | a token the package's protocol issues: symbol 1 to 16 ASCII letters, digits or `. _ + $ -`, name at most 40 characters, `decimals` one number or one per chain of `address` (at most 36), `underlying` the label of the token it is a receipt for |
+| `tokens = ["dai", "usdc", "usdt"]` | `[onchain]` labels, each deployed on every chain of `address`: the tokens `amounts` names as `tokens[]` or `tokens[<index>]` (a Curve pool's coins) |
 | `account = true` | Solana: a plain account the agent reads (a market, a state): an address, a name and an icon, no IDL, title or token |
 
 Under 1.1 no two labels share an address on a chain. Whether a declared token shows as a ticker
@@ -457,7 +463,7 @@ Solana keys compare exactly, EVM addresses in any case (chips carry them in lowe
 host adds the chain.
 
 **1.1 keys.** Any key above (`[package] onchain`; `name`, `icon`, `token`, `account`, `amounts`
-on `[onchain]`, even `account = false` or `amounts = {}`; a read's title; a 1.1 placeholder in a
+on `[onchain]`, even `account = false` or `amounts = {}`; `tokens`; a read's title; a 1.1 placeholder in a
 write title; `title`, `icon` or `group` on `[tools]`; `x-aomi` in a tool's schema) needs an engine
 no 1.0 host could run: `^1.1`, not `^1.0` or `^1.0.1`.
 
