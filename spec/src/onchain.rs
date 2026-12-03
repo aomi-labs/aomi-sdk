@@ -2,6 +2,7 @@
 //! each beside its interface file (D3), and the one `descriptor.json` they
 //! compile to at pack time. Everything downstream reads the descriptor.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -417,9 +418,10 @@ pub struct Deployment {
 /// What the display reads of a deployment: each write's, read's and
 /// account type's values with their `amounts` bound, and its title
 /// compiled as stored. Resolved once, at the release check (a stored
-/// deployment: at its first display), and reused by every render.
+/// deployment: at its first display), and reused by every render while
+/// the deployment still reads as it was resolved.
 #[derive(Clone, Debug, Default)]
-struct Resolved(OnceLock<Result<Shown, String>>);
+struct Resolved(OnceLock<Shown>);
 
 /// Built from the deployment, so two deployments alike resolve alike.
 impl PartialEq for Resolved {
@@ -430,12 +432,40 @@ impl PartialEq for Resolved {
 
 impl Eq for Resolved {}
 
+/// Each view with what it was resolved from, found by its function's
+/// identity, never by position: a caller may reorder, drop or edit the
+/// public vectors of the deployment it owns.
 #[derive(Clone, Debug)]
 struct Shown {
-    /// By position in `writes`, `reads` and `accounts`.
-    writes: Vec<View>,
-    reads: Vec<View>,
-    accounts: Vec<View>,
+    /// What every view below was resolved against.
+    basis: Basis,
+    /// By selector (discriminator) and name.
+    writes: Vec<Entry<Write>>,
+    /// By canonical signature: its arguments, outputs and title.
+    reads: Vec<Entry<ReadSource>>,
+    /// By name: its type and title.
+    accounts: Vec<Entry<(Value, Option<String>)>>,
+}
+
+/// A read as its view reads it: signature, arguments, outputs, title.
+type ReadSource = (String, Vec<Value>, Vec<Value>, Option<String>);
+
+/// The deployment-wide fields every view reads.
+#[derive(Clone, Debug)]
+struct Basis {
+    family: Family,
+    types: Vec<Value>,
+    amounts: BTreeMap<String, String>,
+    listed: usize,
+}
+
+/// One view and the entry it was resolved from. Each entry resolves on
+/// its own, so a broken one (a stored release packed before pack checked
+/// every type) hides no other.
+#[derive(Clone, Debug)]
+struct Entry<S> {
+    source: S,
+    view: Result<View, String>,
 }
 
 /// One write's, read's or account type's values and title.
@@ -443,6 +473,30 @@ struct Shown {
 struct View {
     fields: Fields,
     title: Option<Template>,
+}
+
+impl View {
+    /// `fields` and `title` compiled as stored.
+    fn new(fields: Fields, title: Option<&String>) -> Self {
+        Self {
+            title: title.and_then(|t| Template::stored(t, &fields)),
+            fields,
+        }
+    }
+}
+
+/// `entry`'s view while its source is `current`'s; else `fresh`.
+fn cached<'a, S>(
+    entry: Option<&'a Entry<S>>,
+    current: impl FnOnce(&S) -> bool,
+    fresh: impl FnOnce() -> Result<View, String>,
+) -> Result<Cow<'a, View>, String> {
+    match entry {
+        Some(entry) if current(&entry.source) => (entry.view.as_ref())
+            .map(Cow::Borrowed)
+            .map_err(Clone::clone),
+        _ => fresh().map(Cow::Owned),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1143,41 +1197,136 @@ impl Deployment {
         Some((i, decoded))
     }
 
-    /// What the display reads of it, resolved once ([`Resolved`]); an
-    /// error for a Solana type that does not resolve.
-    fn resolved(&self) -> Result<&Shown, String> {
-        let shown = self.resolved.0.get_or_init(|| {
-            let view = |fields: Fields, title: Option<&String>| View {
-                title: title.and_then(|t| Template::stored(t, &fields)),
-                fields,
-            };
-            let writes = (self.writes.iter())
-                .map(|w| {
-                    let fields = self.write_fields(w);
-                    Ok(view(
-                        fields.map_err(|e| format!("write {}: {e}", w.name))?,
-                        w.title.as_ref(),
-                    ))
+    /// The fields every view reads besides its own entry's.
+    fn basis(&self) -> Basis {
+        Basis {
+            family: self.family,
+            types: self.types.clone(),
+            amounts: self.amounts.clone(),
+            listed: self.listed(),
+        }
+    }
+
+    /// What the display reads of it, resolved once ([`Resolved`]); `None`
+    /// when a deployment-wide field changed since, so each view resolves
+    /// afresh.
+    fn shown(&self) -> Option<&Shown> {
+        let shown = self.resolved.0.get_or_init(|| Shown {
+            basis: self.basis(),
+            writes: (self.writes.iter())
+                .map(|w| Entry {
+                    source: w.clone(),
+                    view: self.fresh_write(w),
                 })
-                .collect::<Result<_, String>>()?;
-            let reads = (self.reads.iter().enumerate())
-                .map(|(i, read)| view(self.read_fields(i), self.read_titles.get(read)))
-                .collect();
-            let accounts = (self.accounts.iter())
+                .collect(),
+            reads: (0..self.reads.len())
+                .map(|i| {
+                    let (read, args, outputs, title) = self.read_source(i);
+                    Entry {
+                        view: Ok(self.fresh_read(args, outputs, title)),
+                        source: (
+                            read.clone(),
+                            args.to_vec(),
+                            outputs.to_vec(),
+                            title.cloned(),
+                        ),
+                    }
+                })
+                .collect(),
+            accounts: (self.accounts.iter())
                 .map(|account| {
-                    let title = account["name"]
-                        .as_str()
-                        .and_then(|n| self.read_titles.get(n));
-                    Ok(view(self.account_fields(account)?, title))
+                    let title = self.account_title(account);
+                    Entry {
+                        view: self.fresh_account(account, title),
+                        source: (account.clone(), title.cloned()),
+                    }
                 })
-                .collect::<Result<_, String>>()?;
-            Ok(Shown {
-                writes,
-                reads,
-                accounts,
-            })
+                .collect(),
         });
-        shown.as_ref().map_err(Clone::clone)
+        let current = shown.basis.family == self.family
+            && shown.basis.listed == self.listed()
+            && shown.basis.amounts == self.amounts
+            && shown.basis.types == self.types;
+        current.then_some(shown)
+    }
+
+    /// The writes the release check holds to resolving under `grammar`:
+    /// all under 1.1; under 1.0 (which never checked) the titled ones.
+    fn checked(&self, grammar: Grammar) -> impl Iterator<Item = &Write> {
+        (self.writes.iter()).filter(move |w| grammar == Grammar::V1_1 || w.title.is_some())
+    }
+
+    /// Every write and account type the release check holds to resolving
+    /// under `grammar` does (1.0 has no account titles).
+    fn check_resolves(&self, grammar: Grammar) -> Result<(), String> {
+        for write in self.checked(grammar) {
+            self.write_view(write)?;
+        }
+        for account in self.accounts.iter().filter(|_| grammar == Grammar::V1_1) {
+            self.account_view(account)?;
+        }
+        Ok(())
+    }
+
+    /// The view of `write`: resolved once when it reads as it did then.
+    fn write_view(&self, write: &Write) -> Result<Cow<'_, View>, String> {
+        let entry = self.shown().and_then(|shown| {
+            (shown.writes.iter())
+                .find(|e| e.source.selector == write.selector && e.source.name == write.name)
+        });
+        cached(entry, |source| source == write, || self.fresh_write(write))
+    }
+
+    /// The view of read `i`, by its signature.
+    fn read_view(&self, i: usize) -> Cow<'_, View> {
+        let (read, args, outputs, title) = self.read_source(i);
+        let entry =
+            (self.shown()).and_then(|shown| shown.reads.iter().find(|e| e.source.0 == *read));
+        let current = |(_, a, o, t): &ReadSource| a == args && o == outputs && t.as_ref() == title;
+        let fresh = || self.fresh_read(args, outputs, title);
+        cached(entry, current, || Ok(fresh())).unwrap_or_else(|_| Cow::Owned(fresh()))
+    }
+
+    /// The view of `account`, an entry of `accounts`, by its name.
+    fn account_view(&self, account: &Value) -> Result<Cow<'_, View>, String> {
+        let title = self.account_title(account);
+        let entry = self.shown().and_then(|shown| {
+            (shown.accounts.iter()).find(|e| e.source.0["name"] == account["name"])
+        });
+        let current = |(a, t): &(Value, Option<String>)| a == account && t.as_ref() == title;
+        cached(entry, current, || self.fresh_account(account, title))
+    }
+
+    fn fresh_write(&self, write: &Write) -> Result<View, String> {
+        let fields = self
+            .write_fields(write)
+            .map_err(|e| format!("write {}: {e}", write.name))?;
+        Ok(View::new(fields, write.title.as_ref()))
+    }
+
+    /// Read `i` as its view reads it: signature, arguments, outputs, title.
+    fn read_source(&self, i: usize) -> (&String, &[Value], &[Value], Option<&String>) {
+        let read = &self.reads[i];
+        let args = self.read_args.get(i).map(Vec::as_slice).unwrap_or_default();
+        let outputs = (self.read_outputs.get(i))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        (read, args, outputs, self.read_titles.get(read))
+    }
+
+    fn fresh_read(&self, args: &[Value], outputs: &[Value], title: Option<&String>) -> View {
+        let mut fields = evm_fields(args, Some(outputs));
+        self.bind(&mut fields);
+        View::new(fields, title)
+    }
+
+    /// The read title of `account`, an entry of `accounts`.
+    fn account_title(&self, account: &Value) -> Option<&String> {
+        (account["name"].as_str()).and_then(|n| self.read_titles.get(n))
+    }
+
+    fn fresh_account(&self, account: &Value, title: Option<&String>) -> Result<View, String> {
+        Ok(View::new(self.account_fields(account)?, title))
     }
 
     /// The values of write `write` (Solana: with the instruction's
@@ -1189,19 +1338,6 @@ impl Deployment {
         };
         self.bind(&mut fields);
         Ok(fields)
-    }
-
-    /// The values of read `i`, its amounts bound.
-    fn read_fields(&self, i: usize) -> Fields {
-        let outputs = self
-            .read_outputs
-            .get(i)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let inputs = self.read_args.get(i).map(Vec::as_slice).unwrap_or_default();
-        let mut fields = evm_fields(inputs, Some(outputs));
-        self.bind(&mut fields);
-        fields
     }
 
     /// The values of `account`, an entry of `accounts`, as `result.*`.
@@ -1226,8 +1362,13 @@ impl Deployment {
         Ok(fields)
     }
 
+    /// How many tokens `tokens` lists (as many on each chain).
+    fn listed(&self) -> usize {
+        self.tokens.values().next().map_or(0, Vec::len)
+    }
+
     fn bind(&self, fields: &mut Fields) {
-        fields.listed = self.tokens.values().next().map_or(0, Vec::len);
+        fields.listed = self.listed();
         for (key, target) in &self.amounts {
             fields.bind(key, target);
         }
@@ -1290,9 +1431,10 @@ impl Deployment {
         chips: bool,
     ) -> Option<Display> {
         let called = self.address.get(chain)?;
-        let view = &self.resolved().ok()?.writes[i];
-        let inputs = named(values, &self.writes[i].args);
-        Some(self.show(chain, view, &inputs, None, &[called], lookup, chips))
+        let write = &self.writes[i];
+        let view = self.write_view(write).ok()?;
+        let inputs = named(values, &write.args);
+        Some(self.show(chain, &view, &inputs, None, &[called], lookup, chips))
     }
 
     /// The display of an EVM call to it on `chain`: the write or read
@@ -1330,7 +1472,7 @@ impl Deployment {
         let outputs = output.and_then(|o| Some(named(&decode_params(params, o)?, params)));
         Some(self.show(
             chain,
-            &self.resolved().ok()?.reads[i],
+            &self.read_view(i),
             &inputs,
             outputs.as_ref(),
             &[called],
@@ -1357,9 +1499,9 @@ impl Deployment {
             inputs.insert(name.clone(), value.clone());
         }
         let (chain, program) = self.program()?;
-        let view = &self.resolved().ok()?.writes[i];
+        let view = self.write_view(&self.writes[i]).ok()?;
         let inputs = Value::Object(inputs);
-        Some(self.show(chain, view, &inputs, None, &[program], lookup, chips))
+        Some(self.show(chain, &view, &inputs, None, &[program], lookup, chips))
     }
 
     /// A Solana program's chain and address, as it is deployed: never a
@@ -1395,11 +1537,11 @@ impl Deployment {
         lookup: &dyn Lookup,
     ) -> Option<Display> {
         let (chain, program) = self.program()?;
-        let at = (self.accounts.iter()).position(|a| a["name"] == account)?;
-        let view = &self.resolved().ok()?.accounts[at];
+        let found = (self.accounts.iter()).find(|a| a["name"] == account)?;
+        let view = self.account_view(found).ok()?;
         Some(self.show(
             chain,
-            view,
+            &view,
             &Value::Null,
             Some(fields),
             &[address, program],
@@ -1662,16 +1804,21 @@ impl Deployment {
         }
         // Every reference a listed instruction's or account type's value
         // can reach resolves, titled or not, as the decoder and display
-        // read it.
+        // read it. 1.0 never checked: there only a titled write's must, so
+        // a 1.0 release keeps opening past an instruction it never shows.
         if family == Family::Svm {
             let types = &deployment.types;
-            for write in &deployment.writes {
+            for write in deployment.checked(grammar) {
                 for arg in &write.args {
                     aomi_idl::check_type(types, &arg["type"])
                         .map_err(|e| format!("write {}: {}: {e}", write.name, arg["name"]))?;
                 }
             }
-            for account in &deployment.accounts {
+            for account in deployment
+                .accounts
+                .iter()
+                .filter(|_| grammar == Grammar::V1_1)
+            {
                 aomi_idl::check_type(types, &account["type"])
                     .map_err(|e| format!("account {}: {e}", account["name"]))?;
             }
@@ -1679,7 +1826,7 @@ impl Deployment {
         if !contract.title.is_empty() || !contract.amounts.is_empty() {
             deployment.compile_titles(&contract.title, &path, grammar)?;
         }
-        deployment.resolved()?;
+        deployment.check_resolves(grammar)?;
         Ok(deployment)
     }
 
@@ -1776,7 +1923,6 @@ impl Deployment {
             }
         }
         // The titles are all sorted: resolve what the display reads, once.
-        let shown = self.resolved()?;
         let mut unbound: Vec<(&String, &String)> = self.amounts.iter().collect();
         let mut check = |name: &str, view: &View, title: Option<&String>| {
             if let Some(title) = title {
@@ -1792,15 +1938,17 @@ impl Deployment {
             });
             Ok::<_, String>(())
         };
-        for (write, view) in self.writes.iter().zip(&shown.writes) {
-            check(&write.name, view, write.title.as_ref())?;
+        for write in self.checked(grammar) {
+            let view = self.write_view(write)?;
+            check(&write.name, &view, write.title.as_ref())?;
         }
-        for (read, view) in self.reads.iter().zip(&shown.reads) {
-            check(name(read), view, self.read_titles.get(read))?;
+        for (i, read) in self.reads.iter().enumerate() {
+            check(name(read), &self.read_view(i), self.read_titles.get(read))?;
         }
-        for (account, view) in self.accounts.iter().zip(&shown.accounts) {
+        for account in self.accounts.iter().filter(|_| grammar == Grammar::V1_1) {
+            let view = self.account_view(account)?;
             let account = account["name"].as_str().unwrap_or_default();
-            check(account, view, self.read_titles.get(account))?;
+            check(account, &view, self.read_titles.get(account))?;
         }
         match unbound.first() {
             Some((key, target)) => Err(format!(
@@ -2482,18 +2630,23 @@ mod tests {
         for d in [&checked, &stored] {
             let first = d.display_call("base", &data, None, &Host).unwrap();
             assert_eq!(first.title.as_deref(), Some("Pay 1.5 USDC"));
-            let resolved = std::ptr::from_ref(d.resolved.0.get().unwrap().as_ref().unwrap());
-            let view = &d.resolved().unwrap().writes[0];
+            let resolved = std::ptr::from_ref(d.resolved.0.get().unwrap());
+            let view = d.write_view(&d.writes[0]).unwrap();
+            assert!(matches!(view, Cow::Borrowed(_)), "the resolved view");
             assert!(matches!(
                 view.fields.slot("amount").and_then(|s| s.role.as_ref()),
                 Some(Role::Amount { .. })
             ));
             d.display_call("base", &data, None, &Host).unwrap();
-            assert!(
-                std::ptr::eq(d.resolved().unwrap(), resolved),
-                "resolved once"
-            );
+            assert!(std::ptr::eq(d.shown().unwrap(), resolved), "resolved once");
         }
+        // A deployment-wide field changed since: every view resolves afresh.
+        let mut changed = checked.clone();
+        changed.amounts.clear();
+        assert!(changed.shown().is_none());
+        let view = changed.write_view(&changed.writes[0]).unwrap();
+        assert!(matches!(view, Cow::Owned(_)));
+        assert!(view.fields.slot("amount").unwrap().role.is_none());
         assert_eq!(checked, stored);
     }
 }

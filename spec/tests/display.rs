@@ -2263,3 +2263,195 @@ mod review4 {
         );
     }
 }
+
+mod review5 {
+    use super::*;
+    use aomi_spec::Metadata;
+    use aomi_spec::display::{ToolDisplay, ToolOutcome, ToolView};
+
+    /// C1: a token value that is empty or only spaces is no token: the
+    /// whole title falls back, never "Pay 5".
+    #[test]
+    fn a_blank_token_renders_no_title() {
+        let schema = json!({ "type": "object", "properties": {
+            "chain": { "type": "string", "x-aomi": "chain" },
+            "token": { "type": "string", "x-aomi": "token" },
+            "amount": { "type": "string", "x-aomi": { "amount": "token" } },
+        } });
+        let display = ToolDisplay {
+            title: Some("Pay {amount}".into()),
+            ..ToolDisplay::default()
+        };
+        let view = ToolView::of(&schema, &display).unwrap();
+        for token in ["", " ", "\t", "\u{a0}"] {
+            let args = json!({ "chain": "base", "token": token, "amount": "5" });
+            let shown = view.display(&args, ToolOutcome::Pending, "base", &Host);
+            assert_eq!(shown.title, None, "token {token:?}");
+            let unbound: Vec<Value> = (shown.chips.iter())
+                .map(|c| serde_json::to_value(c).unwrap())
+                .filter(|c| c["kind"] == "unbound")
+                .collect();
+            assert_eq!(unbound.len(), 1, "token {token:?}: {:?}", shown.chips);
+            assert_eq!(unbound[0]["chain"], "base");
+        }
+        // A blank value a placeholder shows itself falls back too.
+        let display = ToolDisplay {
+            title: Some("Pay {amount} {token}".into()),
+            ..ToolDisplay::default()
+        };
+        let view = ToolView::of(&schema, &display).unwrap();
+        for token in ["", "  "] {
+            let args = json!({ "chain": "base", "token": token, "amount": "5" });
+            let shown = view.display(&args, ToolOutcome::Pending, "base", &Host);
+            assert_eq!(shown.title, None, "token {token:?}");
+        }
+        let args = json!({ "chain": "base", "token": BASE_USDC, "amount": "5" });
+        let shown = view.display(&args, ToolOutcome::Pending, "base", &Host);
+        assert_eq!(shown.title.as_deref(), Some("Pay 5 USDC"));
+    }
+
+    fn supply() -> Vec<u8> {
+        calldata(
+            "supply(address,uint256,address,uint16)",
+            vec![
+                address(BASE_USDC),
+                uint(1_500_000, 256),
+                address(WALLET),
+                uint(0, 16),
+            ],
+        )
+    }
+
+    /// R1: a write's title is its function's, wherever the write sits:
+    /// reordering, dropping or editing the owned descriptor's writes never
+    /// puts another write's title on a call.
+    #[test]
+    fn a_title_follows_its_write_not_its_position() {
+        let text = format!("{HEAD}{POOL}")
+            .replace(
+                "write = [\"supply\", \"withdraw\"]",
+                "write = [\"supply\", \"borrow\", \"withdraw\"]",
+            )
+            .replace(
+                "supply = \"Supply {amount} {asset}\"",
+                "supply = \"Supply {amount} {asset}\"\nborrow = \"Borrow {amount} {asset}\"",
+            );
+        let bundle = pack(&[("aomi.toml", &text)]).unwrap_or_else(|e| panic!("{}", e.message));
+        let review = |descriptor: &aomi_spec::Descriptor| {
+            descriptor
+                .review("aave", "pool", "base", &supply(), "0", WALLET, &Host)
+                .unwrap()
+        };
+        let mut descriptor = bundle.metadata().descriptor.unwrap();
+        assert!(
+            review(&descriptor).starts_with("Supply 1.5 USDC\npool.supply("),
+            "{}",
+            review(&descriptor)
+        );
+        let pool = descriptor.contracts.get_mut("pool").unwrap();
+        pool.writes.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(pool.writes[0].name, "borrow");
+        assert!(
+            review(&descriptor).starts_with("Supply 1.5 USDC\npool.supply("),
+            "{}",
+            review(&descriptor)
+        );
+        let pool = &descriptor.contracts["pool"];
+        let shown = pool.display_call("base", &supply(), None, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Supply 1.5 USDC"));
+        // Dropped writes leave the rest their own titles.
+        let pool = descriptor.contracts.get_mut("pool").unwrap();
+        pool.writes.retain(|w| w.name != "borrow");
+        let shown = pool.display_call("base", &supply(), None, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Supply 1.5 USDC"));
+        // An edited title is the one shown.
+        let at = pool.writes.iter().position(|w| w.name == "supply").unwrap();
+        pool.writes[at].title = Some("Lend {amount} {asset}".into());
+        let shown = pool.display_call("base", &supply(), None, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Lend 1.5 USDC"));
+    }
+
+    /// R2: a stored release whose unused instruction or account type names
+    /// a type it does not define (packed before pack checked them) still
+    /// shows its other instructions and accounts.
+    #[test]
+    fn a_broken_sibling_hides_nothing_else() {
+        let bundle = solana(SOLANA, false).unwrap();
+        let mut row = serde_json::to_value(bundle.metadata()).unwrap();
+        let staking = &mut row["descriptor"]["contracts"]["staking"];
+        staking["writes"].as_array_mut().unwrap().push(json!({
+            "name": "legacy", "signature": "legacy", "selector": "0x0102030405060708",
+            "args": [{ "name": "x", "type": { "defined": "Missing" } }],
+            "native_value": false, "checks": [], "accounts": [],
+        }));
+        staking["accounts"].as_array_mut().unwrap().push(json!({
+            "name": "Broken",
+            "type": { "kind": "struct", "fields": [{ "name": "x", "type": { "defined": "Missing" } }] },
+        }));
+        let metadata = Metadata::stored(&row).unwrap();
+        let staking = &metadata.descriptor.as_ref().unwrap().contracts["staking"];
+        let deposit = staking.writes.iter().find(|w| w.name == "deposit").unwrap();
+        let mut data = hex::decode(&deposit.selector[2..]).unwrap();
+        data.extend(1_000_000_000u64.to_le_bytes());
+        let accounts: Vec<String> = (0..deposit.accounts.len())
+            .map(|_| STATE.to_owned())
+            .collect();
+        let shown = staking.display_ix(&accounts, &data, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Stake 1 SOL"));
+        assert!(
+            matches!(&shown.chips[0], Chip::Amount { address: None, amount, units: Some(units), .. }
+                if amount == "1" && units == "1000000000"),
+            "{:?}",
+            shown.chips
+        );
+        let ticket = json!({ "stateAddress": STATE, "beneficiary": STATE, "lamportsAmount": 250_000_000u64, "createdEpoch": 1 });
+        let shown = staking
+            .display_account("TicketAccountData", TICKET, &ticket, &Host)
+            .unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Check ticket for 0.25 SOL"));
+        // The broken instruction itself has no title.
+        let shown = staking.display_ix(&[], &[1, 2, 3, 4, 5, 6, 7, 8, 0], &Host);
+        assert_eq!(shown.and_then(|s| s.title), None);
+    }
+
+    /// R2's class: a 1.0 release whose unused instruction names a type the
+    /// IDL does not define (1.0 never checked) still opens and shows its
+    /// other instructions; a 1.1 package is refused it.
+    #[test]
+    fn a_1_0_release_opens_past_a_broken_instruction() {
+        let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
+        idl["instructions"].as_array_mut().unwrap().push(json!({
+            "name": "legacy", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8],
+            "accounts": [], "args": [{ "name": "x", "type": { "defined": "Missing" } }],
+        }));
+        let idl = idl.to_string();
+        let text = |engine: &str| {
+            format!(
+                "[package]\nname = \"stake\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"{engine}\"\nchains = [\"solana\"]\n[onchain.staking]\naddress = {{ solana = \"{PROGRAM}\" }}\nwrite = [\"deposit\", \"legacy\"]\n[onchain.staking.title]\ndeposit = \"Stake SOL\"\n"
+            )
+        };
+        let packed = |engine: &str| {
+            pack(&[
+                ("aomi.toml", text(engine).as_str()),
+                ("idl/staking.json", idl.as_str()),
+            ])
+        };
+        let refusal = packed("^1.1").err().map(|r| r.message);
+        assert!(
+            refusal.as_deref().is_some_and(|m| m.contains("Missing")),
+            "{refusal:?}"
+        );
+        let bundle = packed("^1.0").unwrap_or_else(|e| panic!("{}", e.message));
+        let reopened = Bundle::open(bundle.bytes().to_vec(), &EvaluatorIds)
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let staking = &reopened.descriptor().unwrap().contracts["staking"];
+        let deposit = staking.writes.iter().find(|w| w.name == "deposit").unwrap();
+        let mut data = hex::decode(&deposit.selector[2..]).unwrap();
+        data.extend(1_000_000_000u64.to_le_bytes());
+        let accounts: Vec<String> = (0..deposit.accounts.len())
+            .map(|_| STATE.to_owned())
+            .collect();
+        let shown = staking.display_ix(&accounts, &data, &Host).unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Stake SOL"));
+    }
+}

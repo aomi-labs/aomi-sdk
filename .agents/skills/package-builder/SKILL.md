@@ -84,7 +84,7 @@ Run from the project root. `--package <name>` names a package of the root
      token when the arrays differ in length at run time); fixed lengths must
      match. `tokens[..]` is the list only when no argument, account or
      output is called `tokens`; the list's order is checked at approval. A
-     title whose values do not resolve (an amount without its token value
+     title whose values do not resolve (an amount whose token value is missing or blank
      included) is not shown, so don't count on it.
    - Name contracts (`name = "Aave pool"`, one label per address), mark plain
      Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
