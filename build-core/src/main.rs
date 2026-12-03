@@ -25,6 +25,7 @@ use std::process::ExitCode;
 use aomi_sandbox::Sandbox;
 use aomi_spec::{
     BuiltBy, Bundle, EvaluatorIds, PackageManifest, Release, ReleaseRejection, RootManifest,
+    TokenRegistry,
 };
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -39,12 +40,18 @@ enum Command {
     /// guard ids name the publisher `local`. A folder keeps the release in
     /// `.aomi-release.json`, which a backend's `--packages-dir` runs it from.
     /// `untitled` lists the tools, writes and skill-named reads without a
-    /// title.
+    /// title. With `--tokens`, its token entries are held against that
+    /// `aomi/tokens` folder or bundle, as publish holds them against the
+    /// live registry.
     Check {
         path: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
         #[arg(long)]
         wasm: Option<PathBuf>,
+        /// The `aomi/tokens` package (folder or bundle) to check token
+        /// entries against.
+        #[arg(long)]
+        tokens: Option<PathBuf>,
     },
     /// Run every fixture case (`fixtures/<case>.json`) of a package folder
     /// on its component in the sandbox, against the recorded HTTP, chain
@@ -180,11 +187,26 @@ impl From<ReleaseRejection> for Refusal {
 impl Command {
     async fn run(self) -> Result<Value, Refusal> {
         match self {
-            Self::Check { path, wasm } => {
-                let bundle = if path.is_dir() {
-                    Bundle::pack(&path, wasm.as_deref(), &EvaluatorIds, &built_by())?
-                } else {
-                    Bundle::from_tar(&read(&path)?, &EvaluatorIds)?
+            Self::Check { path, wasm, tokens } => {
+                let open = |path: &Path, wasm: Option<&Path>| -> Result<Bundle, Refusal> {
+                    Ok(match path.is_dir() {
+                        true => Bundle::pack(path, wasm, &EvaluatorIds, &built_by())?,
+                        false => Bundle::from_tar(&read(path)?, &EvaluatorIds)?,
+                    })
+                };
+                let bundle = open(&path, wasm.as_deref())?;
+                let registry = match &tokens {
+                    Some(tokens) => {
+                        let registry = open(tokens, None)?;
+                        let descriptor = registry.descriptor().ok_or_else(|| {
+                            Refusal::new(
+                                "manifest_invalid",
+                                format!("{} has no [onchain] tokens", tokens.display()),
+                            )
+                        })?;
+                        Some(TokenRegistry::of(descriptor))
+                    }
+                    None => None,
                 };
                 let mut inputs = bundle
                     .manifest()
@@ -204,7 +226,7 @@ impl Command {
                     ));
                 }
                 let sandbox = Sandbox::new().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-                let checked = bundle.check(&sandbox, "local").await?;
+                let checked = bundle.check(&sandbox, "local", registry.as_ref()).await?;
                 if path.is_dir() {
                     let json = serde_json::to_vec(&checked.release)
                         .map_err(|e| Refusal::new("io", e.to_string()))?;

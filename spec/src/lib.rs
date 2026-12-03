@@ -64,7 +64,7 @@ pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSl
 #[cfg(feature = "release")]
 pub use onchain::{
     Approvals, Check, Contract, Decimals, Deployment, Descriptor, Expect, OwnToken, Position,
-    TOKEN_REGISTRY, TokenEntry, TokenOwner, Tokens, Write, is_address,
+    TOKEN_REGISTRY, TokenEntry, TokenOwner, TokenRegistry, Tokens, Write, is_address,
 };
 #[cfg(feature = "release")]
 pub use provenance::{BUNDLE_FORMAT, BuiltBy, PROVENANCE, Provenance};

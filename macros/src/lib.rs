@@ -59,28 +59,26 @@ pub fn fields(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 fn annotate(input: &mut syn::DeriveInput) -> syn::Result<()> {
-    let syn::Data::Struct(data) = &mut input.data else {
+    let syn::Data::Struct(syn::DataStruct {
+        fields: syn::Fields::Named(fields),
+        ..
+    }) = &mut input.data
+    else {
         return Err(syn::Error::new_spanned(
             &input.ident,
             "#[aomi_sdk::fields] goes on a struct with named fields",
         ));
     };
-    for field in data.fields.iter_mut() {
+    for field in fields.named.iter_mut() {
         let mut annotated = false;
-        let mut kept = Vec::new();
-        for attr in std::mem::take(&mut field.attrs) {
-            if !attr.path().is_ident("aomi") {
-                kept.push(attr);
-                continue;
-            }
+        for attr in field.attrs.iter_mut().filter(|a| a.path().is_ident("aomi")) {
             if annotated {
                 return Err(syn::Error::new_spanned(attr, "one #[aomi(..)] per field"));
             }
             annotated = true;
-            let value = x_aomi(&attr)?;
-            kept.push(syn::parse_quote!(#[schemars(extend("x-aomi" = #value))]));
+            let value = x_aomi(attr)?;
+            *attr = syn::parse_quote!(#[schemars(extend("x-aomi" = #value))]);
         }
-        field.attrs = kept;
     }
     Ok(())
 }

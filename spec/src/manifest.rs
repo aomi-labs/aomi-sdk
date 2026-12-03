@@ -11,9 +11,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::display::ToolDisplay;
+use crate::display::{Grammar, ToolDisplay};
 use crate::guards::Catalogue;
-use crate::icon::check_icon;
+use crate::icon::{Icon, check_icon};
 use crate::onchain::{Contract, DESCRIPTOR, Descriptor, TokenEntry};
 use crate::provenance::PROVENANCE;
 use crate::version::{parse_engine, parse_version};
@@ -325,8 +325,9 @@ impl PackageManifest {
         if self.onchain.is_empty() {
             return Ok(None);
         }
+        self.check_features()?;
         let chains = self.chains.as_deref().unwrap_or_default();
-        Descriptor::compile(&self.onchain, chains, members)
+        Descriptor::compile(&self.onchain, chains, members, self.grammar())
             .map(Some)
             .map_err(invalid)
     }
@@ -340,11 +341,12 @@ impl PackageManifest {
             .chain(self.skills.iter().map(|skill| skill.path.as_str()))
             .chain(self.guards.as_deref())
             .chain(self.onchain_file.as_deref())
-            .chain(self.icons())
+            .chain(self.icons().map(|(icon, _)| icon))
     }
 
-    /// The contract, token and tool icons (CONTRACT.md §17).
-    fn icons(&self) -> impl Iterator<Item = &str> {
+    /// The contract, token and tool icons (CONTRACT.md §17), each with its
+    /// role.
+    fn icons(&self) -> impl Iterator<Item = (&str, Icon)> {
         fn own(c: &Contract) -> Option<&str> {
             match &c.token {
                 Some(TokenEntry::Own(own)) => own.icon.as_deref(),
@@ -352,44 +354,89 @@ impl PackageManifest {
             }
         }
         (self.onchain.values())
-            .flat_map(move |c| c.icon.as_deref().into_iter().chain(own(c)))
-            .chain(self.config.tools.values().filter_map(|t| t.icon.as_deref()))
+            .flat_map(|c| {
+                let contract = c.icon.as_deref().map(|icon| (icon, Icon::Mark));
+                contract
+                    .into_iter()
+                    .chain(own(c).map(|icon| (icon, Icon::Token)))
+            })
+            .chain(
+                (self.config.tools.values()).filter_map(|t| Some((t.icon.as_deref()?, Icon::Mark))),
+            )
     }
 
-    /// `[tools.<short>]` title, icon and group.
+    /// `[tools.<short>]` title, icon, group and `writes = true`.
     pub fn tool_display(&self, short: &str) -> ToolDisplay {
         let tool = self.config.tools.get(short);
         ToolDisplay {
             title: tool.and_then(|t| t.title.clone()),
             icon: tool.and_then(|t| t.icon.clone()),
             group: tool.and_then(|t| t.group.clone()),
+            writes: tool.is_some_and(|t| t.writes == Some(true)),
         }
     }
 
-    /// The first key `aomi:package` 1.0 does not have (CONTRACT.md §17).
+    /// The title grammar of `engine`: 1.0's while a 1.0 host could run the
+    /// release.
+    pub(crate) fn grammar(&self) -> Grammar {
+        match crate::version::admits_below(&self.engine, &semver::Version::new(1, 1, 0)) {
+            true => Grammar::V1_0,
+            false => Grammar::V1_1,
+        }
+    }
+
+    /// The first key `aomi:package` 1.0 does not have, as written
+    /// (CONTRACT.md §17): even `account = false` or `amounts = {}`.
     fn display_key(&self) -> Option<String> {
         if self.onchain_file.is_some() {
             return Some("[package] onchain".into());
         }
-        for (label, c) in &self.onchain {
-            let key = [
-                (c.name.is_some(), "name"),
-                (c.icon.is_some(), "icon"),
-                (c.token.is_some(), "token"),
-                (c.account, "account"),
-                (!c.amounts.is_empty(), "amounts"),
-                (
-                    c.title.keys().any(|t| !c.write.contains(t)),
-                    "title of a read",
-                ),
-            ];
-            if let Some((_, key)) = key.into_iter().find(|(used, _)| *used) {
+        let sections = |key: &str| self.json[key].as_object().into_iter().flatten();
+        for (label, section) in sections("onchain") {
+            let key = ["name", "icon", "token", "account", "amounts"]
+                .into_iter()
+                .find(|key| section.get(key).is_some());
+            if let Some(key) = key {
                 return Some(format!("[onchain.{label}] {key}"));
             }
         }
-        (self.config.tools.iter())
-            .find(|(_, t)| t.title.is_some() || t.icon.is_some() || t.group.is_some())
-            .map(|(name, _)| format!("[tools.{name}] title, icon or group"))
+        for (label, c) in &self.onchain {
+            if let Some(read) = c.title.keys().find(|t| !c.write.contains(t)) {
+                return Some(format!("[onchain.{label}] title of a read, {read}"));
+            }
+        }
+        for (name, section) in sections("tools") {
+            if let Some(key) = ["title", "icon", "group"]
+                .into_iter()
+                .find(|key| section.get(key).is_some())
+            {
+                return Some(format!("[tools.{name}] {key}"));
+            }
+        }
+        None
+    }
+
+    /// No 1.1 key under an engine a 1.0 host could run.
+    fn check_features(&self) -> Result<(), ReleaseRejection> {
+        match self
+            .display_key()
+            .filter(|_| self.grammar() == Grammar::V1_0)
+        {
+            Some(key) => Err(self.needs_1_1(&key)),
+            None => Ok(()),
+        }
+    }
+
+    /// The refusal of a 1.1 feature, `key`, under an engine a 1.0 host
+    /// could run.
+    pub(crate) fn needs_1_1(&self, key: &str) -> ReleaseRejection {
+        ReleaseRejection::new(
+            RejectionCode::EngineInvalid,
+            format!(
+                "{key} needs aomi:package 1.1, and engine {} admits 1.0: write engine = \"^1.1\"",
+                self.engine_text
+            ),
+        )
     }
 
     /// What a release packed or published now must say: `engine`, not an
@@ -428,17 +475,7 @@ impl PackageManifest {
         // The imports are held against `engine` when the component is
         // checked; opening needs only that this host serves the range.
         crate::version::check_engine(&self.engine, &self.engine_text, &[])?;
-        if let Some(key) = self.display_key()
-            && self.engine.matches(&semver::Version::new(1, 0, 0))
-        {
-            return Err(ReleaseRejection::new(
-                RejectionCode::EngineInvalid,
-                format!(
-                    "{key} needs aomi:package 1.1, and engine {} admits 1.0: write engine = \"^1.1\"",
-                    self.engine_text
-                ),
-            ));
-        }
+        self.check_features()?;
         self.config
             .validate()
             .map_err(|e| invalid(e.message.clone()))?;
@@ -492,8 +529,14 @@ impl PackageManifest {
         {
             return Err(invalid(format!("{path} is not in the bundle")));
         }
-        for icon in self.icon.iter().map(String::as_str).chain(self.icons()) {
-            check_icon(icon, &members[icon]).map_err(|e| invalid(format!("icon {icon}: {e}")))?;
+        let library = match self.grammar() {
+            Grammar::V1_0 => Icon::Library,
+            Grammar::V1_1 => Icon::Mark,
+        };
+        let package = self.icon.as_deref().map(|icon| (icon, library));
+        for (icon, role) in package.into_iter().chain(self.icons()) {
+            check_icon(icon, &members[icon], role)
+                .map_err(|e| invalid(format!("icon {icon}: {e}")))?;
         }
         for skill in &self.skills {
             std::str::from_utf8(&members[&skill.path])
@@ -729,7 +772,8 @@ impl StoredManifest<'_> {
         self.0["limits"].as_object().cloned().unwrap_or_default()
     }
 
-    /// `[tools.<short>]` title, icon and group, each that reads.
+    /// `[tools.<short>]` title, icon, group and `writes = true`, each that
+    /// reads.
     pub fn tool_display(&self, short: &str) -> ToolDisplay {
         let tool = &self.0["tools"][short];
         let text = |key: &str| tool[key].as_str().map(str::to_owned);
@@ -737,6 +781,7 @@ impl StoredManifest<'_> {
             title: text("title"),
             icon: text("icon"),
             group: text("group"),
+            writes: tool["writes"] == true,
         }
     }
 

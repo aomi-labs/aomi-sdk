@@ -65,7 +65,7 @@ fn host_checks() -> Value {
 pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
     let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
     let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-    let checked = bundle.check(&sandbox, "local").await?;
+    let checked = bundle.check(&sandbox, "local", None).await?;
     let cases = cases(folder, only)?;
     let name = bundle.manifest().config.package.name.clone();
     let package = match bundle.wasm() {

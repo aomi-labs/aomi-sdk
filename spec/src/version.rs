@@ -155,11 +155,10 @@ pub fn served(version: &Version) -> bool {
         && served_versions().any(|served| served.major == version.major && *version <= served)
 }
 
-/// Whether `engine` admits some version of a major this host serves. The
-/// lowest version a range admits is one of its comparators' bounds or the
-/// next version after one, so those are the versions tried.
-fn admits_a_served_major(engine: &VersionReq) -> bool {
-    let bounds = |c: &Comparator| {
+/// Versions among which is the lowest version `engine` admits within any
+/// major or minor: its comparators' bounds and the next version after each.
+fn candidates(engine: &VersionReq) -> impl Iterator<Item = Version> + '_ {
+    engine.comparators.iter().flat_map(|c: &Comparator| {
         let (minor, patch) = (c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         [
             Version::new(c.major, minor, patch),
@@ -167,12 +166,24 @@ fn admits_a_served_major(engine: &VersionReq) -> bool {
             Version::new(c.major, minor + 1, 0),
             Version::new(c.major + 1, 0, 0),
         ]
-    };
+    })
+}
+
+/// Whether `engine` admits some version of a major this host serves.
+fn admits_a_served_major(engine: &VersionReq) -> bool {
     let majors: Vec<u64> = served_versions().map(|v| v.major).collect();
-    let tried = (majors.iter().map(|m| Version::new(*m, 0, 0)))
-        .chain(engine.comparators.iter().flat_map(bounds));
+    let tried = (majors.iter().map(|m| Version::new(*m, 0, 0))).chain(candidates(engine));
     tried
         .filter(|v| majors.contains(&v.major))
+        .any(|v| engine.matches(&v))
+}
+
+/// Whether `engine` admits a version of `version`'s major below it: a host
+/// of that older minor could run the release.
+pub(crate) fn admits_below(engine: &VersionReq, version: &Version) -> bool {
+    let floor = Version::new(version.major, 0, 0);
+    (std::iter::once(floor.clone()).chain(candidates(engine)))
+        .filter(|v| *v >= floor && v < version)
         .any(|v| engine.matches(&v))
 }
 
@@ -377,6 +388,27 @@ mod tests {
         assert_eq!(refused.message, "the component carries two SDK versions");
         assert!(sdk_version(b"aomi-sdk-version:not a version at all and long;").is_err());
         assert!(sdk_version(b"aomi-sdk-version:8.0.0").is_err());
+    }
+
+    #[test]
+    fn ranges_below_a_minor_are_found() {
+        let below =
+            |range: &str| admits_below(&parse_engine(range).unwrap(), &Version::new(1, 1, 0));
+        for range in [
+            "^1.0",
+            "^1.0.1",
+            "~1.0.3",
+            ">=1.0.5, <1.0.6",
+            "=1.0.7",
+            ">1.0.3",
+            "*",
+            ">=0.9",
+        ] {
+            assert!(below(range), "{range}");
+        }
+        for range in ["^1.1", ">=1.1.0", "~1.2", ">1.0", "^2.0", "=1.1.0"] {
+            assert!(!below(range), "{range}");
+        }
     }
 
     #[test]

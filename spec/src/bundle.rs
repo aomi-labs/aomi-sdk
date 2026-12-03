@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::display::Grammar;
 use crate::manifest::{COMPONENT, MANIFEST};
-use crate::onchain::{DESCRIPTOR, Descriptor};
+use crate::onchain::{DESCRIPTOR, Descriptor, TokenEntry, TokenRegistry};
 use crate::provenance::{BuiltBy, PROVENANCE, Provenance};
 use crate::{PackageManifest, RejectionCode, ReleaseRejection, check_path};
 
@@ -369,6 +370,21 @@ impl Bundle {
         untitled
     }
 
+    /// Its `[onchain]` token entries against `registry`, the live verified
+    /// release of `aomi/tokens` (CONTRACT.md §17): what the release check
+    /// runs when given it.
+    pub fn check_tokens(
+        &self,
+        publisher: &str,
+        registry: &TokenRegistry,
+    ) -> Result<(), ReleaseRejection> {
+        let Some(descriptor) = &self.descriptor else {
+            return Ok(());
+        };
+        (descriptor.check_tokens(&self.id(publisher), registry))
+            .map_err(|e| ReleaseRejection::new(RejectionCode::ManifestInvalid, e))
+    }
+
     /// `publisher`'s package id for this bundle, `<publisher>/<name>`.
     fn id(&self, publisher: &str) -> String {
         format!("{publisher}/{}", self.manifest.config.package.name)
@@ -464,6 +480,16 @@ impl Bundle {
                 })
                 .collect(),
             chains: self.manifest.chains.clone().unwrap_or_default(),
+            icons: (descriptor.contracts.values())
+                .flat_map(|d| {
+                    let own = match &d.token {
+                        Some(TokenEntry::Own(own)) => own.icon.as_ref(),
+                        _ => None,
+                    };
+                    d.icon.iter().chain(own)
+                })
+                .map(|path| (path.clone(), sha256(&self.members[path])))
+                .collect(),
         });
         Envelope::new(
             config.network.hosts.iter().cloned(),
@@ -496,8 +522,12 @@ impl Bundle {
         &self,
         sandbox: &Sandbox,
         publisher: &str,
+        tokens: Option<&TokenRegistry>,
     ) -> Result<CheckedRelease, ReleaseRejection> {
         self.manifest.new_release()?;
+        if let Some(registry) = tokens {
+            self.check_tokens(publisher, registry)?;
+        }
         let component = self.wasm();
         let imports = match component {
             Some(wasm) => crate::version::interfaces(wasm)?,
@@ -538,6 +568,13 @@ impl Bundle {
             ));
         }
         for tool in &tools {
+            if self.manifest.grammar() == Grammar::V1_0
+                && crate::tool_schema::annotated(&tool.schema, "").is_some()
+            {
+                return Err(self
+                    .manifest
+                    .needs_1_1(&format!("tool {}: x-aomi", tool.name)));
+            }
             crate::display::check_tool(&tool.schema, &self.manifest.tool_display(&tool.name))
                 .map_err(|e| {
                     ReleaseRejection::new(
@@ -1037,7 +1074,7 @@ mod tests {
             let bytes = hello_with_world(keys);
             let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
             let refused = bundle
-                .check(&Sandbox::new().unwrap(), "local")
+                .check(&Sandbox::new().unwrap(), "local", None)
                 .await
                 .err()
                 .unwrap();
@@ -1198,7 +1235,10 @@ mod tests {
             let sandbox = &sandbox;
             async move {
                 let bundle = Bundle::open(bytes, &EvaluatorIds)?;
-                bundle.check(sandbox, "local").await.map(|c| c.release)
+                bundle
+                    .check(sandbox, "local", None)
+                    .await
+                    .map(|c| c.release)
             }
         };
         let good = Provenance {
