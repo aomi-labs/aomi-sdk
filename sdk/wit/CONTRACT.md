@@ -388,7 +388,8 @@ and `option`, at most 16 references in a row (an `option` is a wrapper and count
 reference the IDL does not have, or a longer chain (a type that refers to itself), anywhere a
 value of a listed instruction or account type can reach (struct members at any depth, enum
 payloads, option, vec and array elements), fails the check, titled or not, and the decoder
-alike. The encoder and decoder hold the same bounds: values nested at most 64 deep, at most
+alike (a 1.0 release, which never checked, only for its titled writes; any other instruction or
+account type that does not resolve shows untitled and hides nothing else). The encoder and decoder hold the same bounds: values nested at most 64 deep, at most
 65 536 array or vec elements of no width (an empty struct) in one value.
 
 | Placeholder | Shows |
@@ -405,7 +406,8 @@ renders only when every value it names resolves: text that is no address where a
 a chain the host does not know (its values are then no chips either), or base units of a token whose decimals it does not know leave
 the title to the host's fallback. An amount shows only when the call names its token on a
 known chain (a symbol the host does not know included): with its token value missing the whole
-title falls back, never `Pay 5`.
+title falls back, never `Pay 5`. A value that is `null` or text of only spaces is missing, and a
+placeholder that would show nothing leaves the title to the fallback.
 
 **Amounts.** `[onchain.<label>.amounts] <integer> = "<token address argument>"` (or
 `"result.<output>" = …` for a read, or `= "native"` for the chain's coin) binds an integer to a

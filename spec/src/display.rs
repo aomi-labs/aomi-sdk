@@ -772,15 +772,22 @@ impl Template {
     }
 
     /// The title with each placeholder shown; `None` when a value it names
-    /// is missing or does not resolve.
+    /// is missing, does not resolve or shows as nothing.
     pub(crate) fn render(&self, call: &Call) -> Option<String> {
         let mut title = String::new();
         for part in &self.parts {
-            match part {
-                Part::Text(text) => title += text,
-                Part::Chain => title += &call.lookup.chain_name(&call.chain_of(None)?)?,
-                Part::Value { key, name } => title += &call.show(call.fields.find(key)?, *name)?,
+            let shown = match part {
+                Part::Text(text) => {
+                    title += text;
+                    continue;
+                }
+                Part::Chain => call.lookup.chain_name(&call.chain_of(None)?)?,
+                Part::Value { key, name } => call.show(call.fields.find(key)?, *name)?,
+            };
+            if shown.trim().is_empty() {
+                return None;
             }
+            title += &shown;
         }
         Some(title)
     }
@@ -965,7 +972,8 @@ impl<'a> Call<'a> {
     }
 
     /// The value at `key`, at array element `element` for an array's
-    /// elements: a name is an object's entry, `[]` that element.
+    /// elements: a name is an object's entry, `[]` that element. `null`
+    /// and text of only spaces are no value.
     fn value(&self, key: &Key, element: Option<usize>) -> Option<&Value> {
         let mut at = match key.output {
             true => self.outputs?,
@@ -977,7 +985,8 @@ impl<'a> Call<'a> {
                 Step::Each => at.as_array()?.get(element?)?,
             };
         }
-        (!at.is_null()).then_some(at)
+        let blank = at.as_str().is_some_and(|text| text.trim().is_empty());
+        (!at.is_null() && !blank).then_some(at)
     }
 
     /// How many elements the array at `key` has.
