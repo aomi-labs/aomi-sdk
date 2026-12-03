@@ -48,7 +48,8 @@ that uses a 1.1 display key needs `engine = "^1.1"`.
 - `aomi_spec::display`: the template language and the one rendering the host uses.
   `Deployment::display_call` (EVM calldata and return data), `display_ix` (a Solana
   instruction), `display_account` (a decoded Solana account at an address) and
-  `display::tool_display` (with the call's `ToolOutcome`) return the title and typed chips
+  `display::ToolView` (checked and resolved once by `ToolView::of`; `display` with the call's
+  `ToolOutcome`) return the title and typed chips
   (amount with exact `units`, vouched token, named contract, the person's wallet; never the call's
   own contract or account, nor anything unresolved) through the host's `display::Lookup`. A title
   renders only when every value resolves. Amounts are exact at any decimals.

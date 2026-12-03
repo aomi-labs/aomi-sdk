@@ -384,9 +384,12 @@ and nor is anything below it, an array's elements included. A tool's field is it
 name, literally: brackets in a name are part of it, a number names a property and never an array's
 element, and a result declared an object is read only as one. A tool property with a dot in its
 name is no value. A Solana type resolves as the decoder resolves it: through `defined` references
-and `option`, at most 16 in a row; a reference the IDL does not have, or a longer chain (a type
-that refers to itself), fails the check for every listed instruction and account type, titled or
-not, and the decoder alike.
+and `option`, at most 16 references in a row (an `option` is a wrapper and counts none); a
+reference the IDL does not have, or a longer chain (a type that refers to itself), anywhere a
+value of a listed instruction or account type can reach (struct members at any depth, enum
+payloads, option, vec and array elements), fails the check, titled or not, and the decoder
+alike. The encoder and decoder hold the same bounds: values nested at most 64 deep, at most
+65 536 array or vec elements of no width (an empty struct) in one value.
 
 | Placeholder | Shows |
 |---|---|
@@ -400,7 +403,9 @@ not, and the decoder alike.
 Any other type (`bool`, `string`, bytes, an unbound integer) cannot be a placeholder. A title
 renders only when every value it names resolves: text that is no address where an address goes,
 a chain the host does not know (its values are then no chips either), or base units of a token whose decimals it does not know leave
-the title to the host's fallback.
+the title to the host's fallback. An amount shows only when the call names its token on a
+known chain (a symbol the host does not know included): with its token value missing the whole
+title falls back, never `Pay 5`.
 
 **Amounts.** `[onchain.<label>.amounts] <integer> = "<token address argument>"` (or
 `"result.<output>" = …` for a read, or `= "native"` for the chain's coin) binds an integer to a
@@ -468,13 +473,16 @@ on top-level fields only. The SDK writes them from `#[aomi(..)]` attributes unde
 a field it names that is missing or of the wrong type, and a title or group that names what the
 tool does not have. The host strips `x-aomi` from schema nodes before a model sees the schema.
 Tool titles and annotations are outside the release envelope: the host checks that a token a
-tool title names is one the call touches before it trusts the title.
+tool title names is one the call touches before it trusts the title. The check
+(`aomi_spec::display::ToolView::of`) resolves a tool's fields and title once; the host keeps
+that view and renders each call with it.
 
 **Chips.** From every typed value of the call: amounts with their token and their exact quantity
 where known (`units` in base units, `whole` in whole tokens; equal amounts are one chip, `count`
 how many values hold it), then amounts of no token (`unbound`: the token value is no address or
 symbol the host knows, an index picks no listed token, or arrays differ in length; the amount as
-the call holds it, the chain only when the call settles it), then tokens the host vouches for,
+the call holds it, the chain its token's as for any amount, whether the token resolves or not,
+and none when that chain is missing or unknown), then tokens the host vouches for,
 contracts some package names and the person's wallets, each once. Every non-zero amount bound to
 a token is a chip. Of addresses only resolved values are: never the called contract, the Solana
 account read or its program, an unknown address, an unknown symbol or an unnamed wallet.

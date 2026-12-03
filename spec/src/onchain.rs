@@ -3,6 +3,7 @@
 //! compile to at pack time. Everything downstream reads the descriptor.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use crate::guards::package::{Spender, TableAction, TokenStandard};
 use crate::guards::svm::SvmAction;
@@ -414,6 +415,41 @@ pub struct Deployment {
     /// resolved. For display only, so `descriptor.json` leaves them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<Value>,
+    /// What the display reads of the fields above, resolved once. Never
+    /// stored.
+    #[serde(skip)]
+    resolved: Resolved,
+}
+
+/// What the display reads of a deployment: each write's, read's and
+/// account type's values with their `amounts` bound, and its title
+/// compiled as stored. Resolved once, at the release check (a stored
+/// deployment: at its first display), and reused by every render.
+#[derive(Clone, Debug, Default)]
+struct Resolved(OnceLock<Result<Shown, String>>);
+
+/// Built from the deployment, so two deployments alike resolve alike.
+impl PartialEq for Resolved {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Resolved {}
+
+#[derive(Clone, Debug)]
+struct Shown {
+    /// By position in `writes`, `reads` and `accounts`.
+    writes: Vec<View>,
+    reads: Vec<View>,
+    accounts: Vec<View>,
+}
+
+/// One write's, read's or account type's values and title.
+#[derive(Clone, Debug)]
+struct View {
+    fields: Fields,
+    title: Option<Template>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -964,7 +1000,8 @@ impl Descriptor {
         lookup: &dyn Lookup,
     ) -> Option<String> {
         let d = self.contracts.get(label)?;
-        let write = d.write_at(data)?;
+        let i = d.write_at(data)?;
+        let write = &d.writes[i];
         let values = decode(&write.signature, &data[4..])?;
         let args: Vec<_> = values
             .iter()
@@ -982,7 +1019,7 @@ impl Descriptor {
             let amount = amount.trim_end_matches('0').trim_end_matches('.');
             details.push(format!("sends {amount} native"));
         }
-        let heading = (d.show_write(chain, write, &values, lookup, false))
+        let heading = (d.show_write(chain, i, &values, lookup, false))
             .and_then(|display| display.title)
             .unwrap_or_else(|| title(package, called));
         Some(format!("{heading}\n{}", details.join("; ")))
@@ -1002,7 +1039,8 @@ impl Descriptor {
         lookup: &dyn Lookup,
     ) -> Option<String> {
         let d = self.contracts.get(label)?;
-        let (write, decoded) = d.instruction(data)?;
+        let (i, decoded) = d.instruction(data)?;
+        let write = &d.writes[i];
         let args: Vec<_> = decoded
             .iter()
             .flat_map(Value::as_object)
@@ -1034,7 +1072,7 @@ impl Descriptor {
         } else if integers {
             details += "; integers in base units";
         }
-        let heading = (d.show_ix(write, accounts, decoded.as_ref(), lookup, false))
+        let heading = (d.show_ix(i, accounts, decoded.as_ref(), lookup, false))
             .and_then(|shown| shown.title)
             .unwrap_or_else(|| title(package, &write.name));
         Some(format!("{heading}\n{details}"))
@@ -1119,15 +1157,16 @@ impl Deployment {
     /// The write `data` calls (the longest declared discriminator it starts
     /// with) and its arguments decoded from the IDL, `None` when they do not
     /// decode.
-    fn instruction(&self, data: &[u8]) -> Option<(&Write, Option<Value>)> {
-        let (write, body) = (self.writes.iter())
-            .filter_map(|w| {
+    fn instruction(&self, data: &[u8]) -> Option<(usize, Option<Value>)> {
+        let (i, body) = (self.writes.iter().enumerate())
+            .filter_map(|(i, w)| {
                 Some((
-                    w,
+                    i,
                     data.strip_prefix(hex::decode(&w.selector[2..]).ok()?.as_slice())?,
                 ))
             })
             .min_by_key(|(_, body)| body.len())?;
+        let write = &self.writes[i];
         // The walker decodes an account's fields; the args are one.
         let idl = Idl::from_value(serde_json::json!({
             "name": "args", "version": "0",
@@ -1137,16 +1176,52 @@ impl Deployment {
         let decoded = idl
             .ok()
             .and_then(|idl| aomi_idl::decode_account_fields(&idl, "args", body).ok());
-        Some((write, decoded))
+        Some((i, decoded))
+    }
+
+    /// What the display reads of it, resolved once ([`Resolved`]); an
+    /// error for a Solana type that does not resolve.
+    fn resolved(&self) -> Result<&Shown, String> {
+        let shown = self.resolved.0.get_or_init(|| {
+            let view = |fields: Fields, title: Option<&String>| View {
+                title: title.and_then(|t| Template::stored(t, &fields)),
+                fields,
+            };
+            let writes = (self.writes.iter())
+                .map(|w| {
+                    let fields = self.write_fields(w);
+                    Ok(view(
+                        fields.map_err(|e| format!("write {}: {e}", w.name))?,
+                        w.title.as_ref(),
+                    ))
+                })
+                .collect::<Result<_, String>>()?;
+            let reads = (self.reads.iter().enumerate())
+                .map(|(i, read)| view(self.read_fields(i), self.read_titles.get(read)))
+                .collect();
+            let accounts = (self.accounts.iter())
+                .map(|account| {
+                    let title = account["name"]
+                        .as_str()
+                        .and_then(|n| self.read_titles.get(n));
+                    Ok(view(self.account_fields(account)?, title))
+                })
+                .collect::<Result<_, String>>()?;
+            Ok(Shown {
+                writes,
+                reads,
+                accounts,
+            })
+        });
+        shown.as_ref().map_err(Clone::clone)
     }
 
     /// The values of write `write` (Solana: with the instruction's
-    /// accounts), its amounts bound; an error for a Solana type that does
-    /// not resolve.
-    fn write_fields(&self, write: &Write, accounts: &[String]) -> Result<Fields, String> {
+    /// accounts), its amounts bound.
+    fn write_fields(&self, write: &Write) -> Result<Fields, String> {
         let mut fields = match self.family {
             Family::Evm => evm_fields(&write.args, None),
-            Family::Svm => svm_fields(&write.args, accounts, &self.types)?,
+            Family::Svm => svm_fields(&write.args, &write.accounts, &self.types)?,
         };
         self.bind(&mut fields);
         Ok(fields)
@@ -1165,12 +1240,8 @@ impl Deployment {
         fields
     }
 
-    /// The values of an account of type `name`, as `result.*`; an error
-    /// for a type that does not resolve or no such account type.
-    fn account_fields(&self, name: &str) -> Result<Fields, String> {
-        let account = (self.accounts.iter())
-            .find(|a| a["name"] == name)
-            .ok_or_else(|| format!("{name} is not an account type"))?;
+    /// The values of `account`, an entry of `accounts`, as `result.*`.
+    fn account_fields(&self, account: &Value) -> Result<Fields, String> {
         let mut fields = Fields {
             outputs: true,
             ..Fields::default()
@@ -1198,10 +1269,10 @@ impl Deployment {
         }
     }
 
-    /// The write `calldata` calls, by its selector.
-    fn write_at(&self, calldata: &[u8]) -> Option<&Write> {
+    /// The write `calldata` calls, by its selector: its position.
+    fn write_at(&self, calldata: &[u8]) -> Option<usize> {
         let selector = format!("0x{}", hex::encode(calldata.get(..4)?));
-        self.writes.iter().find(|w| w.selector == selector)
+        self.writes.iter().position(|w| w.selector == selector)
     }
 
     /// The display of a call on `chain` with these values: `title`
@@ -1214,53 +1285,50 @@ impl Deployment {
     fn show(
         &self,
         chain: &str,
-        fields: &Fields,
-        title: Option<&String>,
+        view: &View,
         inputs: &Value,
         outputs: Option<&Value>,
         excluded: &[&str],
         lookup: &dyn Lookup,
         chips: bool,
     ) -> Display {
-        let template = title.and_then(|t| Template::stored(t, fields));
         let listed = self
             .tokens
             .get(chain)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let call = Call::new(fields, inputs, outputs, chain, excluded, listed, lookup);
+        let call = Call::new(
+            &view.fields,
+            inputs,
+            outputs,
+            chain,
+            excluded,
+            listed,
+            lookup,
+        );
         match chips {
-            true => call.display(template.as_ref()),
+            true => call.display(view.title.as_ref()),
             false => Display {
-                title: call.title(template.as_ref()),
+                title: call.title(view.title.as_ref()),
                 chips: Vec::new(),
             },
         }
     }
 
-    /// The display of write `write` called on `chain` with decoded
-    /// `values`; `None` when it has no address there.
+    /// The display of write `i` called on `chain` with decoded `values`;
+    /// `None` when it has no address there.
     fn show_write(
         &self,
         chain: &str,
-        write: &Write,
+        i: usize,
         values: &[DynSolValue],
         lookup: &dyn Lookup,
         chips: bool,
     ) -> Option<Display> {
         let called = self.address.get(chain)?;
-        let fields = self.write_fields(write, &[]).ok()?;
-        let inputs = named(values, &write.args);
-        Some(self.show(
-            chain,
-            &fields,
-            write.title.as_ref(),
-            &inputs,
-            None,
-            &[called],
-            lookup,
-            chips,
-        ))
+        let view = &self.resolved().ok()?.writes[i];
+        let inputs = named(values, &self.writes[i].args);
+        Some(self.show(chain, view, &inputs, None, &[called], lookup, chips))
     }
 
     /// The display of an EVM call to it on `chain`: the write or read
@@ -1276,9 +1344,9 @@ impl Deployment {
         output: Option<&[u8]>,
         lookup: &dyn Lookup,
     ) -> Option<Display> {
-        if let Some(write) = self.write_at(calldata) {
-            let values = decode(&write.signature, &calldata[4..])?;
-            return self.show_write(chain, write, &values, lookup, true);
+        if let Some(i) = self.write_at(calldata) {
+            let values = decode(&self.writes[i].signature, &calldata[4..])?;
+            return self.show_write(chain, i, &values, lookup, true);
         }
         let called = self.address.get(chain)?;
         let selector = calldata.get(..4)?;
@@ -1298,8 +1366,7 @@ impl Deployment {
         let outputs = output.and_then(|o| Some(named(&decode_params(params, o)?, params)));
         Some(self.show(
             chain,
-            &self.read_fields(i),
-            self.read_titles.get(read),
+            &self.resolved().ok()?.reads[i],
             &inputs,
             outputs.as_ref(),
             &[called],
@@ -1308,60 +1375,54 @@ impl Deployment {
         ))
     }
 
-    /// The display of Solana instruction `write` with `accounts` and its
-    /// arguments `decoded`, by the IDL's names.
+    /// The display of Solana instruction `i` with `accounts` and its
+    /// arguments `decoded`, by the IDL's names; `None` for an EVM contract.
     fn show_ix(
         &self,
-        write: &Write,
+        i: usize,
         accounts: &[String],
         decoded: Option<&Value>,
         lookup: &dyn Lookup,
         chips: bool,
     ) -> Option<Display> {
         let mut inputs = serde_json::Map::new();
-        for (name, key) in write.accounts.iter().zip(accounts) {
+        for (name, key) in self.writes[i].accounts.iter().zip(accounts) {
             inputs.insert(name.clone(), Value::String(key.clone()));
         }
         for (name, value) in decoded.and_then(Value::as_object).into_iter().flatten() {
             inputs.insert(name.clone(), value.clone());
         }
-        let fields = self.write_fields(write, &write.accounts).ok()?;
-        let program: Vec<&str> = self
-            .address
-            .get("solana")
-            .map(String::as_str)
-            .into_iter()
-            .collect();
+        let (chain, program) = self.program()?;
+        let view = &self.resolved().ok()?.writes[i];
         let inputs = Value::Object(inputs);
-        Some(self.show(
-            "solana",
-            &fields,
-            write.title.as_ref(),
-            &inputs,
-            None,
-            &program,
-            lookup,
-            chips,
-        ))
+        Some(self.show(chain, view, &inputs, None, &[program], lookup, chips))
+    }
+
+    /// A Solana program's chain and address, as it is deployed: never a
+    /// chain in their place, and `None` for an EVM contract.
+    fn program(&self) -> Option<(&str, &str)> {
+        let (chain, address) = self.address.iter().next()?;
+        (self.family == Family::Svm).then_some((chain, address))
     }
 
     /// The display of a Solana instruction to this program: the write
-    /// `data` calls, its arguments and `accounts` by the IDL's names.
+    /// `data` calls, its arguments and `accounts` by the IDL's names;
+    /// `None` for an EVM contract.
     pub fn display_ix(
         &self,
         accounts: &[String],
         data: &[u8],
         lookup: &dyn Lookup,
     ) -> Option<Display> {
-        let (write, decoded) = self.instruction(data)?;
-        self.show_ix(write, accounts, decoded.as_ref(), lookup, true)
+        let (i, decoded) = self.instruction(data)?;
+        self.show_ix(i, accounts, decoded.as_ref(), lookup, true)
     }
 
     /// The display of the Solana account at `address`, of type `account`
     /// this program owns, its data decoded to `fields` (the host's IDL
     /// decoding): its read title over `result.*` and the chips of its typed
     /// fields, never the account itself or this program. `None` for an
-    /// account type the IDL does not have.
+    /// account type the IDL does not have, and an EVM contract.
     pub fn display_account(
         &self,
         account: &str,
@@ -1369,17 +1430,15 @@ impl Deployment {
         fields: &Value,
         lookup: &dyn Lookup,
     ) -> Option<Display> {
-        let slots = self.account_fields(account).ok()?;
-        let mut excluded = vec![address];
-        excluded.extend(self.address.get("solana").map(String::as_str));
-        let title = self.read_titles.get(account);
+        let (chain, program) = self.program()?;
+        let at = (self.accounts.iter()).position(|a| a["name"] == account)?;
+        let view = &self.resolved().ok()?.accounts[at];
         Some(self.show(
-            "solana",
-            &slots,
-            title,
+            chain,
+            view,
             &Value::Null,
             Some(fields),
-            &excluded,
+            &[address, program],
             lookup,
             true,
         ))
@@ -1624,6 +1683,7 @@ impl Deployment {
             amounts: contract.amounts.clone(),
             tokens: BTreeMap::new(),
             read_titles: BTreeMap::new(),
+            resolved: Resolved::default(),
         };
         for chain in contract.address.keys() {
             let mut list = Vec::new();
@@ -1663,22 +1723,26 @@ impl Deployment {
                 ));
             }
         }
-        // Every instruction's and account's types resolve, titled or not:
-        // what the decoder reads, the display reads.
-        for write in &deployment.writes {
-            (deployment.write_fields(write, &write.accounts))
-                .map_err(|e| format!("write {}: {e}", write.name))?;
-        }
-        for account in deployment
-            .accounts
-            .iter()
-            .filter_map(|a| a["name"].as_str())
-        {
-            deployment.account_fields(account)?;
+        // Every reference a listed instruction's or account type's value
+        // can reach resolves, titled or not, as the decoder and display
+        // read it.
+        if family == Family::Svm {
+            let types = &deployment.types;
+            for write in &deployment.writes {
+                for arg in &write.args {
+                    aomi_idl::check_type(types, &arg["type"])
+                        .map_err(|e| format!("write {}: {}: {e}", write.name, arg["name"]))?;
+                }
+            }
+            for account in &deployment.accounts {
+                aomi_idl::check_type(types, &account["type"])
+                    .map_err(|e| format!("account {}: {e}", account["name"]))?;
+            }
         }
         if !contract.title.is_empty() || !contract.amounts.is_empty() {
             deployment.compile_titles(&contract.title, &path, grammar)?;
         }
+        deployment.resolved()?;
         Ok(deployment)
     }
 
@@ -1774,34 +1838,32 @@ impl Deployment {
                 return Err(format!("title {name}: another title names the same read"));
             }
         }
+        // The titles are all sorted: resolve what the display reads, once.
+        let shown = self.resolved()?;
         let mut unbound: Vec<(&String, &String)> = self.amounts.iter().collect();
-        let mut check = |name: &str, fields: Fields, title: Option<&String>| {
+        let mut check = |name: &str, view: &View, title: Option<&String>| {
             if let Some(title) = title {
-                Template::compile(title, &fields, grammar)
+                Template::compile(title, &view.fields, grammar)
                     .map_err(|e| format!("title {name}: {e}"))?;
             }
             // Only a binding makes an on-chain value an amount.
             unbound.retain(|(key, _)| {
                 !matches!(
-                    fields.slot(key).and_then(|s| s.role.as_ref()),
+                    view.fields.slot(key).and_then(|s| s.role.as_ref()),
                     Some(Role::Amount { .. })
                 )
             });
             Ok::<_, String>(())
         };
-        for write in &self.writes {
-            let fields = self.write_fields(write, &write.accounts)?;
-            check(&write.name, fields, write.title.as_ref())?;
+        for (write, view) in self.writes.iter().zip(&shown.writes) {
+            check(&write.name, view, write.title.as_ref())?;
         }
-        for (i, read) in self.reads.iter().enumerate() {
-            check(name(read), self.read_fields(i), self.read_titles.get(read))?;
+        for (read, view) in self.reads.iter().zip(&shown.reads) {
+            check(name(read), view, self.read_titles.get(read))?;
         }
-        for account in self.accounts.iter().filter_map(|a| a["name"].as_str()) {
-            check(
-                account,
-                self.account_fields(account)?,
-                self.read_titles.get(account),
-            )?;
+        for (account, view) in self.accounts.iter().zip(&shown.accounts) {
+            let account = account["name"].as_str().unwrap_or_default();
+            check(account, view, self.read_titles.get(account))?;
         }
         match unbound.first() {
             Some((key, target)) => Err(format!(
@@ -2529,5 +2591,99 @@ mod tests {
             let error = compile(contract).unwrap_err();
             assert!(error.contains("Aomi's catalogue has this token"), "{error}");
         }
+    }
+
+    use crate::display::Token;
+
+    struct Host;
+
+    impl Lookup for Host {
+        fn chain_name(&self, _: &str) -> Option<String> {
+            Some("Base".into())
+        }
+        fn wallet(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn token(&self, _: &str, _: &str) -> Option<Token> {
+            Some(Token {
+                symbol: "USDC".into(),
+                name: "USD Coin".into(),
+                decimals: 6,
+                icon: None,
+            })
+        }
+        fn token_by_symbol(&self, _: &str, _: &str) -> Option<(String, Token)> {
+            None
+        }
+        fn native(&self, _: &str) -> Option<Token> {
+            None
+        }
+        fn contract(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn decimals(&self, _: &str, _: &str) -> Option<u8> {
+            None
+        }
+    }
+
+    /// RV-SDK4 C5: the check resolves the bindings and titles once, and
+    /// every render reads them; a stored deployment resolves at its first
+    /// display, then reuses that.
+    #[test]
+    fn display_reads_what_the_check_resolved() {
+        let abi = r#"[{ "type": "function", "name": "pay", "stateMutability": "nonpayable", "outputs": [],
+            "inputs": [{ "name": "token", "type": "address" }, { "name": "amount", "type": "uint256" }] }]"#;
+        let contract: Contract = serde_json::from_value(serde_json::json!({
+            "address": { "base": "0x3333333333333333333333333333333333333333" },
+            "write": ["pay"],
+            "title": { "pay": "Pay {amount} {token}" },
+            "amounts": { "amount": "token" },
+        }))
+        .unwrap();
+        let onchain = BTreeMap::from([("pool".to_owned(), contract.clone())]);
+        let members = BTreeMap::from([("abi/pool.json".to_owned(), abi.as_bytes().to_vec())]);
+        let chains = ["base".to_owned()];
+        let checked = Deployment::compile(
+            "pool",
+            &contract,
+            &onchain,
+            &chains,
+            &members,
+            Grammar::V1_1,
+        )
+        .unwrap();
+        let data = {
+            let pay = Function::parse("pay(address,uint256)").unwrap();
+            let token = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+                .parse()
+                .unwrap();
+            let values = [
+                DynSolValue::Address(token),
+                DynSolValue::Uint(U256::from(1_500_000u32), 256),
+            ];
+            let mut data = pay.selector().to_vec();
+            data.extend(DynSolValue::Tuple(values.to_vec()).abi_encode_params());
+            data
+        };
+        assert!(checked.resolved.0.get().is_some(), "resolved at the check");
+        let stored: Deployment =
+            serde_json::from_value(serde_json::to_value(&checked).unwrap()).unwrap();
+        assert!(stored.resolved.0.get().is_none(), "never stored");
+        for d in [&checked, &stored] {
+            let first = d.display_call("base", &data, None, &Host).unwrap();
+            assert_eq!(first.title.as_deref(), Some("Pay 1.5 USDC"));
+            let resolved = std::ptr::from_ref(d.resolved.0.get().unwrap().as_ref().unwrap());
+            let view = &d.resolved().unwrap().writes[0];
+            assert!(matches!(
+                view.fields.slot("amount").and_then(|s| s.role.as_ref()),
+                Some(Role::Amount { .. })
+            ));
+            d.display_call("base", &data, None, &Host).unwrap();
+            assert!(
+                std::ptr::eq(d.resolved().unwrap(), resolved),
+                "resolved once"
+            );
+        }
+        assert_eq!(checked, stored);
     }
 }

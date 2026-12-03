@@ -81,6 +81,8 @@ pub enum WalkError {
     TooManyReferences(String),
     #[error("data nested more than {NESTING_MAX} levels deep")]
     TooDeep,
+    #[error("more than {EMPTY_MAX} elements of no width")]
+    TooManyElements,
     #[error("malformed IDL type node: {0}")]
     BadTypeNode(String),
     #[error("trailing {bytes} bytes after struct decode — schema mismatch")]
@@ -94,14 +96,82 @@ pub const RESOLVE_DEPTH: usize = 16;
 /// enums): a recursive type and crafted data never exhaust the stack.
 const NESTING_MAX: u8 = 64;
 
+/// The most array and vec elements of no width (an empty struct) one
+/// value holds: the bytes bound every other element.
+const EMPTY_MAX: usize = 65_536;
+
+/// What one decode or encode may still do: the same bounds on both sides,
+/// so neither writes what the other refuses.
+#[derive(Default)]
+pub(crate) struct Budget {
+    /// How deep the value being walked nests.
+    depth: u8,
+    /// The elements of no width read so far.
+    empty: usize,
+}
+
+impl Budget {
+    /// One value deeper: at most [`NESTING_MAX`].
+    pub(crate) fn enter(&mut self) -> Result<(), WalkError> {
+        if self.depth == NESTING_MAX {
+            return Err(WalkError::TooDeep);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
+    }
+
+    /// An array or vec element that took no bytes: at most [`EMPTY_MAX`].
+    pub(crate) fn element(&mut self, width: usize) -> Result<(), WalkError> {
+        if width == 0 {
+            self.empty += 1;
+            if self.empty > EMPTY_MAX {
+                return Err(WalkError::TooManyElements);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks that every reference a value of type `node` can reach resolves
+/// as [`resolve_present`] reads it (the display's reading too): through
+/// structs, enum payloads, options, vecs and arrays, each type once. A
+/// recursive struct is a type; a reference chain longer than
+/// [`RESOLVE_DEPTH`] (one through options to itself) is not.
+pub fn check_type(types: &[Value], node: &Value) -> Result<(), WalkError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![node];
+    while let Some(node) = todo.pop() {
+        let node = resolve_present(types, node)?;
+        if !seen.insert(std::ptr::from_ref(node)) {
+            continue;
+        }
+        let wrapped = ["coption", "vec"].iter().find_map(|w| node.get(*w));
+        if let Some(inner) = wrapped.or_else(|| node.get("array").and_then(|a| a.get(0))) {
+            todo.push(inner);
+            continue;
+        }
+        let variants = node.get("variants").and_then(Value::as_array);
+        let fields = (node.get("fields").and_then(Value::as_array).into_iter()).chain(
+            (variants.into_iter().flatten())
+                .filter_map(|v| v.get("fields").and_then(Value::as_array)),
+        );
+        // A named field is `{ name, type }`; a tuple variant's, the type.
+        todo.extend(fields.flatten().map(|f| f.get("type").unwrap_or(f)));
+    }
+    Ok(())
+}
+
 /// Cursor over a `&[u8]` slice. Forward-only; each `take_*` advances.
 struct Cursor<'a> {
     buf: &'a [u8],
     offset: usize,
     /// A field whose length the data decides was read.
     sized_by_data: bool,
-    /// How deep the value being walked nests.
-    depth: u8,
+    budget: Budget,
 }
 
 impl<'a> Cursor<'a> {
@@ -110,7 +180,7 @@ impl<'a> Cursor<'a> {
             buf,
             offset: 0,
             sized_by_data: false,
-            depth: 0,
+            budget: Budget::default(),
         }
     }
 
@@ -215,17 +285,25 @@ pub fn resolve<'a>(types: &'a [Value], node: &'a Value) -> Result<&'a Value, Wal
 }
 
 /// [`resolve`], looking through each `option` it reaches too: the type of
-/// the value when one is present. One budget of [`RESOLVE_DEPTH`] covers
-/// both, so an optional type that refers to itself is an error.
+/// the value when one is present. Options are wrappers, not references:
+/// only references count toward [`RESOLVE_DEPTH`], so an optional type that
+/// refers to itself is an error and seventeen options around a byte are
+/// not.
 pub fn resolve_present<'a>(types: &'a [Value], node: &'a Value) -> Result<&'a Value, WalkError> {
     follow(types, node, true)
 }
 
 fn follow<'a>(types: &'a [Value], start: &'a Value, options: bool) -> Result<&'a Value, WalkError> {
     let mut node = start;
-    for _ in 0..=RESOLVE_DEPTH {
+    let mut references = 0;
+    loop {
         node = match (defined_name(node), node.get("option")) {
+            (Some(name), _) if references == RESOLVE_DEPTH => {
+                let first = defined_name(start).unwrap_or(name);
+                return Err(WalkError::TooManyReferences(first.to_owned()));
+            }
             (Some(name), _) => {
+                references += 1;
                 let found = (types.iter())
                     .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
                     .ok_or_else(|| WalkError::UnknownDefined(name.to_string()))?;
@@ -235,8 +313,6 @@ fn follow<'a>(types: &'a [Value], start: &'a Value, options: bool) -> Result<&'a
             _ => return Ok(node),
         };
     }
-    let first = defined_name(start).map_or_else(|| start.to_string(), str::to_owned);
-    Err(WalkError::TooManyReferences(first))
 }
 
 /// Resolve `accounts[*].type` to the structural definition. When the
@@ -286,13 +362,28 @@ fn lookup_type<'a>(idl: &'a Idl, name: &str) -> Option<&'a Value> {
 
 /// [`walk_node`], at most [`NESTING_MAX`] values deep.
 fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
-    if cur.depth == NESTING_MAX {
-        return Err(WalkError::TooDeep);
-    }
-    cur.depth += 1;
+    cur.budget.enter()?;
     let value = walk_node(idl, cur, type_node);
-    cur.depth -= 1;
+    cur.budget.leave();
     value
+}
+
+/// `n` elements of `inner`, each bounded by the bytes it takes or, taking
+/// none, by the [`Budget`]: the length (the data's or the IDL's) allocates
+/// no more than the bytes left.
+fn walk_elements(
+    idl: &Idl,
+    cur: &mut Cursor<'_>,
+    inner: &Value,
+    n: usize,
+) -> Result<Value, WalkError> {
+    let mut out = Vec::with_capacity(n.min(cur.remaining()));
+    for _ in 0..n {
+        let start = cur.offset;
+        out.push(walk(idl, cur, inner)?);
+        cur.budget.element(cur.offset - start)?;
+    }
+    Ok(Value::Array(out))
 }
 
 /// The core dispatch — match a `type_node` against the next bytes.
@@ -476,20 +567,7 @@ fn walk_option(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, 
 fn walk_vec(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
     cur.sized_by_data = true;
     let n = cur.take_u32_le("Vec len")? as usize;
-    // The length is untrusted: an item is at least a byte.
-    if n > cur.remaining() {
-        return Err(WalkError::EndOfBuffer {
-            what: "Vec items",
-            offset: cur.offset,
-            need: n,
-            have: cur.remaining(),
-        });
-    }
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        out.push(walk(idl, cur, inner)?);
-    }
-    Ok(Value::Array(out))
+    walk_elements(idl, cur, inner, n)
 }
 
 fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, WalkError> {
@@ -508,20 +586,7 @@ fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, Wal
         .as_u64()
         .ok_or_else(|| WalkError::BadTypeNode("array length not a number".to_string()))?
         as usize;
-    // The length is the IDL's: an item is at least a byte here too.
-    if n > cur.remaining() {
-        return Err(WalkError::EndOfBuffer {
-            what: "array items",
-            offset: cur.offset,
-            need: n,
-            have: cur.remaining(),
-        });
-    }
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        out.push(walk(idl, cur, inner)?);
-    }
-    Ok(Value::Array(out))
+    walk_elements(idl, cur, inner, n)
 }
 
 #[cfg(test)]
@@ -833,8 +898,8 @@ mod tests {
             matches!(
                 error,
                 WalkError::EndOfBuffer {
-                    what: "Vec items",
-                    have: 8,
+                    what: "u64",
+                    have: 0,
                     ..
                 }
             ),
@@ -876,16 +941,16 @@ mod tests {
         assert!(value["next"]["next"]["next"].is_null(), "{value}");
     }
 
-    /// RV-SDK3 C6: a fixed array longer than the data is an error, never a
-    /// huge allocation.
+    /// RV-SDK3 C6, RV-SDK4 C3: a fixed array of elements of no width is
+    /// bounded apart from the data, never a huge allocation.
     #[test]
-    fn an_array_longer_than_the_data_is_an_error() {
+    fn an_array_of_empty_elements_is_bounded() {
         let idl = idl_with(
             "Many",
             json!({ "kind": "struct", "fields": [{ "name": "xs", "type": { "array": [{ "defined": "Empty" }, 1_000_000_000_000u64] } }] }),
             json!([{ "name": "Empty", "type": { "kind": "struct", "fields": [] } }]),
         );
         let error = decode_account_fields(&idl, "Many", &[0; 8]).unwrap_err();
-        assert!(matches!(error, WalkError::EndOfBuffer { .. }), "{error}");
+        assert!(matches!(error, WalkError::TooManyElements), "{error}");
     }
 }

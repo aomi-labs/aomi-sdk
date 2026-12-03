@@ -644,7 +644,7 @@ fn solana_rules_are_checked() {
 mod tool {
     use aomi_sdk::bindings::aomi::package::types::ToolDef;
     use aomi_sdk::{Ctx, Outcome, Result, Tool};
-    use aomi_spec::display::{Chip, ToolDisplay, ToolOutcome, check_tool, tool_display};
+    use aomi_spec::display::{Chip, ToolDisplay, ToolOutcome, ToolView};
     use serde::Deserialize;
     use serde_json::{Value, json};
 
@@ -714,28 +714,36 @@ mod tool {
             group: Some("wallet".into()),
             writes: false,
         };
-        check_tool(&schema, &display).unwrap();
+        ToolView::of(&schema, &display).unwrap();
         let args = json!({ "chain_id": 8453, "token_in": super::BASE_USDC, "token_out": super::BASE_USDC, "amount_in": "2" });
         let out = json!({ "amount_out": "1990000" });
         let data = ToolOutcome::Data(&out);
-        let shown = tool_display(&schema, &display, &args, data, "8453", &super::Host);
+        let shown =
+            ToolView::of(&schema, &display)
+                .unwrap()
+                .display(&args, data, "8453", &super::Host);
         assert_eq!(shown.title.as_deref(), Some("Swap 2 USDC for USDC"));
         assert!(matches!(&shown.chips[0], Chip::Amount { amount, .. } if amount == "2"));
         let got = ToolDisplay {
             title: Some("Got {result.amount_out} {token_out}".into()),
             ..display.clone()
         };
-        let shown = tool_display(&schema, &got, &args, data, "8453", &super::Host);
+        let shown = ToolView::of(&schema, &got)
+            .unwrap()
+            .display(&args, data, "8453", &super::Host);
         assert_eq!(shown.title.as_deref(), Some("Got 1.99 USDC"));
         // Without its result the title does not render; the chips do.
         let pending = ToolOutcome::Pending;
-        let shown = tool_display(&schema, &got, &args, pending, "8453", &super::Host);
+        let shown =
+            ToolView::of(&schema, &got)
+                .unwrap()
+                .display(&args, pending, "8453", &super::Host);
         assert_eq!((shown.title, shown.chips.len()), (None, 1));
 
         // The provider never sees x-aomi.
         let provider = aomi_spec::tool_schema::normalize_tool_schema(schema.clone());
         assert!(!provider.to_string().contains("x-aomi"));
-        let refused = check_tool(
+        let refused = ToolView::of(
             &schema,
             &ToolDisplay {
                 title: Some("Swap {slippage_bps}".into()),
@@ -1849,7 +1857,7 @@ mod review3 {
     /// never read another property's array elements.
     #[test]
     fn a_tool_field_is_its_property_as_named() {
-        use aomi_spec::display::{ToolDisplay, ToolOutcome, tool_display};
+        use aomi_spec::display::{ToolDisplay, ToolOutcome, ToolView};
         let schema = json!({ "type": "object", "properties": {
             "token": { "type": "string", "x-aomi": "token" },
             "amounts[]": { "type": "string", "x-aomi": { "amount_raw": "token" } },
@@ -1857,9 +1865,7 @@ mod review3 {
         } });
         let args = json!({ "token": BASE_USDC, "amounts[]": "5000000", "amounts": ["7000000", "9000000"] });
         let display = ToolDisplay::default();
-        let shown = tool_display(
-            &schema,
-            &display,
+        let shown = ToolView::of(&schema, &display).unwrap().display(
             &args,
             ToolOutcome::Pending,
             "base",
@@ -1874,9 +1880,7 @@ mod review3 {
             "amount": { "type": "string", "x-aomi": { "amount_raw": "tokens[0]" } },
         } });
         let args = json!({ "tokens[0]": BASE_USDC, "amount": "1500000" });
-        let shown = tool_display(
-            &schema,
-            &display,
+        let shown = ToolView::of(&schema, &display).unwrap().display(
             &args,
             ToolOutcome::Pending,
             "base",
@@ -1891,7 +1895,7 @@ mod review3 {
     /// property, never an element of a returned array.
     #[test]
     fn a_tool_result_has_the_declared_shape() {
-        use aomi_spec::display::{ToolDisplay, ToolOutcome, tool_display};
+        use aomi_spec::display::{ToolDisplay, ToolOutcome, ToolView};
         let schema = json!({ "type": "object", "properties": {},
             "x-aomi": { "result": { "type": "object", "properties": {
                 "0": { "type": "string", "x-aomi": "token" },
@@ -1901,9 +1905,7 @@ mod review3 {
             ..ToolDisplay::default()
         };
         let data = json!([BASE_USDC]);
-        let shown = tool_display(
-            &schema,
-            &display,
+        let shown = ToolView::of(&schema, &display).unwrap().display(
             &json!({}),
             ToolOutcome::Data(&data),
             "base",
@@ -1911,9 +1913,7 @@ mod review3 {
         );
         assert_eq!(shown.title, None);
         let data = json!({ "0": BASE_USDC });
-        let shown = tool_display(
-            &schema,
-            &display,
+        let shown = ToolView::of(&schema, &display).unwrap().display(
             &json!({}),
             ToolOutcome::Data(&data),
             "base",
@@ -2056,6 +2056,210 @@ mod review3 {
                 .as_deref()
                 .is_some_and(|m| m.contains("native coin ETH")),
             "{refusal:?}"
+        );
+    }
+}
+
+/// RV-SDK4's findings (notes/unified-packages/trace/REVIEW-RV-SDK4.md),
+/// each red on `a8c9a05`.
+mod review4 {
+    use super::*;
+    use aomi_spec::TokenRegistry;
+    use aomi_spec::display::{ToolDisplay, ToolOutcome, ToolView};
+
+    fn unbound(chips: &[Chip]) -> Vec<Value> {
+        (chips.iter())
+            .map(|c| serde_json::to_value(c).unwrap())
+            .filter(|c| c["kind"] == "unbound")
+            .collect()
+    }
+
+    /// C1: an amount whose token the host does not know keeps the chain
+    /// its token field names: never the tool's other chain, never none.
+    #[test]
+    fn an_unbound_amount_keeps_its_tokens_chain() {
+        // One input chain (Base), the result's own chain (Solana).
+        let schema = json!({ "type": "object", "properties": {
+            "chain": { "type": "string", "x-aomi": "chain" },
+            "token_in": { "type": "string", "x-aomi": "token" },
+            "amount_in": { "type": "string", "x-aomi": { "amount": "token_in" } },
+        }, "x-aomi": { "result": { "type": "object", "properties": {
+            "to_chain": { "type": "string", "x-aomi": "chain" },
+            "token_out": { "type": "string", "x-aomi": { "token": "result.to_chain" } },
+            "amount_out": { "type": "string", "x-aomi": { "amount_raw": "result.token_out" } },
+        } } } });
+        let args = json!({ "chain": "base", "token_in": BASE_USDC, "amount_in": "1" });
+        let out = json!({ "to_chain": "solana", "token_out": "WIF", "amount_out": "5000" });
+        let display = ToolDisplay::default();
+        let shown = ToolView::of(&schema, &display).unwrap().display(
+            &args,
+            ToolOutcome::Data(&out),
+            "base",
+            &Host,
+        );
+        let chips = unbound(&shown.chips);
+        assert_eq!(chips.len(), 1, "{:?}", shown.chips);
+        assert_eq!(chips[0]["chain"], "solana");
+        // Two input chains: the token's names the destination.
+        let bridge = json!({ "type": "object", "properties": {
+            "from_chain": { "type": "string", "x-aomi": "chain" },
+            "to_chain": { "type": "string", "x-aomi": "chain" },
+            "token_out": { "type": "string", "x-aomi": { "token": "to_chain" } },
+            "amount_out": { "type": "string", "x-aomi": { "amount_raw": "token_out" } },
+        } });
+        let args = json!({ "from_chain": "base", "to_chain": "solana", "token_out": "WIF", "amount_out": "5000" });
+        let shown = ToolView::of(&bridge, &display).unwrap().display(
+            &args,
+            ToolOutcome::Pending,
+            "base",
+            &Host,
+        );
+        let chips = unbound(&shown.chips);
+        assert_eq!(chips.len(), 1, "{:?}", shown.chips);
+        assert_eq!(chips[0]["chain"], "solana");
+    }
+
+    /// C1: an amount whose token field is missing is no title text: the
+    /// whole title falls back, never "Pay 5".
+    #[test]
+    fn an_amount_without_its_token_renders_no_title() {
+        let schema = json!({ "type": "object", "properties": {
+            "chain": { "type": "string", "x-aomi": "chain" },
+            "token": { "type": "string", "x-aomi": "token" },
+            "amount": { "type": "string", "x-aomi": { "amount": "token" } },
+        } });
+        let display = ToolDisplay {
+            title: Some("Pay {amount}".into()),
+            ..ToolDisplay::default()
+        };
+        let show = |args: Value| {
+            ToolView::of(&schema, &display).unwrap().display(
+                &args,
+                ToolOutcome::Pending,
+                "base",
+                &Host,
+            )
+        };
+        let shown = show(json!({ "chain": "base", "amount": "5" }));
+        assert_eq!(shown.title, None);
+        let chips = unbound(&shown.chips);
+        assert_eq!(chips.len(), 1, "{:?}", shown.chips);
+        assert_eq!(chips[0]["chain"], "base");
+        // With its token (even a symbol the host does not know) it shows.
+        let shown = show(json!({ "chain": "base", "token": BASE_USDC, "amount": "5" }));
+        assert_eq!(shown.title.as_deref(), Some("Pay 5"));
+        let shown = show(json!({ "chain": "base", "token": "WIF", "amount": "5" }));
+        assert_eq!(shown.title.as_deref(), Some("Pay 5"));
+        // Nor does a token on a chain the call does not name.
+        let shown = show(json!({ "token": BASE_USDC, "amount": "5" }));
+        assert_eq!(shown.title, None);
+    }
+
+    /// An IDL with account `Market` of `fields` and `types`.
+    fn market_idl(fields: Value, types: Value) -> String {
+        let mut all =
+            vec![json!({ "name": "Market", "type": { "kind": "struct", "fields": fields } })];
+        all.extend(types.as_array().unwrap().iter().cloned());
+        json!({
+            "address": PROGRAM,
+            "metadata": { "name": "vault", "version": "0.1.0" },
+            "instructions": [],
+            "accounts": [{ "name": "Market", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8] }],
+            "types": all,
+        })
+        .to_string()
+    }
+
+    fn vault(idl: &str) -> Result<Bundle, ReleaseRejection> {
+        let text = format!(
+            "[package]\nname = \"vault\"\ndescription = \"V.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"solana\"]\n[onchain.vault]\naddress = {{ solana = \"{PROGRAM}\" }}\n[onchain.vault.title]\nMarket = \"Check {{result.mint}}\"\n"
+        );
+        pack(&[("aomi.toml", &text), ("idl/vault.json", idl)])
+    }
+
+    /// C2: pack takes what the encoder and decoder read: 17 options are
+    /// wrappers, no references.
+    #[test]
+    fn pack_takes_the_types_the_codecs_read() {
+        let mut deep = json!("u8");
+        for _ in 0..17 {
+            deep = json!({ "option": deep });
+        }
+        let idl = market_idl(
+            json!([{ "name": "mint", "type": "pubkey" }, { "name": "deep", "type": deep }]),
+            json!([]),
+        );
+        let parsed = aomi_idl::Idl::from_json_slice(idl.as_bytes()).unwrap();
+        let value = json!({ "mint": PROGRAM, "deep": 7 });
+        let ty = aomi_idl::account_type(&parsed, "Market").unwrap();
+        let mut body = Vec::new();
+        aomi_idl::encode_value(&parsed, &mut body, ty, &value, "market").unwrap();
+        let decoded = aomi_idl::decode_account_fields(&parsed, "Market", &body).unwrap();
+        assert_eq!(decoded, value);
+        let bundle = vault(&idl).unwrap_or_else(|e| panic!("{}", e.message));
+        let program = &bundle.descriptor().unwrap().contracts["vault"];
+        let shown = program.display_account("Market", TICKET, &decoded, &Host);
+        assert_eq!(shown.unwrap().title.as_deref(), Some("Check MarB…q7aD"));
+    }
+
+    /// C2: pack checks every reference a value reaches, enum payloads and
+    /// deep structs included, not only what a title can show.
+    #[test]
+    fn pack_checks_every_reference() {
+        let mut deep = json!({ "kind": "struct", "fields": [{ "name": "x", "type": { "defined": "Missing" } }] });
+        for _ in 0..6 {
+            deep = json!({ "kind": "struct", "fields": [{ "name": "x", "type": deep }] });
+        }
+        let payload = json!({ "kind": "enum", "variants": [{ "name": "A" }, { "name": "B", "fields": [{ "name": "x", "type": { "defined": "Missing" } }] }] });
+        for (what, ty) in [("enum payload", payload), ("deep struct", deep)] {
+            let idl = market_idl(
+                json!([{ "name": "mint", "type": "pubkey" }, { "name": "f", "type": ty }]),
+                json!([]),
+            );
+            let message = vault(&idl).err().map(|r| r.message);
+            assert!(
+                message.as_deref().is_some_and(|m| m.contains("Missing")),
+                "{what}: {message:?}"
+            );
+        }
+    }
+
+    /// C1's class: a Solana display takes its chain from the program, so
+    /// an EVM contract never renders as a Solana instruction or account.
+    #[test]
+    fn an_evm_contract_has_no_solana_display() {
+        let bundle = aave("").unwrap_or_else(|e| panic!("{}", e.message));
+        let pool = &bundle.descriptor().unwrap().contracts["pool"];
+        let supply = calldata(
+            "supply(address,uint256,address,uint16)",
+            vec![
+                address(BASE_USDC),
+                uint(1_500_000, 256),
+                address(WALLET),
+                uint(0, 16),
+            ],
+        );
+        assert!(pool.display_call("base", &supply, None, &Host).is_some());
+        assert_eq!(pool.display_ix(&[], &supply, &Host), None);
+        assert_eq!(
+            pool.display_account("Market", TICKET, &json!({}), &Host),
+            None
+        );
+    }
+
+    /// C4: an own token may not read as the native coin of any chain with
+    /// one, UniFi Testnet's ETH included.
+    #[test]
+    fn every_native_coin_is_reserved() {
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
+        let registry =
+            TokenRegistry::of(pack(&[("aomi.toml", text)]).unwrap().descriptor().unwrap()).unwrap();
+        let coin = "[package]\nname = \"coin\"\ndescription = \"Coin.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"unifi-testnet\"]\n[onchain.coin]\naddress = { unifi-testnet = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"ETH\", name = \"Mine\", decimals = 18 }\n";
+        let bundle = pack(&[("aomi.toml", coin)]).unwrap();
+        let refusal = bundle.check_tokens("acme", &registry).err();
+        assert!(
+            refusal.is_some_and(|r| r.message.contains("native coin ETH")),
+            "unifi-testnet ETH packed as an own token"
         );
     }
 }

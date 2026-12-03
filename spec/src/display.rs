@@ -124,8 +124,10 @@ pub enum Chip {
     /// or an array's elements have no token array as long. `amount` as the
     /// call holds it: base units (`units`) for an on-chain or `amount_raw`
     /// value, whole tokens (`whole`) for a tool's `amount`; `all` for a
-    /// uint's largest value. `chain` when the call settles it (never
-    /// another in its place).
+    /// uint's largest value. `chain` is its token's chain, as for a
+    /// settled amount (the chain field its token field names, else the
+    /// tool's, else the call's); `None` when that chain is missing or
+    /// unknown, never another in its place.
     Unbound {
         chain: Option<String>,
         amount: String,
@@ -871,11 +873,16 @@ enum Seen {
 
 /// An amount as its title text and chip show it.
 struct Amount {
-    /// Always known for an amount of a token.
+    /// The chain of its token, whether the token resolves or not: the
+    /// chain field its token field names, else the tool's one, else the
+    /// call's; `None` when that chain is missing or unknown.
     chain: Option<String>,
-    /// Its token, when the call settles it: the native coin (no address)
-    /// or the token at an address, with what the host vouches for.
+    /// Its token, when the call settles it on `chain`: the native coin (no
+    /// address) or the token at an address, with what the host vouches for.
     token: Option<(Option<String>, Option<Token>)>,
+    /// The call names its token on a known chain (a symbol the host may
+    /// not know included): only then may a title show it.
+    named: bool,
     shown: String,
     /// `shown` is in whole tokens: only such an amount goes in a title.
     scaled: bool,
@@ -886,11 +893,10 @@ struct Amount {
 
 impl Amount {
     fn chip(&self) -> Chip {
-        let chain = self.chain.clone();
         let (amount, units, whole) = (self.shown.clone(), self.units.clone(), self.whole.clone());
-        match &self.token {
-            Some((address, token)) => Chip::Amount {
-                chain: chain.unwrap_or_default(),
+        match (&self.chain, &self.token) {
+            (Some(chain), Some((address, token))) => Chip::Amount {
+                chain: chain.clone(),
                 address: address.clone(),
                 amount,
                 units,
@@ -899,8 +905,8 @@ impl Amount {
                 token: token.clone(),
                 count: 1,
             },
-            None => Chip::Unbound {
-                chain,
+            _ => Chip::Unbound {
+                chain: self.chain.clone(),
                 amount,
                 units,
                 whole,
@@ -910,9 +916,18 @@ impl Amount {
     }
 }
 
-/// The token of an amount: its chain, address (`None` for the native coin)
-/// and what the host vouches for.
-type Denomination = (String, Option<String>, Option<Token>);
+/// The token of an amount: its address (`None` for the native coin) and
+/// what the host vouches for.
+type Denomination = (Option<String>, Option<Token>);
+
+/// What an amount slot's elements share: its binding, the token value it
+/// names (a tool's token field, an address argument) and that token's
+/// chain, each found once.
+struct Of<'s> {
+    denom: &'s Denom,
+    target: Option<&'s Slot>,
+    chain: Option<String>,
+}
 
 impl<'a> Call<'a> {
     pub(crate) fn new(
@@ -1055,7 +1070,7 @@ impl<'a> Call<'a> {
                 })
             }
             Role::Amount { .. } => match self.amounts(i) {
-                [amount] if amount.scaled && amount.chain.is_some() => Some(amount.shown.clone()),
+                [amount] if amount.scaled && amount.named => Some(amount.shown.clone()),
                 _ => None,
             },
             Role::Chain => self.lookup.chain_name(&text()?),
@@ -1072,42 +1087,58 @@ impl<'a> Call<'a> {
     /// The amounts at slot `i`, resolved once: one for a single value;
     /// for an array's elements each non-zero element's, of the token at the
     /// same position of an array as long, else of no token (shown, never
-    /// left out).
+    /// left out). The token's value and chain are found once for all.
     fn amounts(&self, i: usize) -> &[Amount] {
         self.amounts[i].get_or_init(|| {
             let slot = &self.fields.slots[i];
             let Some(Role::Amount { token, raw }) = &slot.role else {
                 return Vec::new();
             };
+            let target = match token {
+                Denom::Value(key) => self.fields.find(key).map(|t| &self.fields.slots[t]),
+                _ => None,
+            };
+            let of = Of {
+                denom: token,
+                target,
+                chain: match token {
+                    Denom::Value(_) => target.and_then(|t| self.chain_at(t)),
+                    _ => self.chain_of(None),
+                },
+            };
             let Some(array) = slot.key.array() else {
                 return self
-                    .amount(slot, Some(token), *raw, None)
+                    .amount(slot, &of, true, *raw, None)
                     .into_iter()
                     .collect();
             };
             let len = self.len(&array).unwrap_or_default();
             let paired = match token {
                 Denom::Listed => self.listed.len() == len,
-                Denom::Value(target) => target.array().and_then(|a| self.len(&a)) == Some(len),
+                Denom::Value(_) => {
+                    (target.and_then(|t| t.key.array())).and_then(|a| self.len(&a)) == Some(len)
+                }
                 Denom::Native | Denom::ListedAt(_) => false,
             };
-            let token = paired.then_some(token);
             (0..len)
-                .filter_map(|e| self.amount(slot, token, *raw, Some(e)))
+                .filter_map(|e| self.amount(slot, &of, paired, *raw, Some(e)))
                 .collect()
         })
     }
 
-    /// The amount at `slot` (an array's `element`), of `token` when the
-    /// call settles it: the native coin, the token at an address (by the
+    /// The amount at `slot` (an array's `element`), of the token `of`
+    /// names when the call settles it (`paired`: an array's elements have
+    /// as many tokens): the native coin, the token at an address (by the
     /// host's token facts or decimals), or a symbol the host vouches for.
-    /// Base units with unknown decimals stay unscaled; `units` and `whole`
-    /// keep the exact quantity wherever it is known. `None` only for a
-    /// value that is no amount, and an element that is zero.
+    /// Its chain is its token's, settled or not. Base units with unknown
+    /// decimals stay unscaled; `units` and `whole` keep the exact quantity
+    /// wherever it is known. `None` only for a value that is no amount, and
+    /// an element that is zero.
     fn amount(
         &self,
         slot: &Slot,
-        token: Option<&Denom>,
+        of: &Of,
+        paired: bool,
         raw: bool,
         element: Option<usize>,
     ) -> Option<Amount> {
@@ -1133,12 +1164,12 @@ impl<'a> Call<'a> {
         if zero && element.is_some() {
             return None;
         }
-        let settled = token.and_then(|token| self.denomination(token, element));
-        let (chain, token) = match settled {
-            Some((chain, address, facts)) => (Some(chain), Some((address, facts))),
-            None => (self.chain_of(None), None),
-        };
-        let decimals = match (&token, &chain) {
+        let chain = of.chain.as_deref().filter(|_| paired);
+        let value = (of.target.filter(|_| paired)).and_then(|t| self.text_at(&t.key, element));
+        let token =
+            chain.and_then(|chain| self.denomination(of.denom, value.as_deref(), chain, element));
+        let named = token.is_some() || (chain.is_some() && value.is_some());
+        let decimals = match (&token, chain) {
             (Some((_, Some(facts))), _) => Some(facts.decimals),
             (Some((Some(address), None)), Some(chain)) => self.lookup.decimals(chain, address),
             _ => None,
@@ -1162,8 +1193,9 @@ impl<'a> Call<'a> {
             ),
         };
         Some(Amount {
-            chain,
+            chain: of.chain.clone(),
             token: token.map(|(address, facts)| (address.as_deref().map(canonical), facts)),
+            named,
             shown,
             scaled,
             units,
@@ -1172,32 +1204,32 @@ impl<'a> Call<'a> {
         })
     }
 
-    /// The token `token` names for the amount at `element`, when the call
-    /// settles it.
-    fn denomination(&self, token: &Denom, element: Option<usize>) -> Option<Denomination> {
+    /// The token `denom` names on `chain` for the amount at `element`, when
+    /// the call settles it; `value` is the token value a [`Denom::Value`]
+    /// names there.
+    fn denomination(
+        &self,
+        denom: &Denom,
+        value: Option<&str>,
+        chain: &str,
+        element: Option<usize>,
+    ) -> Option<Denomination> {
         let listed = |i: usize| {
-            let (chain, address) = (self.chain_of(None)?, self.listed.get(i)?.clone());
-            let facts = self.lookup.token(&chain, &address);
-            Some((chain, Some(address), facts))
+            let address = self.listed.get(i)?.clone();
+            let facts = self.lookup.token(chain, &address);
+            Some((Some(address), facts))
         };
-        match token {
-            Denom::Native => {
-                let chain = self.chain_of(None)?;
-                let facts = self.lookup.native(&chain);
-                Some((chain, None, facts))
-            }
+        match denom {
+            Denom::Native => Some((None, self.lookup.native(chain))),
             Denom::Listed => listed(element?),
             Denom::ListedAt(index) => listed(self.text(index)?.parse().ok()?),
-            Denom::Value(target) => {
-                let target = &self.fields.slots[self.fields.find(target)?];
-                let chain = self.chain_at(target)?;
-                let value = self.text_at(&target.key, element)?;
-                if looks_like_address(&value) {
-                    let facts = self.lookup.token(&chain, &value);
-                    return Some((chain, Some(value), facts));
+            Denom::Value(_) => {
+                let value = value?;
+                if looks_like_address(value) {
+                    return Some((Some(value.to_owned()), self.lookup.token(chain, value)));
                 }
-                let (address, facts) = self.lookup.token_by_symbol(&chain, &value)?;
-                Some((chain, Some(address), Some(facts)))
+                let (address, facts) = self.lookup.token_by_symbol(chain, value)?;
+                Some((Some(address), Some(facts)))
             }
         }
     }
@@ -1498,45 +1530,52 @@ pub enum ToolOutcome<'a> {
     Transaction,
 }
 
-/// Checks a tool's `x-aomi` fields, and its `title` and `group` against
-/// them: what the release check runs on each tool.
-pub fn check_tool(schema: &Value, display: &ToolDisplay) -> Result<(), String> {
-    let fields = Fields::of_tool(schema, display.writes)?;
-    if let Some(title) = &display.title {
-        Template::compile(title, &fields, Grammar::V1_1)
-            .map_err(|e| format!("title {title:?}: {e}"))?;
-    }
-    if let Some(group) = &display.group
-        && (group.starts_with("result.") || fields.slot(group).is_none())
-    {
-        return Err(format!("group {group} is not one of its fields"));
-    }
-    Ok(())
+/// A tool's display, checked and resolved once from its stored schema and
+/// `[tools.<name>]`: what the release check runs on each tool
+/// ([`ToolView::of`]), and what the host keeps to render each of its calls
+/// ([`ToolView::display`]).
+#[derive(Clone, Debug)]
+pub struct ToolView {
+    fields: Fields,
+    title: Option<Template>,
 }
 
-/// A tool call's display: its `[tools.<name>]` title rendered with its
-/// arguments and, for a data outcome of a tool that does not write, its
-/// result, and the chips of its typed fields. `schema` is the tool's stored
-/// schema.
-pub fn tool_display(
-    schema: &Value,
-    display: &ToolDisplay,
-    args: &Value,
-    outcome: ToolOutcome,
-    chain: &str,
-    lookup: &dyn Lookup,
-) -> Display {
-    let Ok(fields) = Fields::of_tool(schema, display.writes) else {
-        return Display::default();
-    };
-    let template =
-        (display.title.as_deref()).and_then(|t| Template::compile(t, &fields, Grammar::V1_1).ok());
-    let outputs = match outcome {
-        ToolOutcome::Data(data) if fields.outputs => Some(data),
-        _ => None,
-    };
-    let call = Call::new(&fields, args, outputs, chain, &[], &[], lookup);
-    call.display(template.as_ref())
+impl ToolView {
+    /// Checks the tool's `x-aomi` fields, and its `title` and `group`
+    /// against them.
+    pub fn of(schema: &Value, display: &ToolDisplay) -> Result<Self, String> {
+        let fields = Fields::of_tool(schema, display.writes)?;
+        let title = (display.title.as_ref())
+            .map(|title| {
+                Template::compile(title, &fields, Grammar::V1_1)
+                    .map_err(|e| format!("title {title:?}: {e}"))
+            })
+            .transpose()?;
+        if let Some(group) = &display.group
+            && (group.starts_with("result.") || fields.slot(group).is_none())
+        {
+            return Err(format!("group {group} is not one of its fields"));
+        }
+        Ok(Self { fields, title })
+    }
+
+    /// A call's display: the title rendered with its arguments and, for a
+    /// data outcome of a tool that does not write, its result, and the
+    /// chips of its typed fields.
+    pub fn display(
+        &self,
+        args: &Value,
+        outcome: ToolOutcome,
+        chain: &str,
+        lookup: &dyn Lookup,
+    ) -> Display {
+        let outputs = match outcome {
+            ToolOutcome::Data(data) if self.fields.outputs => Some(data),
+            _ => None,
+        };
+        let call = Call::new(&self.fields, args, outputs, chain, &[], &[], lookup);
+        call.display(self.title.as_ref())
+    }
 }
 
 #[cfg(test)]
@@ -1923,21 +1962,16 @@ mod tests {
     }
 
     fn tool(title: &str, args: Value) -> Display {
-        tool_display(
-            &swap_schema(),
-            &titled(title),
-            &args,
-            ToolOutcome::Pending,
-            "8453",
-            &Host,
-        )
+        ToolView::of(&swap_schema(), &titled(title))
+            .unwrap()
+            .display(&args, ToolOutcome::Pending, "8453", &Host)
     }
 
     #[test]
     fn tool_titles_use_their_annotated_fields() {
         let schema = swap_schema();
         let title = "Swap {amount_in} {token_in} for {token_out}";
-        check_tool(
+        ToolView::of(
             &schema,
             &ToolDisplay {
                 group: Some("wallet".into()),
@@ -1956,7 +1990,12 @@ mod tests {
         let args =
             json!({ "chain_id": 8453, "token_in": "PEPE", "token_out": USDC, "amount_in": "5" });
         let got = titled("Get {result.amount_out} {token_out} on {chain}");
-        let shown = tool_display(&schema, &got, &args, ToolOutcome::Data(&result), "1", &Host);
+        let shown = ToolView::of(&schema, &got).unwrap().display(
+            &args,
+            ToolOutcome::Data(&result),
+            "1",
+            &Host,
+        );
         assert_eq!(shown.title.as_deref(), Some("Get 2 USDC on Base"));
         // The PEPE amount is of no token the host knows; USDC's token chip
         // is its amount's.
@@ -1966,7 +2005,12 @@ mod tests {
             shown.chips
         );
         // A transaction outcome has no result.
-        let shown = tool_display(&schema, &got, &args, ToolOutcome::Transaction, "1", &Host);
+        let shown = ToolView::of(&schema, &got).unwrap().display(
+            &args,
+            ToolOutcome::Transaction,
+            "1",
+            &Host,
+        );
         assert_eq!(shown.title, None);
     }
 
@@ -2056,13 +2100,13 @@ mod tests {
         let mut bridge = swap_schema();
         bridge["properties"]["to_chain"] = json!({ "type": "integer", X_AOMI: "chain" });
         assert!(
-            check_tool(&bridge, &titled("Bridge on {chain}"))
+            ToolView::of(&bridge, &titled("Bridge on {chain}"))
                 .unwrap_err()
                 .contains("two chain fields")
         );
         bridge["properties"]["coin"] = json!({ "type": "string", X_AOMI: "token" });
         assert!(
-            check_tool(&bridge, &ToolDisplay::default())
+            ToolView::of(&bridge, &ToolDisplay::default())
                 .unwrap_err()
                 .contains("two chain fields")
         );
@@ -2075,7 +2119,7 @@ mod tests {
             for (field, meta) in patch.as_object().unwrap() {
                 schema["properties"][field][X_AOMI] = meta.clone();
             }
-            let error = check_tool(&schema, &ToolDisplay::default()).unwrap_err();
+            let error = ToolView::of(&schema, &ToolDisplay::default()).unwrap_err();
             assert!(error.contains(message), "{error}");
         };
         refuse(json!({ "token_in": "coin" }), "is \"chain\"");
@@ -2106,27 +2150,27 @@ mod tests {
         let mut number = swap_schema();
         number["properties"]["amount_in"]["type"] = json!("number");
         assert!(
-            check_tool(&number, &ToolDisplay::default())
+            ToolView::of(&number, &ToolDisplay::default())
                 .unwrap_err()
                 .contains("loses digits")
         );
         let mut nested = swap_schema();
         nested["properties"]["route"] = json!({ "type": "object", "properties": { "via": { "type": "string", X_AOMI: "token" } } });
         assert!(
-            check_tool(&nested, &ToolDisplay::default())
+            ToolView::of(&nested, &ToolDisplay::default())
                 .unwrap_err()
                 .contains("properties.route.properties.via")
         );
         let mut dotted = swap_schema();
         dotted["properties"]["a.b"] = json!({ "type": "string", X_AOMI: "wallet" });
         assert!(
-            check_tool(&dotted, &ToolDisplay::default())
+            ToolView::of(&dotted, &ToolDisplay::default())
                 .unwrap_err()
                 .contains("dot")
         );
         dotted["properties"]["a.b"] = json!({ "type": "string" });
         assert!(
-            check_tool(&dotted, &titled("Pay {a.b}"))
+            ToolView::of(&dotted, &titled("Pay {a.b}"))
                 .unwrap_err()
                 .contains("not one of its values")
         );
@@ -2140,20 +2184,20 @@ mod tests {
             let mut schema = swap_schema();
             schema[X_AOMI] = root;
             assert!(
-                check_tool(&schema, &ToolDisplay::default())
+                ToolView::of(&schema, &ToolDisplay::default())
                     .unwrap_err()
                     .contains("only the result schema")
             );
         }
         let schema = swap_schema();
-        let title = |t: &str| check_tool(&schema, &titled(t));
+        let title = |t: &str| ToolView::of(&schema, &titled(t));
         assert!(
             title("Swap {slippage_bps}")
                 .unwrap_err()
                 .contains("bound to no token")
         );
         assert!(title("Swap on {chain}").is_ok());
-        let group = check_tool(
+        let group = ToolView::of(
             &schema,
             &ToolDisplay {
                 group: Some("result.amount_out".into()),
@@ -2163,7 +2207,7 @@ mod tests {
         assert!(group.unwrap_err().contains("group"));
         let plain = json!({ "type": "object", "properties": { "q": { "type": "string" } } });
         assert!(
-            check_tool(&plain, &titled("Search on {chain}"))
+            ToolView::of(&plain, &titled("Search on {chain}"))
                 .unwrap_err()
                 .contains("#[aomi(chain)]")
         );
@@ -2179,14 +2223,9 @@ mod tests {
         let unknown = "0x9999999999999999999999999999999999999999";
         for token in [USDC, unknown] {
             let args = json!({ "chain_id": 8453, "token_in": token, "amount_in": "1.00000001", "amount_min": "1.00000002" });
-            let shown = tool_display(
-                &schema,
-                &ToolDisplay::default(),
-                &args,
-                ToolOutcome::Pending,
-                "8453",
-                &Host,
-            );
+            let shown = ToolView::of(&schema, &ToolDisplay::default())
+                .unwrap()
+                .display(&args, ToolOutcome::Pending, "8453", &Host);
             let wholes: Vec<_> = (shown.chips.iter())
                 .filter_map(|c| match c {
                     Chip::Amount { amount, whole, .. } => Some((amount.as_str(), whole.as_deref())),
@@ -2202,14 +2241,9 @@ mod tests {
         // The same quantity twice is one chip.
         let args =
             json!({ "chain_id": 8453, "token_in": USDC, "amount_in": "1.50", "amount_min": "1.5" });
-        let shown = tool_display(
-            &schema,
-            &ToolDisplay::default(),
-            &args,
-            ToolOutcome::Pending,
-            "8453",
-            &Host,
-        );
+        let shown = ToolView::of(&schema, &ToolDisplay::default())
+            .unwrap()
+            .display(&args, ToolOutcome::Pending, "8453", &Host);
         assert_eq!(shown.chips.len(), 1);
     }
 
@@ -2234,9 +2268,7 @@ mod tests {
         let checksummed = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
         let args = json!({ "chain_id": 8453, "token_in": USDC, "token_out": checksummed, "amount_in": "2" });
         let display = titled("Swap {amount_in} {token_in} for {token_out}");
-        let shown = tool_display(
-            &swap_schema(),
-            &display,
+        let shown = ToolView::of(&swap_schema(), &display).unwrap().display(
             &args,
             ToolOutcome::Pending,
             "8453",
@@ -2244,9 +2276,7 @@ mod tests {
         );
         assert_eq!(shown.chips.len(), 1, "{:?}", shown.chips);
         let args = json!({ "chain_id": 8453, "token_in": checksummed, "token_out": USDC, "wallet": WALLET.to_uppercase().replace("0X", "0x") });
-        let shown = tool_display(
-            &swap_schema(),
-            &display,
+        let shown = ToolView::of(&swap_schema(), &display).unwrap().display(
             &args,
             ToolOutcome::Pending,
             "8453",
@@ -2259,9 +2289,7 @@ mod tests {
         // Amounts too: 2 USDC in, 2 USDC out, spelled two ways.
         let args = json!({ "chain_id": 8453, "token_in": USDC, "token_out": checksummed, "amount_in": "2" });
         let out = json!({ "amount_out": "2000000" });
-        let shown = tool_display(
-            &swap_schema(),
-            &display,
+        let shown = ToolView::of(&swap_schema(), &display).unwrap().display(
             &args,
             ToolOutcome::Data(&out),
             "8453",
@@ -2277,26 +2305,33 @@ mod tests {
     fn a_tool_that_writes_has_no_outputs() {
         let schema = swap_schema();
         let got = "Got {result.amount_out} {token_out}";
-        assert!(check_tool(&schema, &titled(got)).is_ok());
+        assert!(ToolView::of(&schema, &titled(got)).is_ok());
         let writes = ToolDisplay {
             writes: true,
             ..titled(got)
         };
         assert!(
-            check_tool(&schema, &writes)
+            ToolView::of(&schema, &writes)
                 .unwrap_err()
                 .contains("only reads have outputs")
         );
+        // Its data outcome fills no result: no amount out.
         let args = json!({ "chain_id": 8453, "token_out": USDC });
         let result = json!({ "amount_out": "2000000" });
-        let shown = tool_display(
+        let view = ToolView::of(
             &schema,
-            &writes,
-            &args,
-            ToolOutcome::Data(&result),
-            "8453",
-            &Host,
+            &ToolDisplay {
+                writes: true,
+                ..ToolDisplay::default()
+            },
         );
-        assert_eq!(shown.title, None);
+        let shown = view
+            .unwrap()
+            .display(&args, ToolOutcome::Data(&result), "8453", &Host);
+        assert!(
+            !shown.chips.iter().any(|c| matches!(c, Chip::Amount { .. })),
+            "{:?}",
+            shown.chips
+        );
     }
 }
