@@ -38,6 +38,8 @@ enum Command {
     /// packed first, or a bundle file, such as an existing release. Its
     /// guard ids name the publisher `local`. A folder keeps the release in
     /// `.aomi-release.json`, which a backend's `--packages-dir` runs it from.
+    /// `untitled` lists the tools, writes and skill-named reads without a
+    /// title.
     Check {
         path: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
@@ -208,7 +210,9 @@ impl Command {
                         .map_err(|e| Refusal::new("io", e.to_string()))?;
                     prepare(&path, &json)?;
                 }
-                Ok(json!({ "release": checked.release }))
+                // What a person would see untitled: warnings, not refusals.
+                let untitled = bundle.untitled(&checked.release.tools);
+                Ok(json!({ "release": checked.release, "untitled": untitled }))
             }
             Self::Test {
                 folder,

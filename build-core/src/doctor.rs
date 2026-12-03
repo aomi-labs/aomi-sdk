@@ -1,5 +1,7 @@
 //! `doctor`: the server's own checks on a project, run locally without
-//! compiling anything, and the toolchain a package with tools needs.
+//! compiling anything, and the toolchain a package with tools needs. It
+//! warns about `[onchain]` writes and skill-named reads without a title;
+//! `check` also lists untitled tools.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -124,6 +126,12 @@ impl Doctor {
                 let name = &bundle.manifest().config.package.name;
                 if folder.file_name().is_some_and(|f| f != name.as_str()) {
                     let message = format!("the folder is not named after the package {name}");
+                    self.push(Level::Warn, subject, message);
+                }
+                // The component is not built here: its tools are listed by check.
+                let untitled = bundle.untitled(&[]);
+                if !untitled.is_empty() {
+                    let message = format!("no title: {}", untitled.join(", "));
                     self.push(Level::Warn, subject, message);
                 }
                 let generated = std::fs::read(folder.join(crate::generate::DESCRIPTOR)).ok();

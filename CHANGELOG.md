@@ -1,15 +1,66 @@
 # Changelog
 
-## Unreleased
+## 8.1.0
+
+`aomi-sdk`, `aomi-sdk-macros`, `aomi-spec`, `aomi-sandbox` and `aomi-build-core`. The contract is
+`aomi:package@1.1.0` (`sdk/wit/CONTRACT.md` §16, §17): `continuation.signed-transaction`, and
+titles, names and tokens for display. Components built for 1.0 link unchanged, and a manifest
+that uses a 1.1 display key needs `engine = "^1.1"`.
 
 ### Added
 
+- `continuation.signed-transaction` (WIT `continuation` interface,
+  `aomi_sandbox::HostServices::continuation_signed_transaction`): the signed
+  payload of the call's resolved venue-broadcast commit while it awaits
+  broadcast. A prepared transaction leg may set `"broadcaster": "venue"` when
+  it carries a `follow-up`.
+- `svm`: decode Solana v1 (SIMD-0385) transactions, and resolve a v1 config
+  into compute budget instructions. `chain.svm-read` also allows
+  getMultipleAccounts, getTokenLargestAccounts, getTokenSupply, getSlot,
+  getBlock and getProgramAccounts, with SDK helpers for each.
 - EVM `[onchain]` checks accept lists such as `mode = [1, 2]`, tuple fields
   such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also
   matches a left-padded `bytes32` recipient. `warn.<fn>` reports mismatches
   without blocking. Solana keeps its existing scalar `"$wallet"` and
   `token_owner` checks. Existing compiled single-value blocking checks
   keep their serialized form.
+- `[onchain.<label>]`: `name` (at most 32 characters), `icon` (a monochrome SVG, checked as the
+  package icon), `token` (`"aomi/tokens"` for a token Aomi's registry names, or `{ symbol, name,
+  decimals, icon?, underlying? }` for the package's own; decimals one number or per chain),
+  `account = true` (a plain Solana account), titles for reads (EVM view and pure functions,
+  Solana account types) and `[onchain.<label>.amounts]` (an integer argument, or a read's
+  `result.<output>`, bound to a token argument's decimals or `native`).
+- Title placeholders: `{arg}` (inputs by interface name, tuple members as `{arg.member}`, Solana
+  accounts too), `{arg.name}` (a token's full name), `{result.<output>}` / `{result.0}` (reads
+  and tools only), `{chain}`. The build refuses a placeholder that names nothing, an integer bound
+  to no token, any other type, an output on a write, and a title over 48 characters or lines.
+- `[package] onchain = "onchain.toml"`: more `[onchain]` sections in a file of the same schema,
+  merged; a label in both is refused. The release row's manifest holds the merged sections.
+- `[tools.<name>]`: `title`, `icon`, `group`. Tool fields carry `x-aomi` (`"chain"`, `"wallet"`,
+  `"token"`, `{"token": ..}`, `{"amount": ..}`, `{"amount_raw": ..}`), written by
+  `#[aomi_sdk::fields]` with `#[aomi(chain)]`, `#[aomi(token = "..")]`, `#[aomi(amount = "..")]`,
+  `#[aomi(amount_raw = "..")]`, `#[aomi(wallet)]`; `Tool::result_schema` (with
+  `aomi_sdk::result_schema::<T>()`) puts the result's schema under the root's `x-aomi.result`.
+  The release check refuses a malformed annotation, title or group; the provider schema drops
+  `x-aomi`.
+- `aomi_spec::display`: the template language and the one rendering the host uses.
+  `Deployment::display_call` (EVM calldata and return data), `display_ix` (a Solana
+  instruction), `display_account` (a decoded Solana account) and `display::tool_display` return
+  the title and typed chips (amount, token, contract, wallet; never the called contract) through
+  the host's `display::Lookup` (wallet, vouched token, named contract, decimals, chain names).
+- Coverage: `aomi-build-core check` prints `untitled` beside the release (model tools, `[onchain]`
+  writes and skill-named reads without a title); `doctor` warns about the writes and reads.
+  `Bundle::untitled`, `Descriptor::untitled`.
+
+### Changed
+
+- `aomi_sandbox::SERVED = ["1.1.0"]`; the WIT package is `aomi:package@1.1.0`.
+- `Descriptor::review` and `review_ix` take a `display::Lookup` instead of a symbol function; the
+  heading is the rendered title (an unvouched token shows as its short address, not the words
+  before the placeholder).
+- `descriptor.json` carries `name`, `icon`, `token`, `account`, `amounts` and `read_titles` when
+  set; the release metadata's descriptor also keeps read outputs, Solana account types and each
+  instruction's account names.
 
 ### Fixed
 

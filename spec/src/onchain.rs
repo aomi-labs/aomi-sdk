@@ -17,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::display::{self as show, Call, Display, Fields, Lookup, NATIVE, Role, Template};
 use crate::vocabulary::{CHAINS, wildcard_family, word};
 
 pub(crate) const DESCRIPTOR: &str = "descriptor.json";
@@ -51,13 +52,69 @@ pub struct Contract {
     /// A builtin evaluator for calls `check` cannot cover:
     /// `builtin/evm/<protocol>` or `builtin/svm/<protocol>`.
     pub verify: Option<String>,
-    /// The title a person sees for each write, a few words such as
-    /// `"Supply {asset}"`. `{arg}` names a token-address argument and shows
-    /// as the token's symbol from a curated list; when it cannot, the title
-    /// is the words before the first `{`. Unset, the title is the package
+    /// The title a person sees for a write or a read (Solana: an account
+    /// type the program owns), a few words such as `"Supply {amount}
+    /// {asset}"` (CONTRACT.md §17). Unset, a write's title is the package
     /// and the function.
     #[serde(default)]
     pub title: BTreeMap<String, String>,
+    /// The contract's name in titles and chips, at most 32 characters, such
+    /// as `"Aave pool"`.
+    pub name: Option<String>,
+    /// Path of a monochrome SVG for the contract, checked as the package
+    /// icon is; the package icon when unset.
+    pub icon: Option<String>,
+    /// The entry is a token: `"aomi/tokens"`, whose release names it, or
+    /// its own facts when the package's protocol issues it.
+    pub token: Option<TokenEntry>,
+    /// Solana: a plain account the agent reads, such as a market; no IDL.
+    #[serde(default)]
+    pub account: bool,
+    /// Integer arguments shown as amounts: each, or a read's
+    /// `result.<output>`, to the token argument whose decimals it uses, or
+    /// `native`. A binding applies to each write and read that has both.
+    #[serde(default)]
+    pub amounts: BTreeMap<String, String>,
+}
+
+/// The package that names the tokens many packages use; a `token` entry
+/// pointing to it takes its symbol, name, decimals and icon from there.
+pub const TOKEN_REGISTRY: &str = "aomi/tokens";
+
+/// What `token` says about an `[onchain]` entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum TokenEntry {
+    /// `"aomi/tokens"`.
+    Registry(String),
+    Own(OwnToken),
+}
+
+/// A token the package's protocol issues.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnToken {
+    /// The ticker, at most 16 characters without spaces: `aUSDC`.
+    pub symbol: String,
+    /// At most 40 characters: `Aave USDC`.
+    pub name: String,
+    /// One number, or one per chain of `address`. The descriptor always
+    /// has them per chain.
+    pub decimals: Decimals,
+    /// Path of a monochrome SVG, checked as the package icon is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// The `[onchain]` label of the token it is a receipt for (aUSDC:
+    /// `usdc`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlying: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Decimals {
+    All(u8),
+    PerChain(BTreeMap<String, u8>),
 }
 
 /// The tokens a contract may be approved for.
@@ -157,6 +214,31 @@ pub struct Deployment {
     /// Solana: the IDL's type definitions, which write args may name. For
     /// the review only, so `descriptor.json` leaves them out.
     pub types: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its icon's path in the bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Own token decimals are per chain here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<TokenEntry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub account: bool,
+    /// As written in `amounts`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub amounts: BTreeMap<String, String>,
+    /// The titles of reads, by canonical signature (EVM) or account type
+    /// (Solana), as written in `title`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub read_titles: BTreeMap<String, String>,
+    /// Each read's outputs as the ABI declares them. For display only, so
+    /// `descriptor.json` leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_outputs: Vec<Vec<Value>>,
+    /// Solana: the IDL's account types, `{ name, type }` with the struct
+    /// resolved. For display only, so `descriptor.json` leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +258,10 @@ pub struct Write {
     /// As written in `title`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Solana: the instruction's accounts by name, in order. For display
+    /// only, so `descriptor.json` leaves them out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -337,14 +423,16 @@ impl Descriptor {
             .any(|format| self.file(members, format) == file)
     }
 
-    /// The file in `format`. None has `types` or `read_args`.
+    /// The file in `format`. None has what only the review and display
+    /// read: `types`, `read_args`, `read_outputs` and `accounts`.
     fn file(&self, members: &BTreeMap<String, Vec<u8>>, format: Format) -> Vec<u8> {
         let mut value = serde_json::to_value(self).unwrap_or_default();
         for (label, d) in &self.contracts {
             let file = &mut value["contracts"][label];
             if let Some(file) = file.as_object_mut() {
-                file.remove("types");
-                file.remove("read_args");
+                for key in ["types", "read_args", "read_outputs", "accounts"] {
+                    file.remove(key);
+                }
             }
             let names: Vec<String> = match format {
                 Format::B1 if d.family == Family::Evm => {
@@ -374,6 +462,7 @@ impl Descriptor {
             }
             let writes = file["writes"].as_array_mut().into_iter().flatten();
             for (file, write) in writes.zip(&d.writes) {
+                file.as_object_mut().map(|file| file.remove("accounts"));
                 match format {
                     Format::B2 => {
                         file["args"] = (0..write.args.len()).map(|i| arg(&write.args, i)).collect()
@@ -667,10 +756,11 @@ impl Descriptor {
     }
 
     /// The review of a call to contract `label` of package `package` (its
-    /// name) on `chain`, from the decoded call: a title of a few words
-    /// (`Aave supply`) and, on the next line, the call with its named
-    /// arguments, addresses as their labels or `wallet`, and any native
-    /// value. `None` for a call that is none of its writes.
+    /// name) on `chain`, from the decoded call: its title (`Supply 1.5
+    /// USDC`; the package and the function, `Aave supply`, without one) and,
+    /// on the next line, the call with its named arguments, addresses as
+    /// their labels or `wallet`, and any native value. `None` for a call
+    /// that is none of its writes.
     #[expect(
         clippy::too_many_arguments,
         reason = "Keep the public descriptor review API compatible with package hosts"
@@ -683,23 +773,12 @@ impl Descriptor {
         data: &[u8],
         value: &str,
         wallet: &str,
-        symbol: &dyn Fn(&str) -> Option<String>,
+        lookup: &dyn Lookup,
     ) -> Option<String> {
         let d = self.contracts.get(label)?;
         let selector = format!("0x{}", hex::encode(data.get(..4)?));
         let write = d.writes.iter().find(|w| w.selector == selector)?;
-        let function = Function::parse(&write.signature).ok()?;
-        let types = function
-            .inputs
-            .iter()
-            .map(|p| p.resolve().ok())
-            .collect::<Option<Vec<_>>>()?;
-        let DynSolValue::Tuple(values) = DynSolType::Tuple(types)
-            .abi_decode_params(&data[4..])
-            .ok()?
-        else {
-            return None;
-        };
+        let values = decode(&write.signature, &data[4..])?;
         let args: Vec<_> = values
             .iter()
             .enumerate()
@@ -716,16 +795,9 @@ impl Descriptor {
             let amount = amount.trim_end_matches('0').trim_end_matches('.');
             details.push(format!("sends {amount} native"));
         }
-        let heading = match &write.title {
-            Some(t) => render(t, |name| {
-                let i = (0..values.len()).find(|&i| arg(&write.args, i) == name)?;
-                match &values[i] {
-                    DynSolValue::Address(a) => symbol(&a.to_string().to_lowercase()),
-                    _ => None,
-                }
-            }),
-            None => title(package, called),
-        };
+        let heading = (d.display_call(chain, data, None, lookup))
+            .and_then(|display| display.title)
+            .unwrap_or_else(|| title(package, called));
         Some(format!("{heading}\n{}", details.join("; ")))
     }
 
@@ -740,29 +812,10 @@ impl Descriptor {
         accounts: &[String],
         data: &[u8],
         wallet: &str,
-        symbol: &dyn Fn(&str) -> Option<String>,
+        lookup: &dyn Lookup,
     ) -> Option<String> {
         let d = self.contracts.get(label)?;
-        // The longest declared discriminator the data starts with.
-        let (write, body) = d
-            .writes
-            .iter()
-            .filter_map(|w| {
-                Some((
-                    w,
-                    data.strip_prefix(hex::decode(&w.selector[2..]).ok()?.as_slice())?,
-                ))
-            })
-            .min_by_key(|(_, body)| body.len())?;
-        // The walker decodes an account's fields; the args are one.
-        let idl = Idl::from_value(serde_json::json!({
-            "name": label, "version": "0",
-            "accounts": [{ "name": "args", "type": { "kind": "struct", "fields": write.args } }],
-            "types": d.types,
-        }));
-        let decoded = idl
-            .ok()
-            .and_then(|idl| aomi_idl::decode_account_fields(&idl, "args", body).ok());
+        let (write, decoded) = d.instruction(data)?;
         let args: Vec<_> = decoded
             .iter()
             .flat_map(Value::as_object)
@@ -794,14 +847,38 @@ impl Descriptor {
         } else if integers {
             details += "; integers in base units";
         }
-        let heading = match &write.title {
-            Some(t) => render(t, |name| {
-                let key = decoded.as_ref()?.get(name)?.as_str()?;
-                symbol(key)
-            }),
-            None => title(package, &write.name),
-        };
+        let heading = (d.display_ix(accounts, data, lookup))
+            .and_then(|display| display.title)
+            .unwrap_or_else(|| title(package, &write.name));
         Some(format!("{heading}\n{details}"))
+    }
+
+    /// Writes without a title, and reads (Solana: account types) that
+    /// `skills` names as a whole word without one, each as
+    /// `[onchain.<label>] <name>`: what `aomi build` lists so a package
+    /// shows no call untitled.
+    pub fn untitled(&self, skills: &str) -> Vec<String> {
+        let named = |name: &str| {
+            skills.match_indices(name).any(|(at, _)| {
+                let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                !word(skills[..at].chars().next_back())
+                    && !word(skills[at + name.len()..].chars().next())
+            })
+        };
+        let mut untitled = Vec::new();
+        for (label, d) in &self.contracts {
+            for write in d.writes.iter().filter(|w| w.title.is_none()) {
+                untitled.push(format!("[onchain.{label}] write {}", write.name));
+            }
+            let reads = (d.reads.iter().map(String::as_str))
+                .chain(d.accounts.iter().filter_map(|a| a["name"].as_str()));
+            for read in reads {
+                if !d.read_titles.contains_key(read) && named(name(read)) {
+                    untitled.push(format!("[onchain.{label}] read {}", name(read)));
+                }
+            }
+        }
+        untitled
     }
 
     /// One decoded value: an address as its label, `wallet` or itself, a
@@ -850,6 +927,189 @@ impl Deployment {
             Family::Evm => a.eq_ignore_ascii_case(address),
             Family::Svm => a == address,
         })
+    }
+
+    /// The write `data` calls (the longest declared discriminator it starts
+    /// with) and its arguments decoded from the IDL, `None` when they do not
+    /// decode.
+    fn instruction(&self, data: &[u8]) -> Option<(&Write, Option<Value>)> {
+        let (write, body) = (self.writes.iter())
+            .filter_map(|w| {
+                Some((
+                    w,
+                    data.strip_prefix(hex::decode(&w.selector[2..]).ok()?.as_slice())?,
+                ))
+            })
+            .min_by_key(|(_, body)| body.len())?;
+        // The walker decodes an account's fields; the args are one.
+        let idl = Idl::from_value(serde_json::json!({
+            "name": "args", "version": "0",
+            "accounts": [{ "name": "args", "type": { "kind": "struct", "fields": write.args } }],
+            "types": self.types,
+        }));
+        let decoded = idl
+            .ok()
+            .and_then(|idl| aomi_idl::decode_account_fields(&idl, "args", body).ok());
+        Some((write, decoded))
+    }
+
+    /// The values of write `write` (Solana: with the instruction's
+    /// accounts), its amounts bound.
+    fn write_fields(&self, write: &Write, accounts: &[String]) -> Fields {
+        let mut fields = match self.family {
+            Family::Evm => evm_fields(&write.args, None),
+            Family::Svm => svm_fields(&write.args, accounts, &self.types),
+        };
+        self.bind(&mut fields);
+        fields
+    }
+
+    /// The values of read `i`, its amounts bound.
+    fn read_fields(&self, i: usize) -> Fields {
+        let outputs = self
+            .read_outputs
+            .get(i)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let inputs = self.read_args.get(i).map(Vec::as_slice).unwrap_or_default();
+        let mut fields = evm_fields(inputs, Some(outputs));
+        self.bind(&mut fields);
+        fields
+    }
+
+    /// The values of an account of type `name`, as `result.*`.
+    fn account_fields(&self, name: &str) -> Option<Fields> {
+        let account = self.accounts.iter().find(|a| a["name"] == name)?;
+        let mut fields = Fields {
+            outputs: true,
+            ..Fields::default()
+        };
+        let members = account["type"]["fields"].as_array().into_iter().flatten();
+        for field in members {
+            svm_slot(field, "result.", &self.types, &mut fields.slots, 0);
+        }
+        self.bind(&mut fields);
+        Some(fields)
+    }
+
+    fn bind(&self, fields: &mut Fields) {
+        for (key, target) in &self.amounts {
+            fields.bind(key, target);
+        }
+    }
+
+    /// The display of an EVM call to it on `chain`: the write or read
+    /// `calldata` selects, decoded; a read's return data `output` fills
+    /// `result.*`. The title is its `title` when that renders; the chips
+    /// come from every typed value but the contract itself. `None` for a
+    /// call that is none of its writes and reads.
+    pub fn display_call(
+        &self,
+        chain: &str,
+        calldata: &[u8],
+        output: Option<&[u8]>,
+        lookup: &dyn Lookup,
+    ) -> Option<Display> {
+        let selector = calldata.get(..4)?;
+        let called = self.address.get(chain).map(String::as_str);
+        let show =
+            |fields: &Fields, title: Option<&String>, inputs: Value, outputs: Option<Value>| {
+                let template = title.and_then(|t| Template::compile(t, fields).ok());
+                let call = Call {
+                    fields,
+                    inputs: &inputs,
+                    outputs: outputs.as_ref(),
+                    chain,
+                    called,
+                    lookup,
+                };
+                call.display(template.as_ref())
+            };
+        let hex = format!("0x{}", hex::encode(selector));
+        if let Some(write) = self.writes.iter().find(|w| w.selector == hex) {
+            let values = decode(&write.signature, &calldata[4..])?;
+            let fields = self.write_fields(write, &[]);
+            return Some(show(
+                &fields,
+                write.title.as_ref(),
+                named(&values, &write.args),
+                None,
+            ));
+        }
+        let i = (self.reads.iter())
+            .position(|r| Function::parse(r).is_ok_and(|f| f.selector() == selector))?;
+        let read = &self.reads[i];
+        let values = decode(read, &calldata[4..])?;
+        let inputs = named(
+            &values,
+            self.read_args.get(i).map(Vec::as_slice).unwrap_or_default(),
+        );
+        let params = self
+            .read_outputs
+            .get(i)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let outputs = output.and_then(|o| Some(named(&decode_params(params, o)?, params)));
+        Some(show(
+            &self.read_fields(i),
+            self.read_titles.get(read),
+            inputs,
+            outputs,
+        ))
+    }
+
+    /// The display of a Solana instruction to this program: the write
+    /// `data` calls, its arguments and `accounts` by the IDL's names.
+    pub fn display_ix(
+        &self,
+        accounts: &[String],
+        data: &[u8],
+        lookup: &dyn Lookup,
+    ) -> Option<Display> {
+        let (write, decoded) = self.instruction(data)?;
+        let mut inputs = serde_json::Map::new();
+        for (name, key) in write.accounts.iter().zip(accounts) {
+            inputs.insert(name.clone(), Value::String(key.clone()));
+        }
+        for (name, value) in decoded.iter().flat_map(Value::as_object).flatten() {
+            inputs.insert(name.clone(), value.clone());
+        }
+        let fields = self.write_fields(write, &write.accounts);
+        let template = (write.title.as_ref()).and_then(|t| Template::compile(t, &fields).ok());
+        let inputs = Value::Object(inputs);
+        let call = Call {
+            fields: &fields,
+            inputs: &inputs,
+            outputs: None,
+            chain: "solana",
+            called: self.address.get("solana").map(String::as_str),
+            lookup,
+        };
+        Some(call.display(template.as_ref()))
+    }
+
+    /// The display of a Solana account of type `account` this program owns,
+    /// its data decoded to `fields` (the host's IDL decoding): its read
+    /// title over `result.*` and the chips of its typed fields. `None` for
+    /// an account type the IDL does not have.
+    pub fn display_account(
+        &self,
+        account: &str,
+        fields: &Value,
+        lookup: &dyn Lookup,
+    ) -> Option<Display> {
+        let slots = self.account_fields(account)?;
+        let title = self.read_titles.get(account);
+        let template = title.and_then(|t| Template::compile(t, &slots).ok());
+        let call = Call {
+            fields: &slots,
+            inputs: &Value::Null,
+            outputs: Some(fields),
+            chain: "solana",
+            called: None,
+            lookup,
+        };
+        Some(call.display(template.as_ref()))
     }
 
     /// The canonical signature of the write or read `name` names: a function
@@ -1014,9 +1274,6 @@ impl Deployment {
         {
             return Err(e);
         }
-        if let Some(e) = contract.title.keys().find_map(|n| unwritten("title", n)) {
-            return Err(e);
-        }
         let mut writes = Vec::new();
         for name in &contract.write {
             let found = (interface.as_ref())
@@ -1053,34 +1310,9 @@ impl Deployment {
                     });
                 }
             }
-            let title = match contract.title.get(name) {
-                None => None,
-                Some(title) => {
-                    let words = plain(title);
-                    if words.is_empty() || title.contains('\n') || title.chars().count() > 48 {
-                        return Err(format!(
-                            "title {name}: a few words on one line, at most 48 characters, that start with a word"
-                        ));
-                    }
-                    for arg in placeholders(title)? {
-                        let slot = found.slot(arg).ok_or_else(|| {
-                            format!("title {name}: {{{arg}}} is not one of its arguments")
-                        })?;
-                        if !slot.path.is_empty() {
-                            return Err(format!(
-                                "title {name}: {{{arg}}} must name a top-level argument"
-                            ));
-                        }
-                        if !matches!(
-                            slot.kind,
-                            Kind::Evm(DynSolType::Address) | Kind::Svm { pubkey: true }
-                        ) {
-                            return Err(format!("title {name}: {{{arg}}} is not an address"));
-                        }
-                    }
-                    Some(title.clone())
-                }
-            };
+            let accounts = (found.slots.iter())
+                .filter(|s| matches!(s.kind, Kind::Account))
+                .map(|s| s.name.clone());
             writes.push(Write {
                 name: name.clone(),
                 args: found.args,
@@ -1088,24 +1320,397 @@ impl Deployment {
                 selector: found.selector,
                 native_value,
                 checks,
-                title,
+                title: contract.title.get(name).cloned(),
+                accounts: accounts.collect(),
             });
         }
         let reads = interface.as_ref().map(Interface::reads).unwrap_or_default();
-        Ok(Self {
+        let mut deployment = Self {
             family,
             address,
             approval_spender: contract.approval_spender.clone(),
             verify,
             reads: reads.iter().map(|f| f.signature()).collect(),
             read_args: reads.iter().map(|f| args(&f.inputs)).collect(),
+            read_outputs: reads.iter().map(|f| args(&f.outputs)).collect(),
             writes,
             types: match &interface {
                 Some(Interface::Idl(idl)) => idl.types.clone(),
                 _ => Vec::new(),
             },
-            interface: interface.map(|_| path),
+            accounts: match &interface {
+                Some(Interface::Idl(idl)) => account_types(idl),
+                _ => Vec::new(),
+            },
+            interface: interface.as_ref().map(|_| path.clone()),
+            name: contract.name.clone(),
+            icon: contract.icon.clone(),
+            token: None,
+            account: contract.account,
+            amounts: contract.amounts.clone(),
+            read_titles: BTreeMap::new(),
+        };
+        deployment.token = (contract.token.as_ref())
+            .map(|token| deployment.compile_token(label, token, onchain))
+            .transpose()?;
+        if let Some(name) = &contract.name
+            && (!(1..=32).contains(&name.chars().count())
+                || name.trim() != name
+                || name.chars().any(|c| c.is_control() || c == '{' || c == '}'))
+        {
+            return Err(
+                "name: 1 to 32 characters on one line, without braces or surrounding spaces".into(),
+            );
+        }
+        if contract.account {
+            let plain = family == Family::Svm
+                && contract.address_only()
+                && interface.is_none()
+                && contract.token.is_none()
+                && contract.title.is_empty()
+                && contract.amounts.is_empty()
+                && contract.approval_spender == Approvals::default();
+            if !plain {
+                return Err(format!(
+                    "account = true is a plain Solana account: an address, a name and an icon, no {path}, token, title or amounts"
+                ));
+            }
+        }
+        if !contract.title.is_empty() || !contract.amounts.is_empty() {
+            deployment.compile_titles(&contract.title, &path)?;
+        }
+        Ok(deployment)
+    }
+
+    /// Checks `token` and returns it as the descriptor keeps it: own token
+    /// decimals per chain.
+    fn compile_token(
+        &self,
+        label: &str,
+        token: &TokenEntry,
+        onchain: &BTreeMap<String, Contract>,
+    ) -> Result<TokenEntry, String> {
+        let own = match token {
+            TokenEntry::Registry(id) if id == TOKEN_REGISTRY => return Ok(token.clone()),
+            TokenEntry::Registry(id) => {
+                return Err(format!(
+                    "token {id:?}: a reference is \"{TOKEN_REGISTRY}\"; a token of this package is {{ symbol, name, decimals }}"
+                ));
+            }
+            TokenEntry::Own(own) => own,
+        };
+        let symbol = &own.symbol;
+        if !(1..=16).contains(&symbol.chars().count())
+            || symbol
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "{}\"".contains(c))
+        {
+            return Err(format!(
+                "token symbol {symbol:?}: 1 to 16 characters, no spaces, quotes or braces"
+            ));
+        }
+        let name = &own.name;
+        if !(1..=40).contains(&name.chars().count())
+            || name.trim() != name
+            || name.chars().any(|c| c.is_control() || c == '{' || c == '}')
+        {
+            return Err(format!(
+                "token name {name:?}: 1 to 40 characters on one line, without braces or surrounding spaces"
+            ));
+        }
+        let decimals = match &own.decimals {
+            Decimals::All(n) => self.address.keys().map(|c| (c.clone(), *n)).collect(),
+            Decimals::PerChain(each) => {
+                let chains: Vec<_> = each.keys().collect();
+                if !chains.iter().copied().eq(self.address.keys()) {
+                    return Err(format!(
+                        "token decimals: one per chain of address ({}), or one number",
+                        self.address.keys().cloned().collect::<Vec<_>>().join(", ")
+                    ));
+                }
+                each.clone()
+            }
+        };
+        if let Some((chain, n)) = decimals.iter().find(|(_, n)| **n > 36) {
+            return Err(format!("token decimals {n} on {chain}: at most 36"));
+        }
+        if let Some(underlying) = &own.underlying {
+            let entry = (onchain.get(underlying))
+                .filter(|entry| underlying != label && entry.token.is_some())
+                .ok_or_else(|| {
+                    format!("token underlying {underlying} is not another token entry")
+                })?;
+            if !entry.address.keys().any(|c| self.address.contains_key(c)) {
+                return Err(format!(
+                    "token underlying {underlying} shares no chain with it"
+                ));
+            }
+        }
+        Ok(TokenEntry::Own(OwnToken {
+            decimals: Decimals::PerChain(decimals),
+            ..own.clone()
+        }))
+    }
+
+    /// Sorts `title` into write and read titles, checks each against the
+    /// values it names, and checks that each `amounts` binding applies to
+    /// some write or read.
+    fn compile_titles(
+        &mut self,
+        titles: &BTreeMap<String, String>,
+        path: &str,
+    ) -> Result<(), String> {
+        if self.interface.is_none() {
+            let key = titles.keys().next().map_or("amounts", |_| "title");
+            return Err(format!("{key} needs {path}: it has only an address"));
+        }
+        for (name, title) in titles {
+            if self.writes.iter().any(|w| w.name == *name) {
+                continue;
+            }
+            let read = match self.family {
+                Family::Evm => match self.function(name) {
+                    Ok(s) => self.reads.iter().any(|r| r == s).then_some(s),
+                    Err(e) if e.contains("overloaded") => return Err(format!("title {e}")),
+                    Err(_) => None,
+                },
+                Family::Svm => (self.accounts.iter())
+                    .any(|a| a["name"] == name.as_str())
+                    .then_some(name.as_str()),
+            };
+            let read = read.ok_or_else(|| match self.family {
+                Family::Evm => format!("title {name} is not one of its writes or view functions"),
+                Family::Svm => format!("title {name} is not one of its writes or account types"),
+            })?;
+            self.read_titles.insert(read.to_owned(), title.clone());
+        }
+        let mut each: Vec<(String, Fields, Option<&String>)> = Vec::new();
+        for write in &self.writes {
+            let fields = self.write_fields(write, &write.accounts);
+            each.push((write.name.clone(), fields, write.title.as_ref()));
+        }
+        for (i, read) in self.reads.iter().enumerate() {
+            each.push((
+                name(read).to_owned(),
+                self.read_fields(i),
+                self.read_titles.get(read),
+            ));
+        }
+        for account in self.accounts.iter().filter_map(|a| a["name"].as_str()) {
+            let fields = self.account_fields(account).unwrap_or_default();
+            each.push((account.to_owned(), fields, self.read_titles.get(account)));
+        }
+        for (name, fields, title) in &each {
+            if let Some(title) = title {
+                Template::compile(title, fields).map_err(|e| format!("title {name}: {e}"))?;
+            }
+        }
+        for (key, target) in &self.amounts {
+            let bound = |fields: &Fields| {
+                matches!(
+                    fields.slot(key).and_then(|s| s.role.as_ref()),
+                    Some(Role::Amount { token, .. }) if token == target
+                )
+            };
+            if !each.iter().any(|(_, fields, _)| bound(fields)) {
+                return Err(format!(
+                    "amounts {key} = {target:?}: no write or read has an integer {key} and an address {target} (or write \"{NATIVE}\")"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An IDL's account types, `{ name, type }`, the struct taken from
+/// `types` when the account entry does not carry it.
+fn account_types(idl: &Idl) -> Vec<Value> {
+    (idl.accounts.iter())
+        .map(|account| {
+            let ty = match account.r#type.get("fields") {
+                Some(_) => account.r#type.clone(),
+                None => (idl.types.iter())
+                    .find(|t| t["name"] == account.name.as_str())
+                    .map(|t| t["type"].clone())
+                    .unwrap_or_default(),
+            };
+            serde_json::json!({ "name": account.name, "type": ty })
         })
+        .collect()
+}
+
+/// The values of an EVM function: `inputs` by name (an unnamed one by
+/// position, tuple members as `<arg>.<member>`), and with `outputs` a
+/// read's as `result.*`.
+fn evm_fields(inputs: &[Value], outputs: Option<&[Value]>) -> Fields {
+    let mut fields = Fields {
+        outputs: outputs.is_some(),
+        ..Fields::default()
+    };
+    evm_slots(inputs, "", &mut fields.slots);
+    evm_slots(outputs.unwrap_or_default(), "result.", &mut fields.slots);
+    fields
+}
+
+fn evm_slots(params: &[Value], prefix: &str, slots: &mut Vec<show::Slot>) {
+    for (i, param) in params.iter().enumerate() {
+        let path = format!("{prefix}{}", arg(params, i));
+        let ty = param["type"].as_str().unwrap_or_default();
+        if ty == "tuple" {
+            let members = param["components"].as_array().map(Vec::as_slice);
+            evm_slots(members.unwrap_or_default(), &format!("{path}."), slots);
+            continue;
+        }
+        let kind = match ty {
+            "address" => show::Kind::Address,
+            "string" => show::Kind::Text,
+            _ => match ty.strip_prefix("uint").map(|bits| bits.parse::<usize>()) {
+                Some(Ok(bits)) if (8..=256).contains(&bits) => show::Kind::Uint {
+                    max: U256::MAX >> (256 - bits),
+                },
+                Some(Err(_)) if ty == "uint" => show::Kind::Uint { max: U256::MAX },
+                _ => show::Kind::Other,
+            },
+        };
+        let role = (kind == show::Kind::Address).then_some(Role::Address);
+        slots.push(show::Slot {
+            path,
+            declared: ty.to_owned(),
+            kind,
+            role,
+        });
+    }
+}
+
+/// The values of a Solana instruction: its args (struct members as
+/// `<arg>.<member>`) and its accounts, each an address. A name both an
+/// argument and an account use is ambiguous.
+fn svm_fields(args: &[Value], accounts: &[String], types: &[Value]) -> Fields {
+    let mut fields = Fields::default();
+    for arg in args {
+        svm_slot(arg, "", types, &mut fields.slots, 0);
+    }
+    for account in accounts {
+        if fields.slot(account).is_some() {
+            fields.ambiguous.push(account.clone());
+            continue;
+        }
+        fields.slots.push(show::Slot {
+            path: account.clone(),
+            declared: "account".into(),
+            kind: show::Kind::Address,
+            role: Some(Role::Address),
+        });
+    }
+    fields
+}
+
+/// One IDL field `{ name, type }` as slots under `prefix`; a defined
+/// struct's members below it, a few levels deep.
+fn svm_slot(field: &Value, prefix: &str, types: &[Value], slots: &mut Vec<show::Slot>, depth: u8) {
+    let Some(name) = field["name"].as_str() else {
+        return;
+    };
+    let path = format!("{prefix}{name}");
+    let mut ty = &field["type"];
+    while let Some(inner) = ty.get("option").or_else(|| ty.get("coption")) {
+        ty = inner;
+    }
+    if let Some(defined) = ty.get("defined") {
+        let wanted = defined.as_str().or(defined["name"].as_str());
+        let def = types.iter().find(|t| t["name"].as_str() == wanted);
+        let members = def.and_then(|d| d["type"]["fields"].as_array());
+        if depth < 4
+            && let Some(members) = members
+        {
+            for member in members {
+                svm_slot(member, &format!("{path}."), types, slots, depth + 1);
+            }
+        }
+        return;
+    }
+    let declared = idl_type(ty);
+    let kind = match declared.as_str() {
+        "pubkey" | "publicKey" => show::Kind::Address,
+        "string" => show::Kind::Text,
+        "u8" | "u16" | "u32" | "u64" | "u128" => {
+            let bits: usize = declared[1..].parse().unwrap_or(64);
+            show::Kind::Uint {
+                max: U256::MAX >> (256 - bits),
+            }
+        }
+        _ => show::Kind::Other,
+    };
+    let role = (kind == show::Kind::Address).then_some(Role::Address);
+    slots.push(show::Slot {
+        path,
+        declared,
+        kind,
+        role,
+    });
+}
+
+/// The values of `data`, ABI-encoded as `signature`'s inputs.
+fn decode(signature: &str, data: &[u8]) -> Option<Vec<DynSolValue>> {
+    let function = Function::parse(signature).ok()?;
+    let types = (function.inputs.iter())
+        .map(|p| p.resolve().ok())
+        .collect::<Option<Vec<_>>>()?;
+    match DynSolType::Tuple(types).abi_decode_params(data).ok()? {
+        DynSolValue::Tuple(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `data` decoded as `params`, an ABI parameter list as declared.
+fn decode_params(params: &[Value], data: &[u8]) -> Option<Vec<DynSolValue>> {
+    let types = (params.iter())
+        .map(|p| {
+            serde_json::from_value::<Param>(p.clone())
+                .ok()?
+                .resolve()
+                .ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    match DynSolType::Tuple(types).abi_decode_params(data).ok()? {
+        DynSolValue::Tuple(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// Decoded values as one object by `params`' names (an unnamed one by
+/// position): addresses lowercased, integers as decimal strings, tuples as
+/// objects, arrays as arrays.
+fn named(values: &[DynSolValue], params: &[Value]) -> Value {
+    let object = values.iter().enumerate().map(|(i, v)| {
+        (
+            arg(params, i),
+            json(v, params.get(i).unwrap_or(&Value::Null)),
+        )
+    });
+    Value::Object(object.collect())
+}
+
+fn json(value: &DynSolValue, param: &Value) -> Value {
+    let members = param["components"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    match value {
+        DynSolValue::Address(a) => Value::String(format!("0x{}", hex::encode(a))),
+        DynSolValue::Uint(n, _) => Value::String(n.to_string()),
+        DynSolValue::Int(n, _) => Value::String(n.to_string()),
+        DynSolValue::Bool(b) => Value::Bool(*b),
+        DynSolValue::String(s) => Value::String(s.clone()),
+        DynSolValue::Bytes(b) => Value::String(format!("0x{}", hex::encode(b))),
+        DynSolValue::FixedBytes(word, size) => {
+            Value::String(format!("0x{}", hex::encode(&word[..*size])))
+        }
+        DynSolValue::Tuple(v) | DynSolValue::CustomStruct { tuple: v, .. } => named(v, members),
+        DynSolValue::Array(v) | DynSolValue::FixedArray(v) => {
+            Value::Array(v.iter().map(|item| json(item, param)).collect())
+        }
+        DynSolValue::Function(f) => Value::String(format!("0x{}", hex::encode(f))),
     }
 }
 
@@ -1174,49 +1779,6 @@ fn title(package: &str, function: &str) -> String {
     let mut title = format!("{} {function}", package.replace('-', " "));
     title[..1].make_ascii_uppercase();
     title
-}
-
-/// The argument names in a `title`, `{asset}` as `asset`.
-fn placeholders(title: &str) -> Result<Vec<&str>, String> {
-    let mut names = Vec::new();
-    let mut rest = title;
-    while let Some(open) = rest.find('{') {
-        let close = rest[open..]
-            .find('}')
-            .ok_or_else(|| format!("title {title:?}: a {{ is not closed"))?;
-        let name = &rest[open + 1..open + close];
-        if name.is_empty() || name.contains('{') {
-            return Err(format!("title {title:?}: {{{name}}} names no argument"));
-        }
-        names.push(name);
-        rest = &rest[open + close + 1..];
-    }
-    if rest.contains('}') {
-        return Err(format!("title {title:?}: a }} has no {{"));
-    }
-    Ok(names)
-}
-
-/// A title's words before its first `{`, the fallback when an argument
-/// cannot be shown.
-fn plain(title: &str) -> &str {
-    title.split('{').next().unwrap_or_default().trim()
-}
-
-/// A write's `title` with each `{arg}` as the symbol `symbol` gives its
-/// address, or the plain words when any one has none.
-fn render(title: &str, arg: impl Fn(&str) -> Option<String>) -> String {
-    let Ok(names) = placeholders(title) else {
-        return plain(title).to_owned();
-    };
-    let mut shown = title.to_owned();
-    for name in names {
-        match arg(name) {
-            Some(value) => shown = shown.replacen(&format!("{{{name}}}"), &value, 1),
-            None => return plain(title).to_owned(),
-        }
-    }
-    shown
 }
 
 /// ABI inputs as they are declared.

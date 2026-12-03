@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@1.0.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@1.x`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].

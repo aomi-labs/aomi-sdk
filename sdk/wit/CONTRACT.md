@@ -33,7 +33,8 @@ Current version: **`aomi:package@1.1.0`** (major 1). The host serves the version
 11. Images travel as bytes with a `data` outcome.
 12. `audience = direct` tools are never shown to the model. Channels call them.
 13. `aomi.toml` declares identity, **version** and **engine**, secret slots, network hosts and
-    pacing, capabilities, skills, guards and limits. Tools come from `describe`.
+    pacing, capabilities, skills, guards and limits, and (1.1) the titles, names and tokens a
+    person sees (§17). Tools come from `describe`.
 14. Every call runs on a fresh pooled instance with an empty environment, discarded stdout and
     stderr, no files, no sockets, a 30 s wall clock and a 64 MiB memory cap.
 15. Versions: a component imports the interfaces at the version it was built with; `engine` is
@@ -182,14 +183,15 @@ Each package folder has `aomi.toml`; the project root lists `[[packages]] path` 
 | `version` | yes | the package's semver version, `MAJOR.MINOR.PATCH`, pre-release allowed (`1.4.0-beta.1`), build metadata (`+…`) refused. The same version cannot be published twice |
 | `engine` | yes | a Cargo version range (`^1.0`, `~1.2`, `>=1.0, <2`; a bare `1.0` means `^1.0`) over the `aomi:package` versions the package works with |
 | `display_name`, `icon`, `chains`, `tags` | no | the Library card |
+| `onchain` | no | 1.1: path of a `.toml` file of more `[onchain.<label>]` sections (§17) |
 | `skills` | no | `{ id, path, description }`, markdown files in the bundle |
 | `guards` | no | path to `guards.json` |
 | `[[secrets]]` | no | §6 |
 | `[network] hosts`, `[[network.pace]]` | no | §6 |
 | `[capabilities] transactions` | no | `["evm"]`, `["svm"]` or both; needed for `prepared` |
 | `[[capabilities.signatures]]` | no | needed for `sign` |
-| `[tools.<name>]` | no | per-tool settings such as `writes` |
-| `[onchain.<label>]` | no | contracts and programs the package calls, with their checks |
+| `[tools.<name>]` | no | per-tool settings: `writes`; 1.1: `title`, `icon`, `group` (§17) |
+| `[onchain.<label>]` | no | contracts, programs, accounts and tokens the package calls or reads, with their checks; 1.1: `name`, `icon`, `token`, `account`, read titles, `amounts` (§17) |
 | `[limits]` | no | §9 |
 
 ```toml
@@ -315,7 +317,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["1.0.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["1.1.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -327,7 +329,8 @@ Nothing listed for 1.0.0.
 ## 15. Compatibility rules
 
 - **1.x may only add**: a new interface; a new function in an existing interface; new types used
-  only by those. Each addition bumps the minor. A component that uses an addition imports the
+  only by those; new optional `aomi.toml` keys (§8). Each addition bumps the minor. A manifest
+  that uses a key of minor N needs an `engine` that admits no version below N. A component that uses an addition imports the
   new minor, and an older host refuses it (`engine_unsupported`). Existing components link
   unchanged (wasmtime matches semver-compatible imports).
 - **Patch**: comments and documentation only.
@@ -342,5 +345,76 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
-- **1.1.0** (7 Dec 2026): added `continuation.signed-transaction` for venue-broadcast continuations, and permitted `"broadcaster": "venue"` on prepared transaction legs that carry a `follow-up`.
 - **1.0.0** (2 Dec 2026): the first frozen version.
+- **1.1.0** (7 Dec 2026): `continuation.signed-transaction` for venue-broadcast continuations,
+  and `"broadcaster": "venue"` on prepared transaction legs that carry a `follow-up`. Titles,
+  names and tokens for display (§17): `[package] onchain`, `[onchain.<label>]` `name`, `icon`,
+  `token`, `account`, read titles and `amounts`, `[tools.<name>]` `title`, `icon`, `group`, and
+  the `x-aomi` schema keyword on tool fields; a manifest using any of them needs
+  `engine = "^1.1"`. Components built for 1.0 link unchanged.
+
+## 17. Titles and chips
+
+What a person sees for a call in the trace and on the review card comes from the package's
+declarations; the host renders them (`aomi_spec::display`) and adds its own templates for its
+built-in tools. Nothing is read from a chain to render: every value comes from the call itself.
+
+**Where titles are.** `[onchain.<label>.title] <function> = "…"` for a contract's writes and its
+reads (EVM view and pure functions; Solana: the account types the program's IDL declares), and
+`[tools.<name>] title = "…"` for a package tool. A title is at most 48 characters on one line
+and starts with a word. A write without one shows as the package and the function.
+
+**Values.** A call's inputs by name (an unnamed EVM argument by position, a tuple or struct member
+as `<arg>.<member>`; Solana instructions also name their accounts), and a read's or tool's
+outputs as `result.<name>` (`result.0` for an unnamed one). A write has no outputs.
+
+| Placeholder | Shows |
+|---|---|
+| `{x}`, an address or public key | the person's wallet name, else a token the host vouches for (symbol), else a contract some package's `[onchain]` names, else a short address (`0x8335…2913`) |
+| `{x.name}` | the token's full name (`USD Coin`) |
+| `{x}`, an unsigned integer | only when bound to a token (below): the amount in that token's decimals (`1.5`, `all` for the type's largest value) |
+| `{chain}` | the call's chain (`Base`); a tool needs a `#[aomi(chain)]` field |
+| a tool's `#[aomi(token)]`, `#[aomi(chain)]`, `#[aomi(wallet)]` field | the token's symbol (an unvouched symbol in quotes), the chain's name, the wallet's name |
+
+Any other type (`bool`, `string`, bytes, an unbound integer) cannot be a placeholder.
+
+**Amounts.** `[onchain.<label>.amounts] <integer> = "<token address argument>"` (or
+`"result.<output>" = …` for a read, or `= "native"` for the chain's coin) binds an integer to a
+token's decimals in every write and read that has both. A binding that applies nowhere is
+refused. A tool binds with `#[aomi(amount = "<token field>")]` (whole tokens, such as `"0.46"`)
+or `#[aomi(amount_raw = "<token field>")]` (base units).
+
+**Contracts, accounts and tokens.**
+
+| Key on `[onchain.<label>]` | Meaning |
+|---|---|
+| `name` | the contract's name in titles and chips, at most 32 characters (`"Aave pool"`) |
+| `icon` | path of a monochrome SVG, checked as the package icon (§8); the package icon when unset |
+| `token = "aomi/tokens"` | a token Aomi's token registry package names; symbol, name, decimals and icon come from there |
+| `token = { symbol, name, decimals, icon?, underlying? }` | a token the package's protocol issues: symbol at most 16 characters without spaces, name at most 40, `decimals` one number or one per chain of `address` (at most 36), `underlying` the label of the token it is a receipt for |
+| `account = true` | Solana: a plain account the agent reads (a market, a state): an address, a name and an icon, no IDL, title or token |
+
+Whether a declared token shows as a ticker is the host's decision: a verified release's
+declarations, Aomi's registry first.
+
+**`[package] onchain = "onchain.toml"`.** A file of `[onchain.<label>]` sections in the same
+schema, read as if written in `aomi.toml`; a label in both is refused. The file is a bundle
+member; the release row's manifest holds the merged sections.
+
+**Tools.** `[tools.<name>]` takes `title`, `icon` (a monochrome SVG path) and `group` (the
+argument that alone may differ between calls the host folds into one row). A tool's fields
+carry their display type in the schema keyword `x-aomi`: `"chain"`, `"wallet"`, `"token"`,
+`{"token": "<chain field>"}`, `{"amount": "<token field>"}` or `{"amount_raw": "<token field>"}`,
+on top-level fields only. The SDK writes them from `#[aomi(..)]` attributes under
+`#[aomi_sdk::fields]`; `Tool::result_schema` puts the `data` value's schema under the root's
+`x-aomi.result`, which `{result.<field>}` names. The release check refuses a malformed `x-aomi`,
+a field it names that is missing or of the wrong type, and a title or group that names what the
+tool does not have. The host strips `x-aomi` before a model sees the schema.
+
+**Chips.** From every typed value of the call: amounts with their token, then tokens,
+contracts some package names and wallets, each once. The called contract is never a chip, nor
+an unknown address; the host adds the chain.
+
+**Coverage.** `aomi build check` lists in `untitled` every model tool without a title, every
+`[onchain]` write without one, and every read (Solana: account type) a skill names as a word
+without one; `aomi build doctor` warns about the last two.

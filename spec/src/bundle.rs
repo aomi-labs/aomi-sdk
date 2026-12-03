@@ -214,7 +214,7 @@ impl Bundle {
             std::fs::read(&file).map_err(failed)
         };
         let toml = read(MANIFEST)?;
-        let manifest = PackageManifest::parse(manifest_text(&toml)?)?;
+        let manifest = PackageManifest::parse_in(manifest_text(&toml)?, &|path| read(path).ok())?;
         manifest.new_release()?;
         let mut members = BTreeMap::from([(MANIFEST.to_owned(), toml)]);
         let optional = manifest.optional();
@@ -260,7 +260,8 @@ impl Bundle {
         let toml = members
             .get(MANIFEST)
             .ok_or_else(|| bundle_invalid(format!("no {MANIFEST}")))?;
-        let manifest = PackageManifest::parse(manifest_text(toml)?)?;
+        let manifest =
+            PackageManifest::parse_in(manifest_text(toml)?, &|path| members.get(path).cloned())?;
         let descriptor = manifest.validate(&members, catalogue)?;
         let provenance = (members.get(PROVENANCE))
             .map(|bytes| Provenance::read(bytes))
@@ -347,6 +348,25 @@ impl Bundle {
             skills: skills.collect(),
             descriptor: self.descriptor.clone(),
         }
+    }
+
+    /// What a person would see untitled (CONTRACT.md §17): each model tool
+    /// of `tools` (the release's) without `[tools.<name>] title`, each
+    /// `[onchain]` write without a title, and each read or Solana account
+    /// type a skill names without one.
+    pub fn untitled(&self, tools: &[Tool]) -> Vec<String> {
+        let mut untitled: Vec<String> = (tools.iter())
+            .filter(|t| t.audience == ToolAudience::Model)
+            .filter(|t| self.manifest.tool_display(&t.name).title.is_none())
+            .map(|t| format!("[tools.{}] title", t.name))
+            .collect();
+        if let Some(descriptor) = &self.descriptor {
+            let skills: Vec<_> = (self.manifest.skills.iter())
+                .map(|skill| String::from_utf8_lossy(&self.members[&skill.path]))
+                .collect();
+            untitled.extend(descriptor.untitled(&skills.join("\n")));
+        }
+        untitled
     }
 
     /// `publisher`'s package id for this bundle, `<publisher>/<name>`.
@@ -516,6 +536,15 @@ impl Bundle {
                 RejectionCode::ToolsInvalid,
                 format!("[tools.{name}] names no tool the component describes"),
             ));
+        }
+        for tool in &tools {
+            crate::display::check_tool(&tool.schema, &self.manifest.tool_display(&tool.name))
+                .map_err(|e| {
+                    ReleaseRejection::new(
+                        RejectionCode::ToolsInvalid,
+                        format!("tool {}: {e}", tool.name),
+                    )
+                })?;
         }
         let guards = self.guards(publisher)?;
         let envelope = self.bound_envelope(guards.as_ref());

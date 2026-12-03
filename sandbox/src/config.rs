@@ -67,6 +67,22 @@ pub struct ToolConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub writes: Option<bool>,
+    /// The title a person sees for a call, a few words such as `"Swap
+    /// {amount_in} {token_in} for {token_out}"` (CONTRACT.md §17). Display
+    /// only: the sandbox ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub title: Option<String>,
+    /// Path of a monochrome SVG for the tool's rows; the package icon when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub icon: Option<String>,
+    /// The argument that alone may differ between calls the host folds
+    /// into one row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub group: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]

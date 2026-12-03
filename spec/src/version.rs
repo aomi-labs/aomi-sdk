@@ -143,7 +143,7 @@ fn served_versions() -> impl Iterator<Item = Version> {
         .map(|v| Version::parse(v).expect("SERVED holds versions"))
 }
 
-/// [`SERVED`] as messages show it: `1.0.0` (or `1.2.0, 2.0.0`).
+/// [`SERVED`] as messages show it: `1.1.0` (or `1.2.0, 2.0.0`).
 pub fn served_text() -> String {
     SERVED.join(", ")
 }

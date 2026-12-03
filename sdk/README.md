@@ -1,7 +1,7 @@
 # aomi-sdk
 
 The guest SDK for Aomi packages. A package is a WebAssembly component for the
-`aomi:package@1.0.0` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
+`aomi:package@1.1.0` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
 contract and its version rules in [`wit/CONTRACT.md`](wit/CONTRACT.md)), built for
 `wasm32-wasip2`. A package's `aomi.toml` names its own `version` and the `engine` range of
 `aomi:package` versions it works with. The backend runs each call on a fresh sandboxed
@@ -61,7 +61,8 @@ code. See the two examples:
 
 | Item | What it does |
 |---|---|
-| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `async fn run(args, &Ctx)` |
+| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `async fn run(args, &Ctx)`, `result_schema()` (the `data` value's schema, for `{result.<field>}` titles: `aomi_sdk::result_schema::<Out>()`) |
+| `#[aomi_sdk::fields]` | above `#[derive(JsonSchema)]` on an args or result struct: `#[aomi(chain)]`, `#[aomi(token = "<chain field>")]`, `#[aomi(amount = "<token field>")]` (whole tokens; `amount_raw` for base units), `#[aomi(wallet)]` type fields for titles and chips (the schema's `x-aomi`) |
 | `package!(A, B, …)` | exports `describe` and `call-tool`; dispatches by short name and runs the tool to completion |
 | `Ctx` | call id, thread id, account id, agent id, wallets, chains, `public`; `ctx.wallet(Family::Evm)`, `ctx.continuation::<T>()` |
 | `Outcome::data(json).image(Image::png(bytes).caption(..))` | JSON for the model, up to two images |
@@ -76,6 +77,31 @@ code. See the two examples:
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
+
+## Titles and chips
+
+What a person sees for a call comes from `aomi.toml` (`sdk/wit/CONTRACT.md` §17; `engine =
+"^1.1"`): `[tools.<name>] title` for a tool, `[onchain.<label>.title]` for a contract's writes
+and reads, with placeholders typed by the tool's fields or the interface:
+
+```toml
+[tools.swap_prepare]
+title = "Swap {amount_in} {token_in} for {token_out}"
+```
+
+```rust
+#[aomi_sdk::fields]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct SwapArgs {
+    #[aomi(chain)] chain_id: u64,
+    #[aomi(token = "chain_id")] token_in: String,
+    #[aomi(token = "chain_id")] token_out: String,
+    #[aomi(amount = "token_in")] amount_in: String,   // whole tokens, "0.46"
+}
+```
+
+The host renders `Swap 0.46 USDT for USDC` with an amount chip; `aomi build check` lists every
+tool, write and skill-named read without a title.
 
 ## Host imports and outcomes
 
