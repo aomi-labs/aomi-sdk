@@ -595,7 +595,7 @@ impl Bundle {
                     .manifest
                     .needs_1_1(&format!("tool {}: x-aomi", tool.name)));
             }
-            crate::display::check_tool(&tool.schema, &self.manifest.tool_display(&tool.name))
+            crate::display::ToolView::of(&tool.schema, &self.manifest.tool_display(&tool.name))
                 .map_err(|e| {
                     ReleaseRejection::new(
                         RejectionCode::ToolsInvalid,

@@ -39,7 +39,7 @@ pub const CHAINS: [(&str, Family, Option<u64>); 25] = [
 /// package's own token may read as on that chain, held by the release check
 /// the host runs and `aomi-build-core check` alike (CONTRACT.md §17). A
 /// chain whose fees are paid in a token, or not listed, reserves none.
-pub const NATIVE_COINS: [(&str, &str, &str); 23] = [
+pub const NATIVE_COINS: [(&str, &str, &str); 24] = [
     ("ethereum", "ETH", "Ether"),
     ("sepolia", "ETH", "Ether"),
     ("arbitrum", "ETH", "Ether"),
@@ -54,6 +54,7 @@ pub const NATIVE_COINS: [(&str, &str, &str); 23] = [
     ("monad-testnet", "MON", "Monad"),
     ("arc", "USDC", "USD Coin"),
     ("arc-testnet", "USDC", "USD Coin"),
+    ("unifi-testnet", "ETH", "Ether"),
     ("bsc", "BNB", "BNB"),
     ("gnosis", "XDAI", "xDAI"),
     ("unichain", "ETH", "Ether"),
@@ -207,6 +208,18 @@ mod tests {
         ] {
             assert_eq!(chain_label(chain), label);
         }
+    }
+
+    /// RV-SDK4 C4: every chain names its native coin, but the chains
+    /// whose fees are paid in a token.
+    #[test]
+    fn every_chain_with_a_native_coin_reserves_it() {
+        const FEE_TOKEN: [&str; 2] = ["stable", "tempo"];
+        for (name, ..) in CHAINS {
+            let listed = NATIVE_COINS.iter().any(|(chain, ..)| *chain == name);
+            assert_eq!(listed, !FEE_TOKEN.contains(&name), "{name}");
+        }
+        assert!(NATIVE_COINS.contains(&("unifi-testnet", "ETH", "Ether")));
     }
 
     #[cfg(feature = "release")]
