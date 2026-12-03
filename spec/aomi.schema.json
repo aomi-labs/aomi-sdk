@@ -413,6 +413,14 @@
           ],
           "description": "The entry is a token: `\"aomi/tokens\"`, whose release names it, or\nits own facts when the package's protocol issues it."
         },
+        "tokens": {
+          "default": [],
+          "description": "The tokens an array argument's elements are amounts of, in order\n(`[\"dai\", \"usdc\", \"usdt\"]`, a Curve pool's coins): `[onchain]` labels\ndeployed on each chain of `address`. `amounts` names them as\n`\"tokens[]\"` (element by element) or `\"tokens[<index argument>]\"`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "verify": {
           "description": "A builtin evaluator for calls `check` cannot cover:\n`builtin/evm/<protocol>` or `builtin/svm/<protocol>`.",
           "type": [

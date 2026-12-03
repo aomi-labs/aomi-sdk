@@ -1406,3 +1406,219 @@ mod review2 {
         bundle.check_tokens("aomi", &registry()).unwrap();
     }
 }
+
+/// Amounts inside arrays (STATUS-TD-SDK.md, SYNTAX ADDITION): an array's
+/// elements paired element by element with an array of tokens or the
+/// contract's `tokens`, and an integer of the listed token an index picks.
+mod arrays {
+    use super::*;
+
+    const USDT: &str = "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2";
+    const DAI: &str = "0x50c5725949a6f0c72e6c4a641f24049a917db0cb";
+
+    /// A Curve-like pool: coin amounts in fixed arrays, swaps by coin index.
+    const CURVE_ABI: &str = r#"[
+  { "type": "function", "name": "add_liquidity", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [{ "name": "amounts", "type": "uint256[3]" }, { "name": "min_mint_amount", "type": "uint256" }] },
+  { "type": "function", "name": "exchange", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [{ "name": "i", "type": "int128" }, { "name": "j", "type": "int128" }, { "name": "dx", "type": "uint256" }, { "name": "min_dy", "type": "uint256" }] }
+]"#;
+
+    fn curve(pool: &str) -> Result<Bundle, ReleaseRejection> {
+        let text = format!(
+            "{HEAD}[onchain.pool]\naddress = {{ base = \"0x3333333333333333333333333333333333333333\" }}\nwrite = [\"add_liquidity\", \"exchange\"]\n{pool}\n[onchain.dai]\naddress = {{ base = \"{DAI}\" }}\n[onchain.usdc]\naddress = {{ base = \"{BASE_USDC}\" }}\n[onchain.usdt]\naddress = {{ base = \"{USDT}\" }}\n"
+        );
+        pack(&[("aomi.toml", &text), ("abi/pool.json", CURVE_ABI)])
+    }
+
+    const POOL: &str = "tokens = [\"dai\", \"usdc\", \"usdt\"]\n[onchain.pool.title]\nexchange = \"Swap {dx}\"\n[onchain.pool.amounts]\n\"amounts[]\" = \"tokens[]\"\ndx = \"tokens[i]\"\nmin_dy = \"tokens[j]\"\n";
+
+    fn amounts(chips: &[Chip]) -> Vec<(Option<&str>, &str)> {
+        (chips.iter())
+            .filter_map(|c| match c {
+                Chip::Amount {
+                    address, amount, ..
+                } => Some((address.as_deref(), amount.as_str())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_array_of_amounts_takes_the_listed_tokens_in_order() {
+        let bundle = curve(POOL).unwrap_or_else(|e| panic!("{}", e.message));
+        let pool = &bundle.descriptor().unwrap().contracts["pool"];
+        assert_eq!(pool.tokens["base"], [DAI, BASE_USDC, USDT]);
+        let amounts_of = |values: [u128; 3]| {
+            let data = calldata(
+                "add_liquidity(uint256[3],uint256)",
+                vec![
+                    DynSolValue::FixedArray(values.iter().map(|v| uint(*v, 256)).collect()),
+                    uint(0, 256),
+                ],
+            );
+            pool.display_call("base", &data, None, &Host).unwrap()
+        };
+        // Each non-zero amount is a chip, in its token's decimals where known.
+        let shown = amounts_of([5, 1_500_000, 0]);
+        assert_eq!(
+            amounts(&shown.chips),
+            [(Some(DAI), "5"), (Some(BASE_USDC), "1.5")]
+        );
+        let shown = amounts_of([0, 0, 0]);
+        assert!(shown.chips.is_empty(), "{:?}", shown.chips);
+    }
+
+    #[test]
+    fn an_index_picks_the_listed_token() {
+        let bundle = curve(POOL).unwrap();
+        let pool = &bundle.descriptor().unwrap().contracts["pool"];
+        let exchange = |i: i128, j: i128| {
+            let int = |n: i128| DynSolValue::Int(alloy_primitives::I256::try_from(n).unwrap(), 128);
+            let data = calldata(
+                "exchange(int128,int128,uint256,uint256)",
+                vec![int(i), int(j), uint(1_500_000, 256), uint(7, 256)],
+            );
+            pool.display_call("base", &data, None, &Host).unwrap()
+        };
+        let shown = exchange(1, 0);
+        assert_eq!(shown.title.as_deref(), Some("Swap 1.5"));
+        assert_eq!(
+            amounts(&shown.chips),
+            [(Some(BASE_USDC), "1.5"), (Some(DAI), "7")]
+        );
+        // An index outside the list, or negative, picks nothing.
+        let shown = exchange(-1, 3);
+        assert_eq!(shown.title, None);
+        assert!(amounts(&shown.chips).is_empty());
+    }
+
+    #[test]
+    fn array_bindings_are_checked() {
+        let refusal = |pool: &str| curve(pool).err().unwrap().message;
+        // No list: `tokens[]` applies nowhere.
+        let unlisted = POOL.replace("tokens = [\"dai\", \"usdc\", \"usdt\"]\n", "");
+        let message = refusal(&unlisted);
+        assert!(
+            message.contains("{dx} is a number bound to no token"),
+            "{message}"
+        );
+        let message = refusal(&unlisted.replace("exchange = \"Swap {dx}\"\n", ""));
+        assert!(message.contains("no write or read"), "{message}");
+        // A single integer is not element by element, nor an array's
+        // elements of one token.
+        let untitled = POOL.replace("exchange = \"Swap {dx}\"\n", "");
+        let message = refusal(&untitled.replace("dx = \"tokens[i]\"", "dx = \"tokens[]\""));
+        assert!(message.contains("amounts dx"), "{message}");
+        let message = refusal(&untitled.replace(
+            "\"amounts[]\" = \"tokens[]\"",
+            "\"amounts[]\" = \"tokens[i]\"",
+        ));
+        assert!(message.contains("amounts amounts[]"), "{message}");
+        // A listed label is deployed where the contract is.
+        let message = refusal(&POOL.replace("\"usdt\"]", "\"nowhere\"]"));
+        assert!(message.contains("tokens: nowhere"), "{message}");
+        // A title names one value.
+        let message = refusal(&POOL.replace(
+            "exchange = \"Swap {dx}\"",
+            "add_liquidity = \"Add {amounts[]}\"",
+        ));
+        assert!(message.contains("names an array's elements"), "{message}");
+        // `tokens` is a 1.1 key.
+        let text = format!("{HEAD}[onchain.pool]\naddress = {{ base = \"0x3333333333333333333333333333333333333333\" }}\nwrite = [\"exchange\"]\ntokens = [\"usdc\"]\n[onchain.usdc]\naddress = {{ base = \"{BASE_USDC}\" }}\n")
+            .replace("engine = \"^1.1\"", "engine = \"^1.0\"");
+        let rejection = pack(&[("aomi.toml", &text), ("abi/pool.json", CURVE_ABI)])
+            .err()
+            .unwrap();
+        assert_eq!(
+            rejection.code,
+            RejectionCode::EngineInvalid,
+            "{}",
+            rejection.message
+        );
+    }
+
+    /// A LI.FI-like call: a bridge tuple and an array of swap tuples.
+    const BRIDGE_ABI: &str = r#"[
+  { "type": "function", "name": "bridge", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [
+      { "name": "data", "type": "tuple", "components": [{ "name": "sendingAssetId", "type": "address" }, { "name": "minAmount", "type": "uint256" }] },
+      { "name": "swaps", "type": "tuple[]", "components": [{ "name": "sendingAssetId", "type": "address" }, { "name": "fromAmount", "type": "uint256" }] }
+    ] }
+]"#;
+
+    #[test]
+    fn two_arrays_pair_element_by_element() {
+        let text = format!(
+            "{HEAD}[onchain.diamond]\naddress = {{ base = \"0x4444444444444444444444444444444444444444\" }}\nwrite = [\"bridge\"]\n[onchain.diamond.amounts]\n\"data.minAmount\" = \"data.sendingAssetId\"\n\"swaps[].fromAmount\" = \"swaps[].sendingAssetId\"\n"
+        );
+        let bundle = pack(&[("aomi.toml", &text), ("abi/diamond.json", BRIDGE_ABI)])
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        let diamond = &bundle.descriptor().unwrap().contracts["diamond"];
+        let swap =
+            |token: &str, amount: u128| DynSolValue::Tuple(vec![address(token), uint(amount, 256)]);
+        let data = calldata(
+            "bridge((address,uint256),(address,uint256)[])",
+            vec![
+                swap(BASE_USDC, 2_000_000),
+                DynSolValue::Array(vec![swap(BASE_USDC, 3_000_000), swap(DAI, 0), swap(DAI, 9)]),
+            ],
+        );
+        let shown = diamond.display_call("base", &data, None, &Host).unwrap();
+        assert_eq!(
+            amounts(&shown.chips),
+            [
+                (Some(BASE_USDC), "2"),
+                (Some(BASE_USDC), "3"),
+                (Some(DAI), "9")
+            ]
+        );
+        // An array's elements bind only to an array's.
+        let single = text.replace(
+            "\"swaps[].fromAmount\" = \"swaps[].sendingAssetId\"",
+            "\"swaps[].fromAmount\" = \"data.sendingAssetId\"",
+        );
+        let refusal = pack(&[("aomi.toml", &single), ("abi/diamond.json", BRIDGE_ABI)])
+            .err()
+            .unwrap()
+            .message;
+        assert!(refusal.contains("amounts swaps[].fromAmount"), "{refusal}");
+    }
+
+    const VAULT_IDL: &str = r#"{
+  "address": "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+  "metadata": { "name": "vault", "version": "0.1.0" },
+  "instructions": [{ "name": "deposit_many", "discriminator": [9, 9, 9, 9, 9, 9, 9, 9],
+    "accounts": [{ "name": "payer", "signer": true }],
+    "args": [{ "name": "amounts", "type": { "vec": "u64" } }, { "name": "mints", "type": { "vec": "pubkey" } }] }],
+  "accounts": [],
+  "types": []
+}"#;
+
+    #[test]
+    fn solana_vec_amounts_pair_with_mints_or_the_listed_tokens() {
+        let msol = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
+        for binding in [
+            "\"amounts[]\" = \"mints[]\"",
+            "\"amounts[]\" = \"tokens[]\"",
+        ] {
+            let text = format!(
+                "[package]\nname = \"vault\"\ndescription = \"V.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"solana\"]\n[onchain.vault]\naddress = {{ solana = \"{PROGRAM}\" }}\nwrite = [\"deposit_many\"]\ntokens = [\"msol\", \"other\"]\n[onchain.vault.amounts]\n{binding}\n[onchain.msol]\naddress = {{ solana = \"{msol}\" }}\n[onchain.other]\naddress = {{ solana = \"{STATE}\" }}\n"
+            );
+            let bundle = pack(&[("aomi.toml", &text), ("idl/vault.json", VAULT_IDL)])
+                .unwrap_or_else(|e| panic!("{binding}: {}", e.message));
+            let vault = &bundle.descriptor().unwrap().contracts["vault"];
+            let mut data = vec![9u8; 8];
+            data.extend(2u32.to_le_bytes());
+            data.extend(2_000_000_000u64.to_le_bytes());
+            data.extend(0u64.to_le_bytes());
+            data.extend(2u32.to_le_bytes());
+            data.extend(bs58::decode(msol).into_vec().unwrap());
+            data.extend(bs58::decode(STATE).into_vec().unwrap());
+            let shown = vault
+                .display_ix(&[TICKET.to_owned()], &data, &Host)
+                .unwrap();
+            assert_eq!(amounts(&shown.chips), [(Some(msol), "2")], "{binding}");
+        }
+    }
+}

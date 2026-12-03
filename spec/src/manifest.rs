@@ -396,7 +396,7 @@ impl PackageManifest {
         }
         let sections = |key: &str| self.json[key].as_object().into_iter().flatten();
         for (label, section) in sections("onchain") {
-            let key = ["name", "icon", "token", "account", "amounts"]
+            let key = ["name", "icon", "token", "account", "amounts", "tokens"]
                 .into_iter()
                 .find(|key| section.get(key).is_some());
             if let Some(key) = key {
