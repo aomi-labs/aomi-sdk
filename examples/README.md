@@ -5,8 +5,8 @@ project, as `aomi build init` leaves it: a root `aomi.toml` and `packages/<name>
 
 | Example | What it shows |
 |---|---|
-| `evm-lend/` | A package with `[onchain]` money checks on Base (Aave V3 pool) and one Rust tool (`position`) that reads through `onchain!()` and `chain::evm`. Three fixtures. |
-| `solana-stake/` | A package with an Anchor IDL (Marinade) and `[onchain]` account checks, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
+| `evm-lend/` | A package with `[onchain]` money checks on Base (Aave V3 pool), titles with amounts for its writes and a read, and one Rust tool (`position`, titled, its wallet field typed with `#[aomi(wallet)]`) that reads through `onchain!()` and `chain::evm`. Three fixtures. |
+| `solana-stake/` | A package with an Anchor IDL (Marinade), `[onchain]` account checks, titles with amounts in SOL and mSOL, a plain account (`state`) and a registry token (`msol`), and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
 | `agent-project/` | A project with one text-only package and an agent that `extends = "aomi/main"`. |
 
 Run one as a builder would:
