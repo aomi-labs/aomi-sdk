@@ -21,7 +21,7 @@ use crate::display::{
     self as show, ACCOUNT, Call, Display, Fields, Grammar, Key, Lookup, NATIVE, Role, Template,
     plain_name,
 };
-use crate::vocabulary::{CHAINS, wildcard_family, word};
+use crate::vocabulary::{CHAINS, NATIVE_COINS, wildcard_family, word};
 
 pub(crate) const DESCRIPTOR: &str = "descriptor.json";
 
@@ -133,17 +133,15 @@ impl Decimals {
 }
 
 /// The tokens a release of [`TOKEN_REGISTRY`] declares, one per chain and
-/// address, and the native coins the host reserves: what the release check
-/// holds other packages' `token` entries against (CONTRACT.md §17). The
-/// Manager builds it from the registry's live verified release
-/// ([`TokenRegistry::of`]) and adds its native coins
-/// ([`TokenRegistry::native`]).
+/// address: what the release check holds other packages' `token` entries
+/// against (CONTRACT.md §17), with the native coins of
+/// [`NATIVE_COINS`](crate::vocabulary::NATIVE_COINS). The Manager builds it
+/// from the registry's live verified release ([`TokenRegistry::of`]), as
+/// `aomi-build-core check --tokens` does from a local one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TokenRegistry {
     /// By chain and address (an EVM one in lower case).
     tokens: BTreeMap<(String, String), Listed>,
-    /// Each chain's native coin: symbol and name.
-    natives: BTreeMap<String, (String, String)>,
 }
 
 /// One token of the registry.
@@ -195,13 +193,6 @@ impl TokenRegistry {
         }
         Ok(registry)
     }
-
-    /// Reserves `chain`'s native coin, `symbol` and `name`: no own token
-    /// may read as it there.
-    pub fn native(mut self, chain: &str, symbol: &str, name: &str) -> Self {
-        (self.natives).insert(chain.to_owned(), (symbol.to_owned(), name.to_owned()));
-        self
-    }
 }
 
 impl Descriptor {
@@ -244,8 +235,9 @@ impl Descriptor {
                 let tokens = (registry.tokens.iter())
                     .filter(|((on, _), _)| on == chain)
                     .map(|((_, at), t)| (t.symbol.as_str(), t.name.as_str(), Some(at.as_str())));
-                let native =
-                    (registry.natives.get(chain)).map(|(s, n)| (s.as_str(), n.as_str(), None));
+                let native = (NATIVE_COINS.iter())
+                    .filter(|(on, ..)| on == chain)
+                    .map(|(_, symbol, name)| (*symbol, *name, None));
                 for (symbol, name, at) in tokens.chain(native) {
                     let claims = [&own.symbol, &own.name]
                         .iter()
@@ -1006,9 +998,8 @@ impl Descriptor {
         } else if integers {
             details += "; integers in base units";
         }
-        let heading = (d
-            .show_ix(write, accounts, decoded.as_ref(), lookup, false)
-            .title)
+        let heading = (d.show_ix(write, accounts, decoded.as_ref(), lookup, false))
+            .and_then(|shown| shown.title)
             .unwrap_or_else(|| title(package, &write.name));
         Some(format!("{heading}\n{details}"))
     }
@@ -1114,14 +1105,15 @@ impl Deployment {
     }
 
     /// The values of write `write` (Solana: with the instruction's
-    /// accounts), its amounts bound.
-    fn write_fields(&self, write: &Write, accounts: &[String]) -> Fields {
+    /// accounts), its amounts bound; an error for a Solana type that does
+    /// not resolve.
+    fn write_fields(&self, write: &Write, accounts: &[String]) -> Result<Fields, String> {
         let mut fields = match self.family {
             Family::Evm => evm_fields(&write.args, None),
-            Family::Svm => svm_fields(&write.args, accounts, &self.types),
+            Family::Svm => svm_fields(&write.args, accounts, &self.types)?,
         };
         self.bind(&mut fields);
-        fields
+        Ok(fields)
     }
 
     /// The values of read `i`, its amounts bound.
@@ -1137,22 +1129,34 @@ impl Deployment {
         fields
     }
 
-    /// The values of an account of type `name`, as `result.*`.
-    fn account_fields(&self, name: &str) -> Option<Fields> {
-        let account = self.accounts.iter().find(|a| a["name"] == name)?;
+    /// The values of an account of type `name`, as `result.*`; an error
+    /// for a type that does not resolve or no such account type.
+    fn account_fields(&self, name: &str) -> Result<Fields, String> {
+        let account = (self.accounts.iter())
+            .find(|a| a["name"] == name)
+            .ok_or_else(|| format!("{name} is not an account type"))?;
         let mut fields = Fields {
             outputs: true,
             ..Fields::default()
         };
         let members = account["type"]["fields"].as_array().map(Vec::as_slice);
         let members = members.unwrap_or_default();
-        svm_members(members, &Key::output(""), &self.types, &mut fields, 0);
+        fields.roots = (members.iter())
+            .filter_map(|m| m["name"].as_str().map(str::to_owned))
+            .collect();
+        svm_members(
+            members,
+            (&Key::root(true), None),
+            &self.types,
+            &mut fields,
+            0,
+        )?;
         self.bind(&mut fields);
-        Some(fields)
+        Ok(fields)
     }
 
     fn bind(&self, fields: &mut Fields) {
-        fields.listed = !self.tokens.is_empty();
+        fields.listed = self.tokens.values().next().map_or(0, Vec::len);
         for (key, target) in &self.amounts {
             fields.bind(key, target);
         }
@@ -1209,7 +1213,7 @@ impl Deployment {
         chips: bool,
     ) -> Option<Display> {
         let called = self.address.get(chain)?;
-        let fields = self.write_fields(write, &[]);
+        let fields = self.write_fields(write, &[]).ok()?;
         let inputs = named(values, &write.args);
         Some(self.show(
             chain,
@@ -1277,7 +1281,7 @@ impl Deployment {
         decoded: Option<&Value>,
         lookup: &dyn Lookup,
         chips: bool,
-    ) -> Display {
+    ) -> Option<Display> {
         let mut inputs = serde_json::Map::new();
         for (name, key) in write.accounts.iter().zip(accounts) {
             inputs.insert(name.clone(), Value::String(key.clone()));
@@ -1285,7 +1289,7 @@ impl Deployment {
         for (name, value) in decoded.and_then(Value::as_object).into_iter().flatten() {
             inputs.insert(name.clone(), value.clone());
         }
-        let fields = self.write_fields(write, &write.accounts);
+        let fields = self.write_fields(write, &write.accounts).ok()?;
         let program: Vec<&str> = self
             .address
             .get("solana")
@@ -1293,7 +1297,7 @@ impl Deployment {
             .into_iter()
             .collect();
         let inputs = Value::Object(inputs);
-        self.show(
+        Some(self.show(
             "solana",
             &fields,
             write.title.as_ref(),
@@ -1302,7 +1306,7 @@ impl Deployment {
             &program,
             lookup,
             chips,
-        )
+        ))
     }
 
     /// The display of a Solana instruction to this program: the write
@@ -1314,7 +1318,7 @@ impl Deployment {
         lookup: &dyn Lookup,
     ) -> Option<Display> {
         let (write, decoded) = self.instruction(data)?;
-        Some(self.show_ix(write, accounts, decoded.as_ref(), lookup, true))
+        self.show_ix(write, accounts, decoded.as_ref(), lookup, true)
     }
 
     /// The display of the Solana account at `address`, of type `account`
@@ -1329,7 +1333,7 @@ impl Deployment {
         fields: &Value,
         lookup: &dyn Lookup,
     ) -> Option<Display> {
-        let slots = self.account_fields(account)?;
+        let slots = self.account_fields(account).ok()?;
         let mut excluded = vec![address];
         excluded.extend(self.address.get("solana").map(String::as_str));
         let title = self.read_titles.get(account);
@@ -1546,7 +1550,7 @@ impl Deployment {
                 _ => Vec::new(),
             },
             accounts: match &interface {
-                Some(Interface::Idl(idl)) => account_types(idl),
+                Some(Interface::Idl(idl)) => account_types(idl)?,
                 _ => Vec::new(),
             },
             interface: interface.as_ref().map(|_| path.clone()),
@@ -1595,6 +1599,19 @@ impl Deployment {
                     "account = true is a plain Solana account: an address, a name and an icon, no {path}, token, title or amounts"
                 ));
             }
+        }
+        // Every instruction's and account's types resolve, titled or not:
+        // what the decoder reads, the display reads.
+        for write in &deployment.writes {
+            (deployment.write_fields(write, &write.accounts))
+                .map_err(|e| format!("write {}: {e}", write.name))?;
+        }
+        for account in deployment
+            .accounts
+            .iter()
+            .filter_map(|a| a["name"].as_str())
+        {
+            deployment.account_fields(account)?;
         }
         if !contract.title.is_empty() || !contract.amounts.is_empty() {
             deployment.compile_titles(&contract.title, &path, grammar)?;
@@ -1700,27 +1717,28 @@ impl Deployment {
                 Template::compile(title, &fields, grammar)
                     .map_err(|e| format!("title {name}: {e}"))?;
             }
-            unbound.retain(|(key, target)| {
+            // Only a binding makes an on-chain value an amount.
+            unbound.retain(|(key, _)| {
                 !matches!(
                     fields.slot(key).and_then(|s| s.role.as_ref()),
-                    Some(Role::Amount { token, .. }) if token == *target
+                    Some(Role::Amount { .. })
                 )
             });
             Ok::<_, String>(())
         };
         for write in &self.writes {
-            check(
-                &write.name,
-                self.write_fields(write, &write.accounts),
-                write.title.as_ref(),
-            )?;
+            let fields = self.write_fields(write, &write.accounts)?;
+            check(&write.name, fields, write.title.as_ref())?;
         }
         for (i, read) in self.reads.iter().enumerate() {
             check(name(read), self.read_fields(i), self.read_titles.get(read))?;
         }
         for account in self.accounts.iter().filter_map(|a| a["name"].as_str()) {
-            let fields = self.account_fields(account).unwrap_or_default();
-            check(account, fields, self.read_titles.get(account))?;
+            check(
+                account,
+                self.account_fields(account)?,
+                self.read_titles.get(account),
+            )?;
         }
         match unbound.first() {
             Some((key, target)) => Err(format!(
@@ -1762,18 +1780,19 @@ impl Deployment {
 }
 
 /// An IDL's account types, `{ name, type }`, each type as the decoder
-/// resolves it.
-fn account_types(idl: &Idl) -> Vec<Value> {
+/// resolves it; an error for one that does not resolve.
+fn account_types(idl: &Idl) -> Result<Vec<Value>, String> {
     (idl.accounts.iter())
         .map(|account| {
-            let ty = aomi_idl::account_type(idl, &account.name).cloned();
-            serde_json::json!({ "name": account.name, "type": ty })
+            let ty = aomi_idl::account_type(idl, &account.name)
+                .map_err(|e| format!("account {}: {e}", account.name))?;
+            Ok(serde_json::json!({ "name": account.name, "type": ty }))
         })
         .collect()
 }
 
 /// The names in `names` more than one value has, in one pass.
-fn repeated<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+fn repeated<'a>(names: impl Iterator<Item = &'a str>) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::new();
     let mut repeated = BTreeSet::new();
     for name in names {
@@ -1781,7 +1800,7 @@ fn repeated<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
             repeated.insert(name);
         }
     }
-    repeated.into_iter().collect()
+    repeated
 }
 
 /// The values of an EVM function: `inputs` by name (an unnamed one by
@@ -1792,33 +1811,40 @@ fn evm_fields(inputs: &[Value], outputs: Option<&[Value]>) -> Fields {
         outputs: outputs.is_some(),
         ..Fields::default()
     };
-    evm_slots(inputs, &Key::input(""), &mut fields);
-    evm_slots(outputs.unwrap_or_default(), &Key::output(""), &mut fields);
+    let outputs = outputs.unwrap_or_default();
+    fields.roots = (0..inputs.len()).map(|i| arg(inputs, i)).collect();
+    fields
+        .roots
+        .extend((0..outputs.len()).map(|i| arg(outputs, i)));
+    evm_slots(inputs, &Key::root(false), None, &mut fields);
+    evm_slots(outputs, &Key::root(true), None, &mut fields);
     fields
 }
 
-fn evm_slots(params: &[Value], parent: &Key, fields: &mut Fields) {
+/// `params` as slots below `parent`, in an element of an array of fixed
+/// length `len` when it has one.
+fn evm_slots(params: &[Value], parent: &Key, len: Option<usize>, fields: &mut Fields) {
     let names: Vec<String> = (0..params.len()).map(|i| arg(params, i)).collect();
     let repeated = repeated(names.iter().map(String::as_str));
     for name in &repeated {
         fields.ambiguous(parent.join(name));
     }
     for (param, name) in params.iter().zip(&names) {
-        if repeated.contains(&name.as_str()) {
+        if repeated.contains(name.as_str()) {
             continue;
         }
         let declared = param["type"].as_str().unwrap_or_default();
         // An array's elements are `<name>[]`, one array deep.
-        let (key, ty) = match declared.strip_suffix(']').and_then(|t| t.rsplit_once('[')) {
-            None => (parent.join(name), declared),
-            Some((element, _)) if !element.ends_with(']') && !parent.path.contains("[]") => {
-                (parent.join(&format!("{name}[]")), element)
+        let (key, ty, len) = match declared.strip_suffix(']').and_then(|t| t.rsplit_once('[')) {
+            None => (parent.join(name), declared, len),
+            Some((element, size)) if !element.ends_with(']') && !parent.in_array() => {
+                (parent.join(name).each(), element, size.parse().ok())
             }
             Some(_) => continue,
         };
         if ty == "tuple" {
             let members = param["components"].as_array().map(Vec::as_slice);
-            evm_slots(members.unwrap_or_default(), &key, fields);
+            evm_slots(members.unwrap_or_default(), &key, len, fields);
             continue;
         }
         let kind = match ty {
@@ -1836,9 +1862,11 @@ fn evm_slots(params: &[Value], parent: &Key, fields: &mut Fields) {
         let role = (kind == show::Kind::Address).then_some(Role::Address);
         fields.push(show::Slot {
             key,
+            plain: declared == "address",
             declared: declared.to_owned(),
             kind,
             role,
+            len,
         });
     }
 }
@@ -1846,58 +1874,70 @@ fn evm_slots(params: &[Value], parent: &Key, fields: &mut Fields) {
 /// The values of a Solana instruction: its args (struct members as
 /// `<arg>.<member>`) and its accounts, each an address. A name two of them
 /// share (an argument and an account, or two accounts of flattened groups)
-/// is ambiguous.
-fn svm_fields(args: &[Value], accounts: &[String], types: &[Value]) -> Fields {
+/// is ambiguous. An error for a type that does not resolve.
+fn svm_fields(args: &[Value], accounts: &[String], types: &[Value]) -> Result<Fields, String> {
     let mut fields = Fields::default();
     let names =
         (args.iter().filter_map(|a| a["name"].as_str())).chain(accounts.iter().map(String::as_str));
+    fields.roots = names.clone().map(str::to_owned).collect();
     for name in repeated(names) {
         fields.ambiguous(Key::input(name));
     }
-    svm_members(args, &Key::input(""), types, &mut fields, 0);
+    svm_members(args, (&Key::root(false), None), types, &mut fields, 0)?;
     for account in accounts {
         fields.push(show::Slot {
             key: Key::input(account.clone()),
             declared: ACCOUNT.into(),
             kind: show::Kind::Address,
             role: Some(Role::Address),
+            plain: false,
+            len: None,
         });
     }
-    fields
+    Ok(fields)
 }
 
 /// IDL fields `{ name, type }` as slots below `parent`, a name two share
 /// ambiguous; a struct's members below it, a few levels deep. A type
-/// resolves as the decoder resolves it ([`aomi_idl::resolve`]), and only
-/// the wrapper it reads (`option`) is looked through. The declared type is
-/// as written (`option<pubkey>`).
-fn svm_members(members: &[Value], parent: &Key, types: &[Value], fields: &mut Fields, depth: u8) {
+/// resolves as the decoder resolves it, through `defined` and the wrapper
+/// it reads (`option`) in one bounded pass ([`aomi_idl::resolve_present`]):
+/// one that does not resolve is an error. The declared type is as written
+/// (`option<pubkey>`).
+fn svm_members(
+    members: &[Value],
+    (parent, len): (&Key, Option<usize>),
+    types: &[Value],
+    fields: &mut Fields,
+    depth: u8,
+) -> Result<(), String> {
     let repeated = repeated(members.iter().filter_map(|m| m["name"].as_str()));
     for name in &repeated {
         fields.ambiguous(parent.join(name));
     }
-    // A type as the decoder reads it, through `defined` and `option`.
-    fn read<'a>(types: &'a [Value], ty: &'a Value) -> &'a Value {
-        let mut ty = aomi_idl::resolve(types, ty);
-        while let Some(inner) = ty.get("option") {
-            ty = aomi_idl::resolve(types, inner);
-        }
-        ty
-    }
     for field in members {
-        let Some(name) = field["name"].as_str().filter(|n| !repeated.contains(n)) else {
+        let Some(name) = field["name"].as_str() else {
             continue;
         };
-        let ty = read(types, &field["type"]);
+        let at = parent.join(name);
+        let read = |ty| aomi_idl::resolve_present(types, ty).map_err(|e| format!("{at}: {e}"));
+        let ty = read(&field["type"])?;
+        if repeated.contains(name) {
+            continue;
+        }
         // A `vec` or `array`'s elements are `<name>[]`, one array deep.
-        let (key, ty) = match ty.get("vec").or_else(|| ty["array"].get(0)) {
-            None => (parent.join(name), ty),
-            Some(_) if parent.path.contains("[]") => continue,
-            Some(element) => (parent.join(&format!("{name}[]")), read(types, element)),
+        let (key, ty, len) = match ty.get("vec").or_else(|| ty["array"].get(0)) {
+            None => (at.clone(), ty, len),
+            Some(_) if parent.in_array() => continue,
+            Some(element) => {
+                let len = ty["array"][1]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok());
+                (at.each(), read(element)?, len)
+            }
         };
-        if ty.get("kind").is_some() || ty.get("defined").is_some() {
+        if ty.get("kind").is_some() {
             if let Some(members) = ty["fields"].as_array().filter(|_| depth < 4) {
-                svm_members(members, &key, types, fields, depth + 1);
+                svm_members(members, (&key, len), types, fields, depth + 1)?;
             }
             continue;
         }
@@ -1919,8 +1959,11 @@ fn svm_members(members: &[Value], parent: &Key, types: &[Value], fields: &mut Fi
             declared: idl_type(&field["type"]),
             kind,
             role,
+            plain: matches!(field["type"].as_str(), Some("pubkey" | "publicKey")),
+            len,
         });
     }
+    Ok(())
 }
 
 /// The values of `data`, ABI-encoded as `signature`'s inputs.

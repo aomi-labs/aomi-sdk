@@ -230,6 +230,7 @@ fn a_write_renders_its_title_and_chips() {
                 whole: Some("1.5".into()),
                 decimals: Some(6),
                 token: Some(usdc()),
+                count: 1,
             },
             Chip::Wallet {
                 chain: "base".into(),
@@ -1320,11 +1321,12 @@ mod review2 {
         assert!(review.starts_with("Aave supply\n"), "{review}");
     }
 
-    /// A registry: USDC on Base, 6 decimals, and Base's native coin.
+    /// A registry: USDC on Base, 6 decimals (Base's native coin is the
+    /// SDK's).
     fn registry() -> TokenRegistry {
         let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
         let bundle = pack(&[("aomi.toml", text)]).unwrap();
-        (TokenRegistry::of(bundle.descriptor().unwrap()).unwrap()).native("base", "ETH", "Ether")
+        TokenRegistry::of(bundle.descriptor().unwrap()).unwrap()
     }
 
     /// A package whose one entry, at `at` on Base, declares `token`.
@@ -1487,10 +1489,18 @@ mod arrays {
             amounts(&shown.chips),
             [(Some(BASE_USDC), "1.5"), (Some(DAI), "7")]
         );
-        // An index outside the list, or negative, picks nothing.
+        // An index outside the list, or negative, picks no token: no title,
+        // and each amount is a chip of no token.
         let shown = exchange(-1, 3);
         assert_eq!(shown.title, None);
         assert!(amounts(&shown.chips).is_empty());
+        assert_eq!(shown.chips.len(), 2, "{:?}", shown.chips);
+        assert!(
+            shown
+                .chips
+                .iter()
+                .all(|c| matches!(c, Chip::Unbound { .. }))
+        );
     }
 
     #[test]
@@ -1620,5 +1630,432 @@ mod arrays {
                 .unwrap();
             assert_eq!(amounts(&shown.chips), [(Some(msol), "2")], "{binding}");
         }
+    }
+}
+
+/// RV-SDK3's open items (notes/unified-packages/trace/REVIEW-RV-SDK3.md),
+/// each red on `794c7bf`.
+mod review3 {
+    use super::*;
+    use aomi_spec::TokenRegistry;
+
+    const USDT: &str = "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2";
+    const DAI: &str = "0x50c5725949a6f0c72e6c4a641f24049a917db0cb";
+    const MSOL: &str = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
+
+    /// A Base contract `pool` with `abi`, staging `write`, `pool` after its
+    /// address, and three token labels.
+    fn evm(abi: &str, write: &str, pool: &str) -> Result<Bundle, ReleaseRejection> {
+        let text = format!(
+            "{HEAD}[onchain.pool]\naddress = {{ base = \"0x3333333333333333333333333333333333333333\" }}\nwrite = [\"{write}\"]\n{pool}\n[onchain.dai]\naddress = {{ base = \"{DAI}\" }}\n[onchain.usdc]\naddress = {{ base = \"{BASE_USDC}\" }}\n[onchain.usdt]\naddress = {{ base = \"{USDT}\" }}\n"
+        );
+        pack(&[("aomi.toml", &text), ("abi/pool.json", abi)])
+    }
+
+    fn function(name: &str, inputs: &str) -> String {
+        format!(
+            r#"[{{ "type": "function", "name": "{name}", "stateMutability": "nonpayable", "outputs": [], "inputs": [{inputs}] }}]"#
+        )
+    }
+
+    /// The amount chips, as JSON (`amount` and `unbound`).
+    fn amount_chips(chips: &[Chip]) -> Vec<Value> {
+        (chips.iter())
+            .map(|c| serde_json::to_value(c).unwrap())
+            .filter(|c| c["kind"] == "amount" || c["kind"] == "unbound")
+            .collect()
+    }
+
+    fn deposit(pool: &aomi_spec::Deployment, amounts: &[u128], tokens: &[&str]) -> Vec<Value> {
+        let data = calldata(
+            "deposit(uint256[],address[])",
+            vec![
+                DynSolValue::Array(amounts.iter().map(|v| uint(*v, 256)).collect()),
+                DynSolValue::Array(tokens.iter().map(|t| address(t)).collect()),
+            ],
+        );
+        amount_chips(&pool.display_call("base", &data, None, &Host).unwrap().chips)
+    }
+
+    const DEPOSIT: &str =
+        r#"{ "name": "amounts", "type": "uint256[]" }, { "name": "tokens", "type": "address[]" }"#;
+
+    /// C1: a value of the call named `tokens`, whatever its shape, is the
+    /// call's: the listed tokens never stand in for it.
+    #[test]
+    fn a_value_named_tokens_shadows_the_list() {
+        let list =
+            "tokens = [\"dai\", \"usdc\"]\n[onchain.pool.amounts]\n\"amounts[]\" = \"tokens[]\"\n";
+        for inputs in [
+            r#"{ "name": "amounts", "type": "uint256[2]" }, { "name": "tokens", "type": "tuple[]", "components": [{ "name": "token", "type": "address" }, { "name": "weight", "type": "uint8" }] }"#,
+            r#"{ "name": "amounts", "type": "uint256[2]" }, { "name": "tokens", "type": "address[][]" }"#,
+            r#"{ "name": "amounts", "type": "uint256[2]" }, { "name": "tokens", "type": "address" }, { "name": "tokens", "type": "address" }"#,
+        ] {
+            let refusal = evm(&function("add", inputs), "add", list).err();
+            let message = refusal.map(|r| r.message).unwrap_or_default();
+            assert!(
+                message.contains("amounts amounts[]"),
+                "{inputs}: {message:?}"
+            );
+        }
+    }
+
+    /// C4: an address array named `tokens` pairs element by element, with
+    /// or without a list.
+    #[test]
+    fn an_address_array_named_tokens_is_the_calls() {
+        for list in ["", "tokens = [\"dai\", \"usdt\"]\n"] {
+            let pool = format!("{list}[onchain.pool.amounts]\n\"amounts[]\" = \"tokens[]\"\n");
+            let bundle = evm(&function("deposit", DEPOSIT), "deposit", &pool)
+                .unwrap_or_else(|e| panic!("{list:?}: {}", e.message));
+            let pool = &bundle.descriptor().unwrap().contracts["pool"];
+            let chips = deposit(pool, &[1_500_000, 0], &[BASE_USDC, DAI]);
+            assert_eq!(chips.len(), 1, "{list:?}: {chips:?}");
+            assert_eq!(chips[0]["address"], BASE_USDC, "{list:?}");
+            assert_eq!(chips[0]["amount"], "1.5", "{list:?}");
+        }
+    }
+
+    /// C4: an index is one integer, never an array's elements.
+    #[test]
+    fn an_index_is_one_integer() {
+        let abi = function(
+            "exchange",
+            r#"{ "name": "is", "type": "int128[]" }, { "name": "dx", "type": "uint256" }"#,
+        );
+        let pool = "tokens = [\"dai\", \"usdc\"]\n[onchain.pool.amounts]\ndx = \"tokens[is[]]\"\n";
+        let message = evm(&abi, "exchange", pool).err().map(|r| r.message);
+        assert!(
+            message.as_deref().is_some_and(|m| m.contains("amounts dx")),
+            "{message:?}"
+        );
+    }
+
+    /// C5: fixed lengths that cannot pair are refused.
+    #[test]
+    fn fixed_lengths_must_agree() {
+        let coins = function(
+            "add",
+            r#"{ "name": "amounts", "type": "uint256[3]" }, { "name": "coins", "type": "address[2]" }"#,
+        );
+        let message = evm(
+            &coins,
+            "add",
+            "[onchain.pool.amounts]\n\"amounts[]\" = \"coins[]\"\n",
+        )
+        .err()
+        .map(|r| r.message);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("amounts amounts[]")),
+            "{message:?}"
+        );
+        let listed = function("add", r#"{ "name": "amounts", "type": "uint256[2]" }"#);
+        let pool = "tokens = [\"dai\", \"usdc\", \"usdt\"]\n[onchain.pool.amounts]\n\"amounts[]\" = \"tokens[]\"\n";
+        let message = evm(&listed, "add", pool).err().map(|r| r.message);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("amounts amounts[]")),
+            "{message:?}"
+        );
+    }
+
+    /// C5: arrays of other lengths leave no non-zero amount out: each is
+    /// shown without a token.
+    #[test]
+    fn a_shorter_token_array_leaves_no_amount_out() {
+        let abi = function(
+            "deposit",
+            r#"{ "name": "amounts", "type": "uint256[]" }, { "name": "coins", "type": "address[]" }"#,
+        );
+        let pool = "[onchain.pool.amounts]\n\"amounts[]\" = \"coins[]\"\n";
+        let bundle = evm(&abi, "deposit", pool).unwrap();
+        let pool = &bundle.descriptor().unwrap().contracts["pool"];
+        let chips = deposit(pool, &[1, 2, 3], &[BASE_USDC, DAI]);
+        assert_eq!(chips.len(), 3, "{chips:?}");
+        assert!(chips.iter().all(|c| c["kind"] == "unbound"), "{chips:?}");
+    }
+
+    /// C5: two equal legs in one token are one chip of count 2.
+    #[test]
+    fn equal_legs_keep_their_count() {
+        let abi = function(
+            "deposit",
+            r#"{ "name": "amounts", "type": "uint256[]" }, { "name": "coins", "type": "address[]" }"#,
+        );
+        let pool = "[onchain.pool.amounts]\n\"amounts[]\" = \"coins[]\"\n";
+        let bundle = evm(&abi, "deposit", pool).unwrap();
+        let pool = &bundle.descriptor().unwrap().contracts["pool"];
+        let chips = deposit(pool, &[5_000_000, 5_000_000], &[BASE_USDC, BASE_USDC]);
+        assert_eq!(chips.len(), 1, "{chips:?}");
+        assert_eq!(chips[0]["count"], 2, "{chips:?}");
+    }
+
+    /// C5: an index outside the list leaves its amount without a token,
+    /// still shown.
+    #[test]
+    fn an_index_outside_the_list_shows_the_amount_unbound() {
+        let abi = function(
+            "exchange",
+            r#"{ "name": "i", "type": "int128" }, { "name": "dx", "type": "uint256" }"#,
+        );
+        let pool = "tokens = [\"dai\", \"usdc\"]\n[onchain.pool.amounts]\ndx = \"tokens[i]\"\n";
+        let bundle = evm(&abi, "exchange", pool).unwrap();
+        let pool = &bundle.descriptor().unwrap().contracts["pool"];
+        for i in [-1, 2] {
+            let int = DynSolValue::Int(alloy_primitives::I256::try_from(i).unwrap(), 128);
+            let data = calldata("exchange(int128,uint256)", vec![int, uint(7, 256)]);
+            let chips = amount_chips(&pool.display_call("base", &data, None, &Host).unwrap().chips);
+            assert_eq!(chips.len(), 1, "{i}: {chips:?}");
+            assert_eq!(chips[0]["kind"], "unbound", "{i}");
+        }
+    }
+
+    const MANY_IDL: &str = r#"{
+  "address": "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+  "metadata": { "name": "vault", "version": "0.1.0" },
+  "instructions": [{ "name": "deposit_many", "discriminator": [9, 9, 9, 9, 9, 9, 9, 9],
+    "accounts": [{ "name": "payer", "signer": true }, { "name": "mints" }],
+    "args": [{ "name": "amounts", "type": { "vec": "u64" } }, { "name": "mints", "type": { "vec": "pubkey" } }] }],
+  "accounts": [],
+  "types": []
+}"#;
+
+    fn vault(idl: &str, table: &str) -> Result<Bundle, ReleaseRejection> {
+        let text = format!(
+            "[package]\nname = \"vault\"\ndescription = \"V.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"solana\"]\n[onchain.vault]\naddress = {{ solana = \"{PROGRAM}\" }}\n{table}"
+        );
+        pack(&[("aomi.toml", &text), ("idl/vault.json", idl)])
+    }
+
+    /// C2: an argument and an account alike bind nothing, below an array
+    /// too.
+    #[test]
+    fn a_solana_array_and_an_account_alike_bind_nothing() {
+        let table =
+            "write = [\"deposit_many\"]\n[onchain.vault.amounts]\n\"amounts[]\" = \"mints[]\"\n";
+        let message = vault(MANY_IDL, table).err().map(|r| r.message);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("no write or read")),
+            "{message:?}"
+        );
+    }
+
+    /// C3: a tool's field is the property of its name, literally: brackets
+    /// never read another property's array elements.
+    #[test]
+    fn a_tool_field_is_its_property_as_named() {
+        use aomi_spec::display::{ToolDisplay, ToolOutcome, tool_display};
+        let schema = json!({ "type": "object", "properties": {
+            "token": { "type": "string", "x-aomi": "token" },
+            "amounts[]": { "type": "string", "x-aomi": { "amount_raw": "token" } },
+            "amounts": { "type": "array", "items": { "type": "string" } },
+        } });
+        let args = json!({ "token": BASE_USDC, "amounts[]": "5000000", "amounts": ["7000000", "9000000"] });
+        let display = ToolDisplay::default();
+        let shown = tool_display(
+            &schema,
+            &display,
+            &args,
+            ToolOutcome::Pending,
+            "base",
+            &Host,
+        );
+        let chips = amount_chips(&shown.chips);
+        assert_eq!(chips.len(), 1, "{chips:?}");
+        assert_eq!(chips[0]["amount"], "5");
+        // A token field spelled like the listed tokens is that field.
+        let schema = json!({ "type": "object", "properties": {
+            "tokens[0]": { "type": "string", "x-aomi": "token" },
+            "amount": { "type": "string", "x-aomi": { "amount_raw": "tokens[0]" } },
+        } });
+        let args = json!({ "tokens[0]": BASE_USDC, "amount": "1500000" });
+        let shown = tool_display(
+            &schema,
+            &display,
+            &args,
+            ToolOutcome::Pending,
+            "base",
+            &Host,
+        );
+        let chips = amount_chips(&shown.chips);
+        assert_eq!(chips.len(), 1, "{chips:?}");
+        assert_eq!(chips[0]["amount"], "1.5");
+    }
+
+    /// C3: a result declared an object is read as one: a number names a
+    /// property, never an element of a returned array.
+    #[test]
+    fn a_tool_result_has_the_declared_shape() {
+        use aomi_spec::display::{ToolDisplay, ToolOutcome, tool_display};
+        let schema = json!({ "type": "object", "properties": {},
+            "x-aomi": { "result": { "type": "object", "properties": {
+                "0": { "type": "string", "x-aomi": "token" },
+            } } } });
+        let display = ToolDisplay {
+            title: Some("Got {result.0}".into()),
+            ..ToolDisplay::default()
+        };
+        let data = json!([BASE_USDC]);
+        let shown = tool_display(
+            &schema,
+            &display,
+            &json!({}),
+            ToolOutcome::Data(&data),
+            "base",
+            &Host,
+        );
+        assert_eq!(shown.title, None);
+        let data = json!({ "0": BASE_USDC });
+        let shown = tool_display(
+            &schema,
+            &display,
+            &json!({}),
+            ToolOutcome::Data(&data),
+            "base",
+            &Host,
+        );
+        assert_eq!(shown.title.as_deref(), Some("Got USDC"));
+    }
+
+    /// RV-SDK2 8: a Solana alias named `address` of a u64 is no address
+    /// for a 1.0 title.
+    #[test]
+    fn a_solana_alias_named_address_is_no_1_0_address() {
+        let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
+        (idl["types"].as_array_mut().unwrap()).push(json!({ "name": "address", "type": "u64" }));
+        let unstake = (idl["instructions"].as_array_mut().unwrap().iter_mut())
+            .find(|ix| ix["name"] == "liquid_unstake")
+            .unwrap();
+        (unstake["args"].as_array_mut().unwrap())
+            .push(json!({ "name": "dest", "type": { "defined": "address" } }));
+        let idl = idl.to_string();
+        let text = format!(
+            "[package]\nname = \"stake\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"^1.0\"\nchains = [\"solana\"]\n[onchain.staking]\naddress = {{ solana = \"{PROGRAM}\" }}\nwrite = [\"liquid_unstake\"]\n[onchain.staking.title]\nliquid_unstake = \"Unstake to {{dest}}\"\n"
+        );
+        let message = pack(&[("aomi.toml", &text), ("idl/staking.json", &idl)])
+            .err()
+            .map(|r| r.message);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.contains("not an address argument")),
+            "{message:?}"
+        );
+    }
+
+    /// An IDL with account `Market` of `fields` and `types`.
+    fn market_idl(fields: Value, types: Value) -> String {
+        let mut all =
+            vec![json!({ "name": "Market", "type": { "kind": "struct", "fields": fields } })];
+        all.extend(types.as_array().unwrap().iter().cloned());
+        json!({
+            "address": PROGRAM,
+            "metadata": { "name": "vault", "version": "0.1.0" },
+            "instructions": [],
+            "accounts": [{ "name": "Market", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8] }],
+            "types": all,
+        })
+        .to_string()
+    }
+
+    const MARKET: &str = "[onchain.vault.title]\nMarket = \"Check {result.mint}\"\n";
+
+    /// RV-SDK2 11 and C6: a recursive optional alias is refused, never a
+    /// stalled check.
+    #[test]
+    fn a_recursive_alias_is_refused() {
+        let idl = market_idl(
+            json!([{ "name": "mint", "type": "pubkey" }, { "name": "next", "type": { "defined": "Loop" } }]),
+            json!([{ "name": "Loop", "type": { "option": { "defined": "Loop" } } }]),
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(vault(&idl, MARKET).err().map(|r| r.message));
+        });
+        let message = receive
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the check stalled");
+        assert!(
+            message.as_deref().is_some_and(|m| m.contains("Loop")),
+            "{message:?}"
+        );
+    }
+
+    /// RV-SDK2 11: a reference the IDL lacks is refused, not dropped.
+    #[test]
+    fn an_unresolved_reference_is_refused() {
+        let idl = market_idl(
+            json!([{ "name": "mint", "type": "pubkey" }, { "name": "terms", "type": { "defined": "Missing" } }]),
+            json!([]),
+        );
+        let message = vault(&idl, MARKET).err().map(|r| r.message);
+        assert!(
+            message.as_deref().is_some_and(|m| m.contains("Missing")),
+            "{message:?}"
+        );
+    }
+
+    /// RV-SDK2 11: the decoder and display follow the same references, at
+    /// most 16 deep.
+    #[test]
+    fn the_decoder_and_display_follow_the_same_references() {
+        let chain = |n: usize| {
+            let mut types: Vec<Value> = (0..n)
+                .map(|i| json!({ "name": format!("A{i}"), "type": { "defined": format!("A{}", i + 1) } }))
+                .collect();
+            types.push(json!({ "name": format!("A{n}"), "type": "pubkey" }));
+            market_idl(
+                json!([{ "name": "mint", "type": { "defined": "A0" } }]),
+                json!(types),
+            )
+        };
+        let body = bs58::decode(MSOL).into_vec().unwrap();
+        // 16 references: both read the key.
+        let idl = chain(15);
+        let parsed = aomi_idl::Idl::from_json_slice(idl.as_bytes()).unwrap();
+        let decoded = aomi_idl::decode_account_fields(&parsed, "Market", &body).unwrap();
+        let bundle = vault(&idl, MARKET).unwrap_or_else(|e| panic!("{}", e.message));
+        let program = &bundle.descriptor().unwrap().contracts["vault"];
+        let shown = program
+            .display_account("Market", TICKET, &decoded, &Host)
+            .unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Check mSoL…m7So"));
+        // 17: neither does.
+        let idl = chain(16);
+        let parsed = aomi_idl::Idl::from_json_slice(idl.as_bytes()).unwrap();
+        assert!(aomi_idl::decode_account_fields(&parsed, "Market", &body).is_err());
+        let message = vault(&idl, MARKET).err().map(|r| r.message);
+        assert!(
+            message.as_deref().is_some_and(|m| m.contains("A0")),
+            "{message:?}"
+        );
+    }
+
+    /// RV-SDK2 9: the native coins are the SDK's, so the local check and
+    /// the host's hold an own token against the same ones.
+    #[test]
+    fn native_coins_are_reserved_without_the_host() {
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
+        let registry =
+            TokenRegistry::of(pack(&[("aomi.toml", text)]).unwrap().descriptor().unwrap()).unwrap();
+        let coin = format!(
+            "{HEAD}[onchain.coin]\naddress = {{ base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }}\ntoken = {{ symbol = \"ETH\", name = \"Mine\", decimals = 18 }}\n"
+        );
+        let bundle = pack(&[("aomi.toml", &coin)]).unwrap();
+        let refusal = bundle
+            .check_tokens("acme", &registry)
+            .err()
+            .map(|r| r.message);
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|m| m.contains("native coin ETH")),
+            "{refusal:?}"
+        );
     }
 }

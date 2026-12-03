@@ -42,7 +42,7 @@ enum Command {
     /// `untitled` lists the tools, writes and skill-named reads without a
     /// title. A package with `[onchain]` token entries needs `--tokens`: they
     /// are held against that `aomi/tokens` folder or bundle, as publish holds
-    /// them against the live registry (and the host's native coins).
+    /// them against the live registry (and the SDK's native coins).
     Check {
         path: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.

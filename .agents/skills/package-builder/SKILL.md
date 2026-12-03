@@ -80,8 +80,11 @@ Run from the project root. `--package <name>` names a package of the root
      elements bind element by element: `"amounts[]" = "coins[]"`, or with
      `tokens = ["dai", "usdc", "usdt"]` on the contract `"amounts[]" =
      "tokens[]"` and `dx = "tokens[i]"` (Curve); `"swaps[].fromAmount" =
-     "swaps[].sendingAssetId"` (LI.FI). Each non-zero element is a chip. A title
-     whose values do not resolve is not shown, so don't count on it.
+     "swaps[].sendingAssetId"` (LI.FI). Each non-zero element is a chip (of no
+     token when the arrays differ in length at run time); fixed lengths must
+     match. `tokens[..]` is the list only when no argument, account or
+     output is called `tokens`; the list's order is checked at approval. A
+     title whose values do not resolve is not shown, so don't count on it.
    - Name contracts (`name = "Aave pool"`, one label per address), mark plain
      Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
      ones; `aomi build check` needs `--tokens <aomi/tokens folder>` whenever

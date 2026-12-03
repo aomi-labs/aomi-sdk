@@ -150,7 +150,9 @@ const X_AOMI: &str = "x-aomi";
 
 /// The path of the first schema node in `schema`, itself (at `path`)
 /// included, that carries `x-aomi`; only schema nodes are searched, never
-/// property names, examples or defaults.
+/// property names, examples or defaults. The release check's (display and
+/// bundle).
+#[cfg(feature = "release")]
 pub(crate) fn annotated(schema: &Value, path: &str) -> Option<String> {
     let object = schema.as_object()?;
     if object.contains_key(X_AOMI) {
@@ -555,7 +557,9 @@ mod tests {
                 "token": { "type": "string", "x-aomi": "token", "examples": [{ "x-aomi": 1 }] }
             }
         });
+        #[cfg(feature = "release")]
         assert_eq!(annotated(&schema, ""), Some(String::new()));
+        #[cfg(feature = "release")]
         assert_eq!(
             annotated(&schema["properties"]["token"], "token"),
             Some("token".into())
@@ -566,8 +570,14 @@ mod tests {
         assert!(provider["properties"]["token"].get("x-aomi").is_none());
         assert_eq!(provider["properties"]["token"]["examples"][0]["x-aomi"], 1);
         // Example data is no schema node.
-        let example = json!({ "type": "string", "examples": [{ "x-aomi": 1 }] });
-        assert_eq!(annotated(&example, ""), None);
+        #[cfg(feature = "release")]
+        assert_eq!(
+            annotated(
+                &json!({ "type": "string", "examples": [{ "x-aomi": 1 }] }),
+                ""
+            ),
+            None
+        );
     }
 
     #[test]
@@ -598,6 +608,7 @@ mod tests {
                 "type": "object",
                 "properties": { "a": { "type": "array", keyword: child } }
             });
+            #[cfg(feature = "release")]
             assert!(
                 annotated(&schema, "").is_some_and(|at| at.contains(keyword)),
                 "{keyword}"

@@ -35,6 +35,36 @@ pub const CHAINS: [(&str, Family, Option<u64>); 25] = [
     ("solana", Family::Svm, None),
 ];
 
+/// The native coins of [`CHAINS`], `(chain, symbol, name)`: what no
+/// package's own token may read as on that chain, held by the release check
+/// the host runs and `aomi-build-core check` alike (CONTRACT.md §17). A
+/// chain whose fees are paid in a token, or not listed, reserves none.
+pub const NATIVE_COINS: [(&str, &str, &str); 23] = [
+    ("ethereum", "ETH", "Ether"),
+    ("sepolia", "ETH", "Ether"),
+    ("arbitrum", "ETH", "Ether"),
+    ("optimism", "ETH", "Ether"),
+    ("polygon", "POL", "Polygon Ecosystem Token"),
+    ("polygon", "MATIC", "Polygon"),
+    ("base", "ETH", "Ether"),
+    ("megaeth", "ETH", "Ether"),
+    ("robinhood", "ETH", "Ether"),
+    ("robinhood-testnet", "ETH", "Ether"),
+    ("monad", "MON", "Monad"),
+    ("monad-testnet", "MON", "Monad"),
+    ("arc", "USDC", "USD Coin"),
+    ("arc-testnet", "USDC", "USD Coin"),
+    ("bsc", "BNB", "BNB"),
+    ("gnosis", "XDAI", "xDAI"),
+    ("unichain", "ETH", "Ether"),
+    ("zksync-era", "ETH", "Ether"),
+    ("worldchain", "ETH", "Ether"),
+    ("hyperevm", "HYPE", "Hype"),
+    ("avalanche", "AVAX", "Avalanche"),
+    ("katana", "ETH", "Ether"),
+    ("solana", "SOL", "Solana"),
+];
+
 /// `[package] tags`: what a package is for, used by selectors and the
 /// Library filter.
 pub const TAGS: [&str; 13] = [
