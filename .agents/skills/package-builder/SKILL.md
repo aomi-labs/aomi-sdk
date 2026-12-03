@@ -90,13 +90,14 @@ Run from the project root. `--package <name>` names a package of the root
    `aomi build pack --out <dir>` keeps the bundles.
 7. Titles (`sdk/wit/CONTRACT.md` §17; needs `engine = "^1.1"`): every
    model tool, every `[onchain]` write and every read a skill names gets a
-   title a person sees in the trace. `aomi build check` lists the gaps in
-   `untitled` (doctor warns about writes and reads); leave none.
+   title a person sees in the trace. `aomi-build-core check <package>`
+   (bundled with the CLI) lists the gaps in `untitled` (doctor warns about
+   writes and reads); done when it prints `untitled: []`.
    - `[onchain.<label>.title] supply = "Supply {amount} {asset}"`, reads too
      (`getReserveData = "Check {asset} reserve"`; Solana: account types). One
      line starting with a letter or digit, at most 48 wide: characters, each
      placeholder counted as 6 (`Swap {amount_in} {token_in} for {token_out}`
-     is 30).
+     is 29).
    - Placeholders name interface values: inputs by name (tuple members
      `{params.loanToken}`, Solana accounts too), `{result.<output>}` on reads
      and data tools only, `{x.name}` for a vouched token's full name,
@@ -112,14 +113,20 @@ Run from the project root. `--package <name>` names a package of the root
      match. `tokens[..]` is the list only when no argument, account or
      output is called `tokens`; the list's order is checked at approval. A
      title whose values do not resolve (an amount whose token value is missing or blank
-     included) is not shown, so don't count on it.
+     included) is not shown, so don't count on it. Bind no amount whose
+     token's decimals do not give the quantity (Scaled UI Amount or
+     interest-bearing Token-2022 mints, multiplier share tokens, arbitrary
+     mints): title the token only.
    - Name contracts (`name = "Aave pool"`, one label per address), mark plain
      Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
-     ones; `aomi build check` needs `--tokens <aomi/tokens folder>` whenever
-     there are token entries) or `token = { symbol, name, decimals, icon }`
+     ones, from Aomi's `aomi/tokens` registry package; ask Aomi to add a
+     missing one; `aomi-build-core check` needs `--tokens <aomi/tokens folder>`
+     whenever there are token entries) or `token = { symbol, name, decimals, icon }`
      (the protocol's own; ASCII symbol, neither symbol nor name reading as a
      registry ticker, name or native coin). Icons: monochrome static SVG
-     shapes (`mask`/`clip-path` only `url(#id)`), token icons at most 8 KB. Long lists go in `[package] onchain =
+     shapes (`mask`/`clip-path` only `url(#id)`), token icons at most 8 KB;
+     a faithful monochrome mark, never an invented glyph. Approval covers
+     contract and token entries and icon bytes. Long lists go in `[package] onchain =
      "onchain.toml"` (same schema).
    - Tools: `[tools.<name>] title`, typed by `#[aomi(chain|token = "x"|amount = "x"|wallet)]`
      under `#[aomi_sdk::fields]`; `{result.<field>}` needs `Tool::result_schema`
