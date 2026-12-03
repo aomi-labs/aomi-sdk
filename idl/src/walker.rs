@@ -186,7 +186,25 @@ fn walk_account<'a>(
 ///     account's own.
 pub fn account_type<'a>(idl: &'a Idl, account_name: &str) -> Option<&'a Value> {
     let entry = idl.accounts.iter().find(|a| a.name == account_name)?;
-    Some(effective_type_node(idl, &entry.r#type, account_name))
+    let node = effective_type_node(idl, &entry.r#type, account_name);
+    Some(resolve(&idl.types, node))
+}
+
+/// `node` with each `defined` reference followed through `types` (the
+/// entry's `type`, or the entry), as [`decode_account_fields`] follows
+/// them: the first node that is no reference, or a reference `types` does
+/// not have. At most 16 references deep.
+pub fn resolve<'a>(types: &'a [Value], mut node: &'a Value) -> &'a Value {
+    for _ in 0..16 {
+        let found = defined_name(node).and_then(|name| {
+            (types.iter()).find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+        });
+        match found {
+            Some(t) => node = t.get("type").unwrap_or(t),
+            None => break,
+        }
+    }
+    node
 }
 
 /// Resolve `accounts[*].type` to the structural definition. When the

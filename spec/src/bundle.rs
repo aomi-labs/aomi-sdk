@@ -371,8 +371,8 @@ impl Bundle {
     }
 
     /// Its `[onchain]` token entries against `registry`, the live verified
-    /// release of `aomi/tokens` (CONTRACT.md §17): what the release check
-    /// runs when given it.
+    /// release of `aomi/tokens` with the host's native coins (CONTRACT.md
+    /// §17): part of the release check.
     pub fn check_tokens(
         &self,
         publisher: &str,
@@ -517,17 +517,28 @@ impl Bundle {
     /// `publisher`'s package with the loaded module. A text-only package
     /// has no tools. A manifest without `version`, or naming `engine` by an
     /// old key, is refused: only a stored release reads that way
-    /// ([`Bundle::open`]).
+    /// ([`Bundle::open`]). Its token entries are held against `tokens`
+    /// ([`Bundle::check_tokens`]).
     pub async fn check(
         &self,
         sandbox: &Sandbox,
         publisher: &str,
-        tokens: Option<&TokenRegistry>,
+        tokens: &TokenRegistry,
     ) -> Result<CheckedRelease, ReleaseRejection> {
         self.manifest.new_release()?;
-        if let Some(registry) = tokens {
-            self.check_tokens(publisher, registry)?;
-        }
+        self.check_tokens(publisher, tokens)?;
+        self.check_component(sandbox, publisher).await
+    }
+
+    /// [`Bundle::check`] without the token lint, which needs the registry:
+    /// for a local fixture run, which lists that lint among the checks left
+    /// to publish.
+    pub async fn check_component(
+        &self,
+        sandbox: &Sandbox,
+        publisher: &str,
+    ) -> Result<CheckedRelease, ReleaseRejection> {
+        self.manifest.new_release()?;
         let component = self.wasm();
         let imports = match component {
             Some(wasm) => crate::version::interfaces(wasm)?,
@@ -1074,7 +1085,7 @@ mod tests {
             let bytes = hello_with_world(keys);
             let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
             let refused = bundle
-                .check(&Sandbox::new().unwrap(), "local", None)
+                .check(&Sandbox::new().unwrap(), "local", &TokenRegistry::default())
                 .await
                 .err()
                 .unwrap();
@@ -1236,7 +1247,7 @@ mod tests {
             async move {
                 let bundle = Bundle::open(bytes, &EvaluatorIds)?;
                 bundle
-                    .check(sandbox, "local", None)
+                    .check(sandbox, "local", &TokenRegistry::default())
                     .await
                     .map(|c| c.release)
             }

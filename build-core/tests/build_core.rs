@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use aomi_sandbox::Sandbox;
-use aomi_spec::{BuiltBy, Bundle, EvaluatorIds, Provenance};
+use aomi_spec::{BuiltBy, Bundle, EvaluatorIds, Provenance, TokenRegistry};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -106,7 +106,7 @@ fn upload(members: &[(&str, &[u8])]) -> Vec<u8> {
 async fn manager_publish(tar: &[u8]) -> Value {
     let checked = match Bundle::from_tar(tar, &EvaluatorIds) {
         Ok(bundle) => bundle
-            .check(&Sandbox::new().unwrap(), "local", None)
+            .check(&Sandbox::new().unwrap(), "local", &TokenRegistry::default())
             .await
             .map(|c| c.release),
         Err(rejection) => Err(rejection),
@@ -1243,4 +1243,55 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     .unwrap();
     let (report, _) = core(&["doctor", path(dir.path())]);
     assert_eq!(report, json!({"ok": true, "findings": []}));
+}
+
+/// RV-SDK2 9: `check` holds token entries against the registry, never
+/// skipping them.
+#[test]
+fn check_needs_the_registry_for_token_entries() {
+    let package = |name: &str, token: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = format!(
+            "[package]\nname = \"{name}\"\ndescription = \"Coins.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\nskills = [{{ id = \"coin\", path = \"skills/coin.md\", description = \"Coin.\" }}]\n{token}"
+        );
+        std::fs::write(dir.path().join("aomi.toml"), toml).unwrap();
+        std::fs::create_dir_all(dir.path().join("skills")).unwrap();
+        std::fs::write(dir.path().join("skills/coin.md"), "Coins.").unwrap();
+        dir
+    };
+    let tokens = package(
+        "tokens",
+        "[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n",
+    );
+    let coin = package(
+        "coin",
+        "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"USDC\", name = \"Mine\", decimals = 6 }\n",
+    );
+    let (refused, ok) = core(&["check", path(coin.path())]);
+    assert!(
+        !ok && refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--tokens"),
+        "{refused}"
+    );
+    let (refused, ok) = core(&["check", path(coin.path()), "--tokens", path(tokens.path())]);
+    assert!(
+        !ok && refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reads as"),
+        "{refused}"
+    );
+    // The registry passes against itself; a package without tokens needs none.
+    let (checked, ok) = core(&[
+        "check",
+        path(tokens.path()),
+        "--tokens",
+        path(tokens.path()),
+    ]);
+    assert!(ok, "{checked}");
+    let plain = package("plain", "");
+    let (checked, ok) = core(&["check", path(plain.path())]);
+    assert!(ok, "{checked}");
 }

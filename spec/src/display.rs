@@ -22,6 +22,8 @@
 //! an address goes. Nothing is read from a chain to render: every value
 //! comes from the call.
 
+use std::cell::OnceCell;
+
 use alloy_primitives::U256;
 use aomi_sandbox::Family;
 use serde::{Deserialize, Serialize};
@@ -101,13 +103,15 @@ pub enum Chip {
     /// An amount of a token: `address` is `None` for the native coin,
     /// `token` when the host vouches for it. `amount` is as shown (whole
     /// tokens, cut to six decimals, `all` for a uint's largest value), in
-    /// base units when `decimals` is unknown; `units` is exactly how many
-    /// base units, when known.
+    /// base units when `decimals` is unknown. The exact quantity, wherever
+    /// known: `units` in base units, `whole` in whole tokens (`12.5`).
+    /// Two amounts are one chip only when both are equal.
     Amount {
         chain: String,
         address: Option<String>,
         amount: String,
         units: Option<String>,
+        whole: Option<String>,
         decimals: Option<u8>,
         token: Option<Token>,
     },
@@ -165,10 +169,72 @@ pub(crate) enum Role {
     Wallet,
 }
 
+/// Where a value is: an input by its path (`asset`, `order.maker`, `0`), or
+/// an output (`result.<path>`). Titles, bindings and annotations write a
+/// key as text, and [`Key::parse`] is the one reading of it, so an input
+/// named `result` can never stand for an output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Key {
+    pub output: bool,
+    pub path: String,
+}
+
+impl Key {
+    pub(crate) fn input(path: impl Into<String>) -> Self {
+        Self {
+            output: false,
+            path: path.into(),
+        }
+    }
+
+    pub(crate) fn output(path: impl Into<String>) -> Self {
+        Self {
+            output: true,
+            path: path.into(),
+        }
+    }
+
+    /// `result.<path>` is an output; anything else an input.
+    pub(crate) fn parse(text: &str) -> Self {
+        match text.strip_prefix("result.") {
+            Some(path) => Self::output(path),
+            None => Self::input(text),
+        }
+    }
+
+    /// This key or one below it: `a.b` is within `a`.
+    fn within(&self, other: &Key) -> bool {
+        self.output == other.output
+            && (self.path == other.path
+                || (self.path.strip_prefix(other.path.as_str()))
+                    .is_some_and(|r| r.starts_with('.')))
+    }
+
+    /// The key below this one by `name`.
+    pub(crate) fn join(&self, name: &str) -> Self {
+        Self {
+            output: self.output,
+            path: match self.path.as_str() {
+                "" => name.to_owned(),
+                path => format!("{path}.{name}"),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.output {
+            true => write!(f, "result.{}", self.path),
+            false => f.write_str(&self.path),
+        }
+    }
+}
+
 /// One value a template may name.
 #[derive(Clone, Debug)]
 pub(crate) struct Slot {
-    pub path: String,
+    pub key: Key,
     /// The type as declared, for messages.
     pub declared: String,
     pub kind: Kind,
@@ -181,30 +247,46 @@ pub(crate) struct Fields {
     pub slots: Vec<Slot>,
     /// `result.*` exists: a read, an account or a tool that returns data.
     pub outputs: bool,
-    /// Names two values share (two arguments, or an argument and an
+    /// Keys two values share (two arguments, or an argument and an
     /// account), and everything below them: never shown.
-    pub ambiguous: Vec<String>,
+    pub ambiguous: Vec<Key>,
     /// A tool: `{chain}` is its chain field.
     pub tool: bool,
 }
 
 impl Fields {
-    pub(crate) fn slot(&self, path: &str) -> Option<&Slot> {
-        self.slots.iter().find(|s| s.path == path)
+    /// The value `name` names ([`Key::parse`]).
+    pub(crate) fn slot(&self, name: &str) -> Option<&Slot> {
+        self.find(&Key::parse(name)).map(|i| &self.slots[i])
     }
 
-    fn is_ambiguous(&self, path: &str) -> bool {
-        (self.ambiguous.iter()).any(|a| {
-            path == a
-                || path
-                    .strip_prefix(a.as_str())
-                    .is_some_and(|r| r.starts_with('.'))
-        })
+    fn find(&self, key: &Key) -> Option<usize> {
+        self.slots.iter().position(|s| s.key == *key)
+    }
+
+    /// Adds a value, unless an ambiguous key covers it.
+    pub(crate) fn push(&mut self, slot: Slot) {
+        if !self.is_ambiguous(&slot.key) {
+            self.slots.push(slot);
+        }
+    }
+
+    /// Marks `key` ambiguous, with every value at or below it.
+    pub(crate) fn ambiguous(&mut self, key: Key) {
+        self.slots.retain(|s| !s.key.within(&key));
+        if !self.ambiguous.contains(&key) {
+            self.ambiguous.push(key);
+        }
+    }
+
+    fn is_ambiguous(&self, key: &Key) -> bool {
+        self.ambiguous.iter().any(|a| key.within(a))
     }
 
     /// The tool's chain fields, the ones `#[aomi(chain)]` marks.
     fn chain_slots(&self) -> impl Iterator<Item = &Slot> {
-        (self.slots.iter()).filter(|s| s.role == Some(Role::Chain) && !s.path.contains('.'))
+        (self.slots.iter())
+            .filter(|s| s.role == Some(Role::Chain) && !s.key.output && !s.key.path.contains('.'))
     }
 
     /// The tool's one chain field; `None` without one or with two.
@@ -217,10 +299,8 @@ impl Fields {
     /// value): `[onchain.<label>.amounts]`. Returns whether it applies here:
     /// both exist, unambiguous, with those types.
     pub(crate) fn bind(&mut self, key: &str, target: &str) -> bool {
-        let token = target == NATIVE
-            || self.slot(target).is_some_and(|s| s.kind == Kind::Address)
-                && (self.outputs || !target.starts_with("result."));
-        match self.slots.iter_mut().find(|s| s.path == key) {
+        let token = target == NATIVE || self.slot(target).is_some_and(|s| s.kind == Kind::Address);
+        match (self.find(&Key::parse(key))).map(|i| &mut self.slots[i]) {
             Some(slot) if token && matches!(slot.kind, Kind::Uint { .. }) => {
                 slot.role = Some(Role::Amount {
                     token: target.to_owned(),
@@ -239,13 +319,11 @@ impl Fields {
     /// and the type it goes on. A property with a dot in its name is no
     /// value: a path would read it as nested.
     pub(crate) fn of_tool(schema: &Value, writes: bool) -> Result<Self, String> {
+        let object = |r: &Value| r["type"] == "object" && r["properties"].is_object();
         let result = match schema.get(X_AOMI) {
             None => None,
             Some(Value::Object(meta))
-                if meta.len() == 1
-                    && meta
-                        .get("result")
-                        .is_some_and(|r| r["properties"].is_object()) =>
+                if meta.len() == 1 && meta.get("result").is_some_and(object) =>
             {
                 meta.get("result")
             }
@@ -260,7 +338,8 @@ impl Fields {
             outputs: result.is_some() && !writes,
             ..Fields::default()
         };
-        for (prefix, at) in [("", schema), ("result.", result.unwrap_or(&Value::Null))] {
+        for (output, at) in [(false, schema), (true, result.unwrap_or(&Value::Null))] {
+            let prefix = if output { "result." } else { "" };
             for (name, property) in at["properties"].as_object().into_iter().flatten() {
                 let role = (property.get(X_AOMI).map(tool_role).transpose())
                     .map_err(|e| format!("field {name}: {X_AOMI} {e}"))?;
@@ -274,7 +353,10 @@ impl Fields {
                 }
                 let (declared, kind) = json_kind(property);
                 fields.slots.push(Slot {
-                    path: format!("{prefix}{name}"),
+                    key: Key {
+                        output,
+                        path: name.clone(),
+                    },
                     declared,
                     kind,
                     role,
@@ -301,23 +383,20 @@ impl Fields {
         for slot in &fields.slots {
             fields
                 .check_role(slot)
-                .map_err(|e| format!("field {}: {e}", slot.path))?;
+                .map_err(|e| format!("field {}: {e}", slot.key))?;
         }
         if writes {
-            fields.slots.retain(|s| !s.path.starts_with("result."));
+            fields.slots.retain(|s| !s.key.output);
         }
         Ok(fields)
     }
 
     /// A tool field's `x-aomi` against its type and the field it names.
     fn check_role(&self, slot: &Slot) -> Result<(), String> {
-        let output = slot.path.starts_with("result.");
         // A result field may name an input or another result field; an input
         // only an input.
         let named = |target: &str| {
-            let found = self
-                .slot(target)
-                .filter(|_| output || !target.starts_with("result."));
+            let found = (self.slot(target)).filter(|t| slot.key.output || !t.key.output);
             found.ok_or_else(|| format!("{target} is not a field it can name"))
         };
         // What names no chain field takes the tool's one, if it has one.
@@ -426,7 +505,7 @@ enum Part {
     Text(String),
     /// A value; `name` for `{x.name}`, a token's full name.
     Value {
-        path: String,
+        key: Key,
         name: bool,
     },
     Chain,
@@ -449,11 +528,14 @@ impl Template {
 
     /// A title a release stored, to render: under 1.1, else as 1.0
     /// accepted it. The descriptor does not keep its release's engine, and
-    /// a title compiles at render as it did at publish.
+    /// a title compiles at render as it did at publish. A 1.0 title that
+    /// does not show as written (1.0 refused only line feeds) still opens,
+    /// but renders no heading.
     pub(crate) fn stored(text: &str, fields: &Fields) -> Option<Self> {
         (Self::compile(text, fields, Grammar::V1_1))
             .or_else(|_| Self::compile(text, fields, Grammar::V1_0))
             .ok()
+            .filter(|_| visible(text))
     }
 
     /// A few words on one line that start with a letter or digit, without
@@ -497,7 +579,9 @@ impl Template {
         Ok(Self { parts })
     }
 
-    /// The 1.0 rule, as `aomi:package` 1.0 checked a write title.
+    /// The 1.0 rule, as `aomi:package` 1.0 checked a write title: each
+    /// placeholder an argument by name, or an unnamed one by a number
+    /// (`{0}`, `{00}`), declared `address`, `pubkey` or `publicKey` itself.
     fn compile_1_0(text: &str, fields: &Fields) -> Result<Self, String> {
         let words = text.split('{').next().unwrap_or_default().trim();
         if words.is_empty() || text.contains('\n') || text.chars().count() > TITLE_MAX {
@@ -513,8 +597,13 @@ impl Template {
             if name.is_empty() || name.contains('{') {
                 return Err(format!("{{{name}}} names no argument"));
             }
-            let argument = (fields.slot(name)).filter(|s| {
-                s.kind == Kind::Address && s.declared != ACCOUNT && !name.contains('.')
+            let key = match name.parse::<usize>() {
+                Ok(i) if fields.find(&Key::input(name)).is_none() => Key::input(i.to_string()),
+                _ => Key::input(name),
+            };
+            let argument = (fields.find(&key).map(|i| &fields.slots[i])).filter(|s| {
+                matches!(s.declared.as_str(), "address" | "pubkey" | "publicKey")
+                    && !s.key.path.contains('.')
             });
             if argument.is_none() {
                 return Err(format!(
@@ -524,10 +613,7 @@ impl Template {
             if open > 0 {
                 parts.push(Part::Text(rest[..open].to_owned()));
             }
-            parts.push(Part::Value {
-                path: name.to_owned(),
-                name: false,
-            });
+            parts.push(Part::Value { key, name: false });
             rest = &rest[open + close + 1..];
         }
         if rest.contains('}') {
@@ -547,7 +633,7 @@ impl Template {
             match part {
                 Part::Text(text) => title += text,
                 Part::Chain => title += &call.lookup.chain_name(&call.chain_of(None)?)?,
-                Part::Value { path, name } => title += &call.show(path, *name)?,
+                Part::Value { key, name } => title += &call.show(call.fields.find(key)?, *name)?,
             }
         }
         Some(title)
@@ -563,8 +649,9 @@ fn placeholder(name: &str, fields: &Fields) -> Result<Part, String> {
         return Err("names nothing".into());
     }
     if name == "chain" {
-        let chain_field = fields.chain_slot().is_some_and(|s| s.path == "chain");
-        if (fields.slot("chain").is_some() || fields.is_ambiguous("chain")) && !chain_field {
+        let key = Key::input("chain");
+        let chain_field = fields.chain_slot().is_some_and(|s| s.key == key);
+        if (fields.find(&key).is_some() || fields.is_ambiguous(&key)) && !chain_field {
             return Err("is both the call's chain and one of its values".into());
         }
         if fields.tool && fields.chain_slot().is_none() {
@@ -575,24 +662,24 @@ fn placeholder(name: &str, fields: &Fields) -> Result<Part, String> {
         }
         return Ok(Part::Chain);
     }
-    let (path, full) = match (fields.slot(name), name.strip_suffix(".name")) {
-        (None, Some(path)) if !fields.is_ambiguous(name) => (path, true),
-        _ => (name, false),
+    let (key, full) = match (fields.slot(name), name.strip_suffix(".name")) {
+        (None, Some(path)) if !fields.is_ambiguous(&Key::parse(name)) => (Key::parse(path), true),
+        _ => (Key::parse(name), false),
     };
-    if fields.is_ambiguous(path) {
+    if fields.is_ambiguous(&key) {
         return Err("names two values (two arguments, or an argument and an account)".into());
     }
-    if path.starts_with("result.") && !fields.outputs {
+    if key.output && !fields.outputs {
         return Err("names an output; only reads have outputs (and tools that return data)".into());
     }
-    let slot = fields.slot(path).ok_or("is not one of its values")?;
+    let slot = (fields.find(&key).map(|i| &fields.slots[i])).ok_or("is not one of its values")?;
     match (&slot.role, full) {
         (Some(Role::Address | Role::Token { .. }), _) => {}
-        (_, true) => return Err(format!("is not a token: {path} is {}", slot.declared)),
+        (_, true) => return Err(format!("is not a token: {key} is {}", slot.declared)),
         (Some(_), false) => {}
         (None, false) if matches!(slot.kind, Kind::Uint { .. } | Kind::Number) => {
             return Err(format!(
-                "is a number bound to no token: bind it with [onchain.<label>.amounts] {path} = \"<token argument>\" or #[aomi(amount = \"<token field>\")]"
+                "is a number bound to no token: bind it with [onchain.<label>.amounts] {key} = \"<token argument>\" or #[aomi(amount = \"<token field>\")]"
             ));
         }
         (None, false) => {
@@ -602,10 +689,7 @@ fn placeholder(name: &str, fields: &Fields) -> Result<Part, String> {
             ));
         }
     }
-    Ok(Part::Value {
-        path: path.to_owned(),
-        name: full,
-    })
+    Ok(Part::Value { key, name: full })
 }
 
 /// One call to render: its values and what the host knows.
@@ -620,6 +704,8 @@ pub(crate) struct Call<'a> {
     /// account read): never chips.
     pub excluded: &'a [&'a str],
     pub lookup: &'a dyn Lookup,
+    /// Each slot's amount, resolved once for its title text and chip.
+    amounts: Vec<OnceCell<Option<Amount>>>,
 }
 
 /// What an address is to the person.
@@ -630,39 +716,85 @@ enum Seen {
     Unknown,
 }
 
-/// An amount as its title text and chip show it.
+/// An amount of a token as its title text and chip show it.
+#[derive(Clone)]
 struct Amount {
+    chain: String,
+    /// `None` for the native coin.
+    address: Option<String>,
+    /// Its token is the native coin or at an address: it has a chip.
+    known: bool,
     shown: String,
     /// `shown` is in whole tokens: only such an amount goes in a title.
     scaled: bool,
-    /// `None` when its token is a symbol the host does not know.
-    chip: Option<Chip>,
+    units: Option<String>,
+    whole: Option<String>,
+    decimals: Option<u8>,
+    token: Option<Token>,
 }
 
-impl Call<'_> {
+impl Amount {
+    fn chip(self) -> Option<Chip> {
+        self.known.then_some(Chip::Amount {
+            chain: self.chain,
+            address: self.address,
+            amount: self.shown,
+            units: self.units,
+            whole: self.whole,
+            decimals: self.decimals,
+            token: self.token,
+        })
+    }
+}
+
+impl<'a> Call<'a> {
+    pub(crate) fn new(
+        fields: &'a Fields,
+        inputs: &'a Value,
+        outputs: Option<&'a Value>,
+        chain: &'a str,
+        excluded: &'a [&'a str],
+        lookup: &'a dyn Lookup,
+    ) -> Self {
+        Self {
+            fields,
+            inputs,
+            outputs,
+            chain,
+            excluded,
+            lookup,
+            amounts: fields.slots.iter().map(|_| OnceCell::new()).collect(),
+        }
+    }
+
+    /// The title, when `template` renders.
+    pub(crate) fn title(&self, template: Option<&Template>) -> Option<String> {
+        template?.render(self)
+    }
+
     /// The title and chips, `template` when there is one.
     pub(crate) fn display(&self, template: Option<&Template>) -> Display {
         Display {
-            title: template.and_then(|t| t.render(self)),
+            title: self.title(template),
             chips: self.chips(),
         }
     }
 
-    fn value(&self, path: &str) -> Option<&Value> {
-        let (mut at, rest) = match path.strip_prefix("result.") {
-            Some(rest) => (self.outputs?, rest),
-            None => (self.inputs, path),
+    fn value(&self, key: &Key) -> Option<&Value> {
+        let mut at = match key.output {
+            true => self.outputs?,
+            false => self.inputs,
         };
-        for key in rest.split('.') {
-            at = at.get(key)?;
+        for name in key.path.split('.') {
+            at = at.get(name)?;
         }
         (!at.is_null()).then_some(at)
     }
 
-    /// The value at `path` as text: a string, or a JSON integer that
+    /// The value at `key` as text: a string, or a JSON integer that
     /// survived parsing exactly.
-    fn text(&self, path: &str) -> Option<String> {
-        match self.value(path)? {
+    fn text(&self, key: &Key) -> Option<String> {
+        match self.value(key)? {
             Value::String(text) => Some(text.clone()),
             Value::Number(n) => n.as_u64().map(|n| n.to_string()),
             _ => None,
@@ -671,21 +803,23 @@ impl Call<'_> {
 
     /// The chain a tool's chain field `field` names; without one, the
     /// tool's one chain field's, or the call's when it has none. `None`
-    /// when that field has no value: never another chain in its place.
+    /// when that field has no value or the host does not know the chain:
+    /// never another chain in its place.
     fn chain_of(&self, field: Option<&str>) -> Option<String> {
-        match field {
-            Some(field) => self.text(field),
+        let chain = match field {
+            Some(field) => self.text(&Key::parse(field))?,
             None if !self.fields.tool || self.fields.chain_slots().next().is_none() => {
-                Some(self.chain.to_owned())
+                self.chain.to_owned()
             }
-            None => self.text(&self.fields.chain_slot()?.path),
-        }
+            None => self.text(&self.fields.chain_slot()?.key)?,
+        };
+        self.lookup.chain_name(&chain).map(|_| chain)
     }
 
-    /// The chain of the value at `path`: its token's chain field, or the
+    /// The chain of the value at `slot`: its token's chain field, or the
     /// tool's or call's.
-    fn chain_at(&self, path: &str) -> Option<String> {
-        match self.fields.slot(path).and_then(|s| s.role.as_ref()) {
+    fn chain_at(&self, slot: &Slot) -> Option<String> {
+        match &slot.role {
             Some(Role::Token { chain }) => self.chain_of(chain.as_deref()),
             _ => self.chain_of(None),
         }
@@ -720,13 +854,14 @@ impl Call<'_> {
         }
     }
 
-    /// Placeholder `path` as text.
-    fn show(&self, path: &str, full: bool) -> Option<String> {
-        let slot = self.fields.slot(path)?;
+    /// Slot `i` as title text.
+    fn show(&self, i: usize, full: bool) -> Option<String> {
+        let slot = &self.fields.slots[i];
+        let text = || self.text(&slot.key);
         match slot.role.as_ref()? {
-            Role::Address => self.name_of(&self.chain_at(path)?, &self.text(path)?, full),
+            Role::Address => self.name_of(&self.chain_at(slot)?, &text()?, full),
             Role::Token { .. } => {
-                let (chain, text) = (self.chain_at(path)?, self.text(path)?);
+                let (chain, text) = (self.chain_at(slot)?, text()?);
                 if looks_like_address(&text) {
                     return self.name_of(&chain, &text, full);
                 }
@@ -736,10 +871,12 @@ impl Call<'_> {
                     None => echo(&text),
                 })
             }
-            Role::Amount { .. } => self.amount(slot).filter(|a| a.scaled).map(|a| a.shown),
-            Role::Chain => self.lookup.chain_name(&self.text(path)?),
+            Role::Amount { .. } => (self.amount(i))
+                .filter(|a| a.scaled)
+                .map(|a| a.shown.clone()),
+            Role::Chain => self.lookup.chain_name(&text()?),
             Role::Wallet => {
-                let (chain, address) = (self.chain_at(path)?, self.text(path)?);
+                let (chain, address) = (self.chain_at(slot)?, text()?);
                 match self.lookup.wallet(&chain, &address) {
                     Some(name) if looks_like_address(&address) => Some(name),
                     _ => short_address(&address),
@@ -748,14 +885,21 @@ impl Call<'_> {
         }
     }
 
+    /// The amount at slot `i`, resolved once.
+    fn amount(&self, i: usize) -> Option<&Amount> {
+        let resolve = || self.resolve(&self.fields.slots[i]);
+        self.amounts[i].get_or_init(resolve).as_ref()
+    }
+
     /// The amount at `slot`, with its token: the native coin, the token at
     /// an address (by the host's token facts or decimals), or a symbol the
-    /// host vouches for. Base units with unknown decimals stay unscaled.
-    fn amount(&self, slot: &Slot) -> Option<Amount> {
+    /// host vouches for. Base units with unknown decimals stay unscaled;
+    /// `units` and `whole` keep the exact quantity wherever it is known.
+    fn resolve(&self, slot: &Slot) -> Option<Amount> {
         let Some(Role::Amount { token, raw }) = &slot.role else {
             return None;
         };
-        let text = self.text(&slot.path)?;
+        let text = self.text(&slot.key)?;
         let (chain, address, facts) = match token.as_str() {
             NATIVE => {
                 let chain = self.chain_of(None)?;
@@ -763,65 +907,77 @@ impl Call<'_> {
                 (chain, None, facts)
             }
             token => {
-                let (chain, value) = (self.chain_at(token)?, self.text(token)?);
-                match self.lookup.token_by_symbol(&chain, &value) {
-                    _ if looks_like_address(&value) => {
-                        let facts = self.lookup.token(&chain, &value);
-                        (chain, Some(value), facts)
+                let target = self.fields.slot(token)?;
+                let (chain, value) = (self.chain_at(target)?, self.text(&target.key)?);
+                if looks_like_address(&value) {
+                    let facts = self.lookup.token(&chain, &value);
+                    (chain, Some(value), facts)
+                } else {
+                    match self.lookup.token_by_symbol(&chain, &value) {
+                        Some((address, facts)) => (chain, Some(address), Some(facts)),
+                        None => (chain, None, None),
                     }
-                    Some((address, facts)) => (chain, Some(address), Some(facts)),
-                    None => (chain, None, None),
                 }
             }
         };
         let known = token == NATIVE || address.is_some();
         let decimals = (facts.as_ref().map(|t| t.decimals))
             .or_else(|| self.lookup.decimals(&chain, address.as_deref()?));
-        let (shown, units, scaled) = match raw {
+        let (shown, scaled, units, whole) = match raw {
             true => {
                 if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
                 let units = U256::from_str_radix(&text, 10).ok()?;
                 match (&slot.kind, decimals) {
-                    (Kind::Uint { max }, _) if units == *max => ("all".to_owned(), None, true),
-                    (_, Some(decimals)) => (
-                        format_amount(units, decimals),
-                        Some(units.to_string()),
-                        true,
-                    ),
-                    (_, None) => (units.to_string(), Some(units.to_string()), false),
+                    (Kind::Uint { max }, _) if units == *max => ("all".into(), true, None, None),
+                    (_, Some(decimals)) => {
+                        let (int, frac) = split_units(units, decimals);
+                        let whole = exact_digits(&int, &frac);
+                        (
+                            format_digits(&int, &frac),
+                            true,
+                            Some(units.to_string()),
+                            Some(whole),
+                        )
+                    }
+                    (_, None) => (units.to_string(), false, Some(units.to_string()), None),
                 }
             }
             false => {
                 let (int, frac) = decimal(&text)?;
                 let units = decimals.and_then(|d| base_units(int, frac, d));
-                (format_digits(int, frac), units, true)
+                (
+                    format_digits(int, frac),
+                    true,
+                    units,
+                    Some(exact_digits(int, frac)),
+                )
             }
         };
-        let chip = known.then(|| Chip::Amount {
-            chain,
-            address,
-            amount: shown.clone(),
-            units,
-            decimals,
-            token: facts,
-        });
         Some(Amount {
+            chain,
+            address: address.as_deref().map(canonical),
+            known,
             shown,
             scaled,
-            chip,
+            units,
+            whole,
+            decimals,
+            token: facts,
         })
     }
 
     /// The chip of the address `address` on `chain`: a vouched token, a
     /// named contract or the person's wallet; none for the call's own
     /// addresses and unknown ones.
-    fn address_chip(&self, chain: String, address: String) -> Option<Chip> {
-        if self.excluded.iter().any(|own| same_address(own, &address)) {
+    fn address_chip(&self, chain: String, address: &str) -> Option<Chip> {
+        if self.excluded.iter().any(|own| same_address(own, address)) {
             return None;
         }
-        Some(match self.seen(&chain, &address)? {
+        let seen = self.seen(&chain, address)?;
+        let address = canonical(address);
+        Some(match seen {
             Seen::Token(token) => Chip::Token {
                 chain,
                 address,
@@ -843,26 +999,26 @@ impl Call<'_> {
 
     /// The chip of the value at `slot`, other than an amount.
     fn chip(&self, slot: &Slot) -> Option<Chip> {
-        let chain = self.chain_at(&slot.path)?;
-        let text = self.text(&slot.path)?;
+        let chain = self.chain_at(slot)?;
+        let text = self.text(&slot.key)?;
         match slot.role.as_ref()? {
-            Role::Address => self.address_chip(chain, text),
-            Role::Token { .. } if looks_like_address(&text) => self.address_chip(chain, text),
+            Role::Address => self.address_chip(chain, &text),
+            Role::Token { .. } if looks_like_address(&text) => self.address_chip(chain, &text),
             Role::Token { .. } => {
                 let (address, token) = self.lookup.token_by_symbol(&chain, &text)?;
-                (!self.excluded.iter().any(|own| same_address(own, &address))).then_some(
+                (!self.excluded.iter().any(|own| same_address(own, &address))).then(|| {
                     Chip::Token {
                         chain,
-                        address,
+                        address: canonical(&address),
                         token,
-                    },
-                )
+                    }
+                })
             }
             Role::Wallet if looks_like_address(&text) => {
                 let name = self.lookup.wallet(&chain, &text)?;
                 Some(Chip::Wallet {
                     chain,
-                    address: text,
+                    address: canonical(&text),
                     name,
                 })
             }
@@ -871,21 +1027,20 @@ impl Call<'_> {
     }
 
     /// The chips of every typed value: amounts, then tokens, contracts and
-    /// wallets, each once; a token chip only when no amount is of it.
+    /// wallets, each once (addresses compared as [`canonical`], amounts by
+    /// their exact quantity); a token chip only when no amount is of it.
     fn chips(&self) -> Vec<Chip> {
         let mut chips: Vec<Chip> = Vec::new();
-        let amounts = (self.fields.slots.iter()).filter_map(|s| self.amount(s)?.chip);
+        let amounts = (0..self.fields.slots.len()).filter_map(|i| self.amount(i)?.clone().chip());
         let others = (self.fields.slots.iter()).filter_map(|s| self.chip(s));
         for chip in amounts.chain(others) {
-            let covered = |token: &Chip| {
-                match token {
+            let covered = match &chip {
                 Chip::Token { chain, address, .. } => chips.iter().any(|c| {
-                    matches!(c, Chip::Amount { chain: c, address: Some(a), .. } if c == chain && same_address(a, address))
+                    matches!(c, Chip::Amount { chain: c, address: Some(a), .. } if c == chain && a == address)
                 }),
                 _ => false,
-            }
             };
-            if !chips.contains(&chip) && !covered(&chip) {
+            if !covered && !chips.contains(&chip) {
                 chips.push(chip);
             }
         }
@@ -899,16 +1054,36 @@ impl Call<'_> {
     }
 }
 
+/// `units` of a token with `decimals` as its whole part and fraction,
+/// decimal digits. Exact for any number of decimals.
+fn split_units(units: U256, decimals: u8) -> (String, String) {
+    let digits = units.to_string();
+    let decimals = usize::from(decimals);
+    match digits.len().checked_sub(decimals) {
+        Some(at) => (digits[..at].to_owned(), digits[at..].to_owned()),
+        None => (String::new(), format!("{digits:0>decimals$}")),
+    }
+}
+
 /// `units` of a token with `decimals`, as a person reads it: the whole part
 /// grouped by thousands, at most six decimals (cut, not rounded), trailing
 /// zeros dropped; `<0.000001` for a smaller amount but zero. Exact for any
 /// number of decimals.
 pub fn format_amount(units: U256, decimals: u8) -> String {
-    let digits = units.to_string();
-    let decimals = usize::from(decimals);
-    match digits.len().checked_sub(decimals) {
-        Some(at) => format_digits(&digits[..at], &digits[at..]),
-        None => format_digits("", &format!("{digits:0>decimals$}")),
+    let (int, frac) = split_units(units, decimals);
+    format_digits(&int, &frac)
+}
+
+/// Whole part `int` and fraction `frac` exactly, without leading or
+/// trailing zeros: `12.5`, `0`.
+fn exact_digits(int: &str, frac: &str) -> String {
+    let int = match int.trim_start_matches('0') {
+        "" => "0",
+        int => int,
+    };
+    match frac.trim_end_matches('0') {
+        "" => int.to_owned(),
+        frac => format!("{int}.{frac}"),
     }
 }
 
@@ -976,6 +1151,15 @@ fn looks_like_address(text: &str) -> bool {
     is_address(Family::Evm, text) || is_address(Family::Svm, text)
 }
 
+/// An address as chips compare and carry it: an EVM one in lower case, a
+/// Solana key as written.
+fn canonical(address: &str) -> String {
+    match is_address(Family::Evm, address) {
+        true => address.to_ascii_lowercase(),
+        false => address.to_owned(),
+    }
+}
+
 /// The same address: an EVM one in any case, a Solana key exactly.
 fn same_address(a: &str, b: &str) -> bool {
     a == b || is_address(Family::Evm, a) && a.eq_ignore_ascii_case(b)
@@ -991,8 +1175,8 @@ fn echo(text: &str) -> String {
     }
 }
 
-/// Whether `text` shows as written: no control, direction or invisible
-/// formatting characters. Titles, names and symbols keep to it.
+/// Whether `text` shows as written, on one line: no control, line or
+/// paragraph separator, direction or invisible formatting characters. Titles, names and symbols keep to it.
 pub(crate) fn visible(text: &str) -> bool {
     !text.chars().any(|c| {
         c.is_control()
@@ -1007,6 +1191,8 @@ pub(crate) fn visible(text: &str) -> bool {
                     | '\u{17B5}'
                     | '\u{180B}'..='\u{180F}'
                     | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'
+                    | '\u{2029}'
                     | '\u{202A}'..='\u{202E}'
                     | '\u{2060}'..='\u{206F}'
                     | '\u{3164}'
@@ -1086,17 +1272,11 @@ pub fn tool_display(
     };
     let template =
         (display.title.as_deref()).and_then(|t| Template::compile(t, &fields, Grammar::V1_1).ok());
-    let call = Call {
-        fields: &fields,
-        inputs: args,
-        outputs: match outcome {
-            ToolOutcome::Data(data) if fields.outputs => Some(data),
-            _ => None,
-        },
-        chain,
-        excluded: &[],
-        lookup,
+    let outputs = match outcome {
+        ToolOutcome::Data(data) if fields.outputs => Some(data),
+        _ => None,
     };
+    let call = Call::new(&fields, args, outputs, chain, &[], lookup);
     call.display(template.as_ref())
 }
 
@@ -1110,8 +1290,11 @@ mod tests {
         Fields {
             slots: (list.iter())
                 .map(|(path, kind, role)| Slot {
-                    path: (*path).to_owned(),
-                    declared: format!("{kind:?}"),
+                    key: Key::parse(path),
+                    declared: match kind {
+                        Kind::Address => "address".into(),
+                        kind => format!("{kind:?}"),
+                    },
                     kind: kind.clone(),
                     role: role.clone(),
                 })
@@ -1197,14 +1380,7 @@ mod tests {
 
     fn render(fields: &Fields, title: &str, inputs: Value) -> Display {
         let template = compile(title, fields).unwrap();
-        let call = Call {
-            fields,
-            inputs: &inputs,
-            outputs: None,
-            chain: "base",
-            excluded: &[USDC],
-            lookup: &Host,
-        };
+        let call = Call::new(fields, &inputs, None, "base", &[USDC], &Host);
         call.display(Some(&template))
     }
 
@@ -1229,6 +1405,7 @@ mod tests {
                     address: Some(USDC.into()),
                     amount: "1.5".into(),
                     units: Some("1500000".into()),
+                    whole: Some("1.5".into()),
                     decimals: Some(6),
                     token: Some(usdc()),
                 },
@@ -1303,6 +1480,8 @@ mod tests {
         assert!(error("… approve {token}").contains("start with a word"));
         assert!(error("Approve {token} ").contains("start with a word"));
         assert!(error("Approve\u{202e} {token}").contains("invisible"));
+        assert!(error("Approve\u{2028}{token}").contains("invisible"));
+        assert!(error("Approve {token}\u{2029}x").contains("invisible"));
         assert!(error(&format!("Approve {}", "x".repeat(48))).contains("at most 48"));
         assert!(error("Approve\n{token}").contains("one line"));
         assert!(error("Approve {token").contains("not closed"));
@@ -1367,7 +1546,7 @@ mod tests {
         assert_eq!(
             template.parts[1],
             Part::Value {
-                path: "chain".into(),
+                key: Key::input("chain"),
                 name: false
             }
         );
@@ -1683,6 +1862,8 @@ mod tests {
             json!({ "result": 1 }),
             json!({ "result": { "type": "object" } }),
             json!({ "result": { "properties": {} }, "extra": 1 }),
+            json!({ "result": { "type": "string", "properties": {} } }),
+            json!({ "result": { "type": ["object", "string"], "properties": {} } }),
         ] {
             let mut schema = swap_schema();
             schema[X_AOMI] = root;
@@ -1714,6 +1895,106 @@ mod tests {
                 .unwrap_err()
                 .contains("#[aomi(chain)]")
         );
+    }
+
+    #[test]
+    fn unequal_amounts_stay_two_chips() {
+        let mut schema = swap_schema();
+        schema["properties"]["amount_min"] =
+            json!({ "type": "string", X_AOMI: { "amount": "token_in" } });
+        // Below a base unit of USDC, and of a token of unknown decimals:
+        // both show as 1, and are two quantities.
+        let unknown = "0x9999999999999999999999999999999999999999";
+        for token in [USDC, unknown] {
+            let args = json!({ "chain_id": 8453, "token_in": token, "amount_in": "1.00000001", "amount_min": "1.00000002" });
+            let shown = tool_display(
+                &schema,
+                &ToolDisplay::default(),
+                &args,
+                ToolOutcome::Pending,
+                "8453",
+                &Host,
+            );
+            let wholes: Vec<_> = (shown.chips.iter())
+                .filter_map(|c| match c {
+                    Chip::Amount { amount, whole, .. } => Some((amount.as_str(), whole.as_deref())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                wholes,
+                [("1", Some("1.00000001")), ("1", Some("1.00000002"))],
+                "{token}"
+            );
+        }
+        // The same quantity twice is one chip.
+        let args =
+            json!({ "chain_id": 8453, "token_in": USDC, "amount_in": "1.50", "amount_min": "1.5" });
+        let shown = tool_display(
+            &schema,
+            &ToolDisplay::default(),
+            &args,
+            ToolOutcome::Pending,
+            "8453",
+            &Host,
+        );
+        assert_eq!(shown.chips.len(), 1);
+    }
+
+    #[test]
+    fn an_unknown_chain_resolves_nothing() {
+        // The host vouches for USDC on any chain but 1; chain 999 it does
+        // not know.
+        let shown = tool(
+            "Swap {amount_in} {token_in}",
+            json!({ "chain_id": 999, "token_in": USDC, "amount_in": "5", "wallet": WALLET }),
+        );
+        assert_eq!(shown.title, None);
+        assert!(shown.chips.is_empty(), "{:?}", shown.chips);
+    }
+
+    #[test]
+    fn one_address_in_two_spellings_is_one_chip() {
+        let checksummed = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+        let args = json!({ "chain_id": 8453, "token_in": USDC, "token_out": checksummed, "amount_in": "2" });
+        let display = titled("Swap {amount_in} {token_in} for {token_out}");
+        let shown = tool_display(
+            &swap_schema(),
+            &display,
+            &args,
+            ToolOutcome::Pending,
+            "8453",
+            &Host,
+        );
+        assert_eq!(shown.chips.len(), 1, "{:?}", shown.chips);
+        let args = json!({ "chain_id": 8453, "token_in": checksummed, "token_out": USDC, "wallet": WALLET.to_uppercase().replace("0X", "0x") });
+        let shown = tool_display(
+            &swap_schema(),
+            &display,
+            &args,
+            ToolOutcome::Pending,
+            "8453",
+            &Host,
+        );
+        let tokens = (shown.chips.iter())
+            .filter(|c| matches!(c, Chip::Token { .. }))
+            .count();
+        assert_eq!(tokens, 1, "{:?}", shown.chips);
+        // Amounts too: 2 USDC in, 2 USDC out, spelled two ways.
+        let args = json!({ "chain_id": 8453, "token_in": USDC, "token_out": checksummed, "amount_in": "2" });
+        let out = json!({ "amount_out": "2000000" });
+        let shown = tool_display(
+            &swap_schema(),
+            &display,
+            &args,
+            ToolOutcome::Data(&out),
+            "8453",
+            &Host,
+        );
+        let amounts = (shown.chips.iter())
+            .filter(|c| matches!(c, Chip::Amount { .. }))
+            .count();
+        assert_eq!(amounts, 1, "{:?}", shown.chips);
     }
 
     #[test]

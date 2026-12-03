@@ -227,6 +227,7 @@ fn a_write_renders_its_title_and_chips() {
                 address: Some(BASE_USDC.into()),
                 amount: "1.5".into(),
                 units: Some("1500000".into()),
+                whole: Some("1.5".into()),
                 decimals: Some(6),
                 token: Some(usdc()),
             },
@@ -975,7 +976,7 @@ mod review {
     fn registry() -> TokenRegistry {
         let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
         let bundle = pack(&[("aomi.toml", text)]).unwrap();
-        TokenRegistry::of(bundle.descriptor().unwrap())
+        TokenRegistry::of(bundle.descriptor().unwrap()).unwrap()
     }
 
     #[test]
@@ -1150,5 +1151,258 @@ mod review {
             refusal.contains("{result.admin} is coption<pubkey>"),
             "{refusal}"
         );
+    }
+}
+
+/// RV-SDK2's findings (notes/unified-packages/trace/REVIEW-RV-SDK2.md),
+/// including its five pack checks: each red on `9b9a55f`.
+mod review2 {
+    use super::*;
+    use aomi_spec::TokenRegistry;
+
+    /// `aomi.toml` of the Aave head under `engine`.
+    fn under(engine: &str, onchain: &str) -> String {
+        format!("{HEAD}{onchain}").replace("engine = \"^1.1\"", &format!("engine = \"{engine}\""))
+    }
+
+    #[test]
+    fn line_and_paragraph_separators_are_refused() {
+        let pool = "[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }\nwrite = [\"supply\"]\n";
+        let refusal = refused(&format!("{pool}name = \"Aave\u{2028}pool\"\n"));
+        assert!(refusal.contains("invisible"), "{refusal}");
+        let refusal = refused(&format!(
+            "{pool}[onchain.pool.title]\nsupply = \"Supply\u{2029}{{asset}}\"\n"
+        ));
+        assert!(refusal.contains("invisible"), "{refusal}");
+    }
+
+    /// A read whose input tuple is named `result`, beside an output of a
+    /// member's name.
+    const RESULT_ABI: &str = r#"[
+  { "type": "function", "name": "pay", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [{ "name": "to", "type": "address" }] },
+  { "type": "function", "name": "look", "stateMutability": "view",
+    "inputs": [{ "name": "result", "type": "tuple", "components": [{ "name": "owner", "type": "address" }] }],
+    "outputs": [{ "name": "owner", "type": "string" }] }
+]"#;
+
+    #[test]
+    fn an_input_named_result_is_never_an_output() {
+        let text = format!(
+            "{HEAD}[onchain.router]\naddress = {{ base = \"0x2222222222222222222222222222222222222222\" }}\nwrite = [\"pay\"]\n[onchain.router.title]\nlook = \"Look up {{result.owner}}\"\n"
+        );
+        let refusal = pack(&[("aomi.toml", &text), ("abi/router.json", RESULT_ABI)])
+            .err()
+            .unwrap()
+            .message;
+        assert!(refusal.contains("{result.owner} is string"), "{refusal}");
+    }
+
+    /// Pack check 1 and 2: 1.0 named an unnamed position by any number.
+    const POSITIONAL_ABI: &str = r#"[
+  { "type": "function", "name": "pay", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [{ "name": "", "type": "address" }, { "name": "", "type": "uint256" }] }
+]"#;
+
+    #[test]
+    fn a_1_0_title_names_an_unnamed_position_as_1_0_did() {
+        for spelling in ["0", "00", "+0"] {
+            let text = under(
+                "^1.0",
+                &format!(
+                    "[onchain.router]\naddress = {{ base = \"0x2222222222222222222222222222222222222222\" }}\nwrite = [\"pay\"]\n[onchain.router.title]\npay = \"Pay {{{spelling}}}\"\n"
+                ),
+            );
+            let bundle = pack(&[("aomi.toml", &text), ("abi/router.json", POSITIONAL_ABI)])
+                .unwrap_or_else(|e| panic!("{spelling}: {}", e.message));
+            let reopened = Bundle::open(bundle.bytes().to_vec(), &EvaluatorIds).unwrap();
+            let router = &reopened.descriptor().unwrap().contracts["router"];
+            let data = calldata("pay(address,uint256)", vec![address(WALLET), uint(1, 256)]);
+            let shown = router.display_call("base", &data, None, &Host).unwrap();
+            assert_eq!(shown.title.as_deref(), Some("Pay Rabby"), "{spelling}");
+        }
+    }
+
+    /// Pack check 3: 1.0 took a pubkey argument only as itself.
+    #[test]
+    fn a_1_0_title_takes_no_optional_pubkey() {
+        let mut idl: Value = serde_json::from_str(&read(STAKE)).unwrap();
+        let unstake = (idl["instructions"].as_array_mut().unwrap().iter_mut())
+            .find(|ix| ix["name"] == "liquid_unstake")
+            .unwrap();
+        (unstake["args"].as_array_mut().unwrap())
+            .push(json!({ "name": "referrer", "type": { "option": "pubkey" } }));
+        let idl = idl.to_string();
+        let title = |engine: &str| {
+            let text = format!(
+                "[package]\nname = \"stake\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"{engine}\"\nchains = [\"solana\"]\n[onchain.staking]\naddress = {{ solana = \"{PROGRAM}\" }}\nwrite = [\"liquid_unstake\"]\n[onchain.staking.title]\nliquid_unstake = \"Unstake to {{referrer}}\"\n"
+            );
+            pack(&[("aomi.toml", &text), ("idl/staking.json", &idl)])
+        };
+        let refusal = title("^1.0").err().unwrap().message;
+        assert!(refusal.contains("not an address argument"), "{refusal}");
+        title("^1.1").unwrap();
+    }
+
+    /// Pack check 4: a listed write and a view of one bare name.
+    const MIXED_ABI: &str = r#"[
+  { "type": "function", "name": "foo", "stateMutability": "nonpayable", "outputs": [],
+    "inputs": [{ "name": "to", "type": "address" }] },
+  { "type": "function", "name": "foo", "stateMutability": "view",
+    "inputs": [{ "name": "id", "type": "uint256" }], "outputs": [] }
+]"#;
+
+    #[test]
+    fn a_bare_name_of_a_write_and_a_view_is_overloaded() {
+        let text = format!(
+            "{HEAD}[onchain.router]\naddress = {{ base = \"0x2222222222222222222222222222222222222222\" }}\nwrite = [\"foo(address)\"]\n[onchain.router.title]\nfoo = \"Look it up\"\n"
+        );
+        let refusal = pack(&[("aomi.toml", &text), ("abi/router.json", MIXED_ABI)])
+            .err()
+            .unwrap()
+            .message;
+        assert!(refusal.contains("title foo is overloaded"), "{refusal}");
+    }
+
+    /// Pack check 5: an account type naming an alias of its struct.
+    const ALIAS_IDL: &str = r#"{
+  "address": "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+  "metadata": { "name": "market", "version": "0.1.0" },
+  "instructions": [],
+  "accounts": [{ "name": "Market", "discriminator": [1, 2, 3, 4, 5, 6, 7, 8], "type": { "defined": { "name": "MarketAlias" } } }],
+  "types": [
+    { "name": "MarketAlias", "type": { "defined": { "name": "MarketState" } } },
+    { "name": "MarketState", "type": { "kind": "struct", "fields": [
+      { "name": "mint", "type": "pubkey" },
+      { "name": "amount", "type": "u64" }
+    ] } }
+  ]
+}"#;
+
+    #[test]
+    fn an_indirect_account_alias_resolves_as_the_decoder_does() {
+        let text = "[package]\nname = \"market\"\ndescription = \"M.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"solana\"]\n[onchain.market]\naddress = { solana = \"MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD\" }\n[onchain.market.title]\nMarket = \"Check {result.amount} {result.mint}\"\n[onchain.market.amounts]\n\"result.amount\" = \"result.mint\"\n";
+        let bundle = pack(&[("aomi.toml", text), ("idl/market.json", ALIAS_IDL)])
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        // The byte decoder's own reading of the account.
+        let idl = aomi_idl::Idl::from_json_slice(ALIAS_IDL.as_bytes()).unwrap();
+        let msol = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So";
+        let mut body = bs58::decode(msol).into_vec().unwrap();
+        body.extend(2_000_000_000u64.to_le_bytes());
+        let decoded = aomi_idl::decode_account_fields(&idl, "Market", &body).unwrap();
+        let program = &bundle.descriptor().unwrap().contracts["market"];
+        let shown = program
+            .display_account("Market", TICKET, &decoded, &Host)
+            .unwrap();
+        assert_eq!(shown.title.as_deref(), Some("Check 2 mSoL…m7So"));
+    }
+
+    #[test]
+    fn a_1_0_title_with_a_control_opens_without_a_heading() {
+        let plain = "[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }\nwrite = [\"supply\"]\n[onchain.pool.title]\nsupply = \"Supply\\r{asset}\"\n";
+        let bundle = pack(&[("aomi.toml", &under("^1.0", plain))]).unwrap();
+        let reopened = Bundle::open(bundle.bytes().to_vec(), &EvaluatorIds).unwrap();
+        let pool = &reopened.descriptor().unwrap().contracts["pool"];
+        let data = calldata(
+            "supply(address,uint256,address,uint16)",
+            vec![
+                address(BASE_USDC),
+                uint(1, 256),
+                address(WALLET),
+                uint(0, 16),
+            ],
+        );
+        let shown = pool.display_call("base", &data, None, &Host).unwrap();
+        assert_eq!(shown.title, None);
+        let review = (reopened.descriptor().unwrap())
+            .review("aave", "pool", "base", &data, "0", WALLET, &Host)
+            .unwrap();
+        assert!(review.starts_with("Aave supply\n"), "{review}");
+    }
+
+    /// A registry: USDC on Base, 6 decimals, and Base's native coin.
+    fn registry() -> TokenRegistry {
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
+        let bundle = pack(&[("aomi.toml", text)]).unwrap();
+        (TokenRegistry::of(bundle.descriptor().unwrap()).unwrap()).native("base", "ETH", "Ether")
+    }
+
+    /// A package whose one entry, at `at` on Base, declares `token`.
+    fn own(at: &str, token: &str) -> Bundle {
+        let text = format!("{HEAD}[onchain.coin]\naddress = {{ base = \"{at}\" }}\n{token}\n");
+        pack(&[("aomi.toml", &text)]).unwrap_or_else(|e| panic!("{}", e.message))
+    }
+
+    #[test]
+    fn a_registry_address_takes_its_decimals_too() {
+        let registry = registry();
+        let at_usdc = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+        // Same symbol and name, other decimals: a conflict, not the token.
+        let bundle = own(
+            at_usdc,
+            "token = { symbol = \"USDC\", name = \"USD Coin\", decimals = 18 }",
+        );
+        let refusal = bundle.check_tokens("acme", &registry).unwrap_err().message;
+        assert!(refusal.contains("6 decimals"), "{refusal}");
+        own(
+            at_usdc,
+            "token = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }",
+        )
+        .check_tokens("acme", &registry)
+        .unwrap();
+    }
+
+    #[test]
+    fn a_name_may_not_be_a_ticker_nor_a_native_coin() {
+        let registry = registry();
+        let elsewhere = "0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB";
+        for (token, reads) in [
+            (
+                "{ symbol = \"MINE\", name = \"USDC\", decimals = 6 }",
+                "USDC",
+            ),
+            (
+                "{ symbol = \"ETH\", name = \"Mine\", decimals = 18 }",
+                "native coin ETH",
+            ),
+            (
+                "{ symbol = \"MINE\", name = \"Ether\", decimals = 18 }",
+                "native coin ETH",
+            ),
+        ] {
+            let bundle = own(elsewhere, &format!("token = {token}"));
+            let refusal = bundle.check_tokens("acme", &registry).unwrap_err().message;
+            assert!(refusal.contains(reads), "{token}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_registry_gives_one_address_one_set_of_facts() {
+        // A 1.1 release has one label per address; a descriptor read some
+        // other way may not.
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n";
+        let bundle = pack(&[("aomi.toml", text)]).unwrap();
+        let mut descriptor = bundle.descriptor().unwrap().clone();
+        let mut twin = descriptor.contracts["usdc"].clone();
+        twin.token = Some(TokenEntry::Own(OwnToken {
+            symbol: "USDC".into(),
+            name: "USD Coin".into(),
+            decimals: Decimals::All(18),
+            icon: None,
+            underlying: None,
+        }));
+        descriptor.contracts.insert("usdc18".into(), twin);
+        let error = TokenRegistry::of(&descriptor).unwrap_err();
+        assert!(error.contains("is also USDC"), "{error}");
+    }
+
+    #[test]
+    fn only_the_registry_itself_is_exempt() {
+        // A registry release whose USDC now has 18 decimals: held against
+        // the live registry, it conflicts; as aomi/tokens it is exempt.
+        let text = "[package]\nname = \"tokens\"\ndescription = \"Tokens.\"\nversion = \"1.0.1\"\nengine = \"^1.1\"\nchains = [\"base\"]\n[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 18 }\n";
+        let bundle = pack(&[("aomi.toml", text)]).unwrap();
+        assert!(bundle.check_tokens("local", &registry()).is_err());
+        bundle.check_tokens("aomi", &registry()).unwrap();
     }
 }
