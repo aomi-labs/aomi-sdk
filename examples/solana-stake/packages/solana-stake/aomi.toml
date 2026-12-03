@@ -33,7 +33,7 @@ liquid_unstake = { get_msol_from = { token_owner = "$wallet" }, get_msol_from_au
 # token (or the native coin) their binding names.
 [onchain.staking.title]
 deposit = "Stake {lamports} SOL"
-liquid_unstake = "Unstake {msol_amount} mSOL"
+liquid_unstake = "Unstake {msol_amount} {msol_mint}"
 
 [onchain.staking.amounts]
 lamports = "native"
