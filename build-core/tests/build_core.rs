@@ -1402,6 +1402,20 @@ fn check_needs_the_registry_for_token_entries() {
             .contains("reads as"),
         "{refused}"
     );
+    // RV-SDK3 (RV-SDK2 9): the native coins are the SDK's, here as on the
+    // host.
+    let ether = package(
+        "ether",
+        "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"ETH\", name = \"Mine\", decimals = 18 }\n",
+    );
+    let (refused, ok) = core(&["check", path(ether.path()), "--tokens", path(tokens.path())]);
+    assert!(
+        !ok && refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("native coin ETH"),
+        "{refused}"
+    );
     // The registry passes against itself; a package without tokens needs none.
     let (checked, ok) = core(&[
         "check",

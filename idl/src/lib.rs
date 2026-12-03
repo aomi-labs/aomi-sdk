@@ -29,7 +29,10 @@ pub use discriminator::{compute_account_discriminator, compute_ix_discriminator}
 pub use encoder::{EncodeError, encode_instruction, encode_value};
 pub use envelope::{DecodedIdlAccount, IDL_ACCOUNT_HEADER_LEN, decode_idl_account_data};
 pub use types::{Framework, Idl, IdlAccountDef, IdlInstruction};
-pub use walker::{WalkError, account_type, decode_account_fields, decode_stored_account, resolve};
+pub use walker::{
+    RESOLVE_DEPTH, WalkError, account_type, decode_account_fields, decode_stored_account, resolve,
+    resolve_present,
+};
 
 /// Errors surfaced while parsing / decoding an Anchor IDL.
 #[derive(Debug, Error)]

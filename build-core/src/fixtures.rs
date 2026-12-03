@@ -48,7 +48,7 @@ fn host_checks() -> Value {
             "evaluator deployments compared with Aomi's built-in rows",
             "blocking [onchain] checks on transfers and approvals of catalogue tokens",
             "verify coverage: whether builtin/evm|svm/<protocol> covers each verify write",
-            "[onchain] token entries against the live aomi/tokens release and the host's native coins (locally: aomi-build-core check --tokens)",
+            "[onchain] token entries against the live aomi/tokens release and the SDK's native coins (locally: aomi-build-core check --tokens)",
         ],
         "stage": [
             "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [onchain] write declares",

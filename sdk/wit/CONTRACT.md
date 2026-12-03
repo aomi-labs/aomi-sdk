@@ -368,7 +368,8 @@ wide**: its characters, each placeholder counted as 6 whatever its name (`Swap {
 {token_in} for {result.amount_out} {token_out}` is 12 + 4 × 6 = 36). A write without one shows as
 the package and the function. A release whose engine a 1.0 host could run keeps 1.0's rule:
 write titles only, at most 48 characters as written, words before the first `{`, each
-placeholder an argument declared `address`, `pubkey` or `publicKey` itself, by name or (unnamed)
+placeholder an argument declared `address`, `pubkey` or `publicKey` itself (not through an alias
+of any name, an `option` or an account), by name or (unnamed)
 by any number spelling its position (`{0}`, `{00}`) (`{chain}` then names an argument called
 `chain`). A stored title that does not show as written (1.0 refused only line feeds) renders no
 heading.
@@ -379,7 +380,13 @@ outputs as `result.<name>` (`result.0` for an unnamed one). `result.` always mea
 input named `result` (and its members) is never named by a title or binding. A write, and a tool marked `writes =
 true` or returning a `prepared` or `sign` outcome, has no outputs. A name two values share (two
 ABI arguments, an argument and an account, two accounts of flattened groups) is never shown,
-and nor is anything below it; a tool property with a dot in its name is no value.
+and nor is anything below it, an array's elements included. A tool's field is its property by
+name, literally: brackets in a name are part of it, a number names a property and never an array's
+element, and a result declared an object is read only as one. A tool property with a dot in its
+name is no value. A Solana type resolves as the decoder resolves it: through `defined` references
+and `option`, at most 16 in a row; a reference the IDL does not have, or a longer chain (a type
+that refers to itself), fails the check for every listed instruction and account type, titled or
+not, and the decoder alike.
 
 | Placeholder | Shows |
 |---|---|
@@ -401,9 +408,14 @@ token's decimals in every write and read that has both. A binding that applies n
 refused. An array's elements are `<arg>[]` (`swaps[].fromAmount` for a member of
 each tuple; one array deep) and bind element by element: `"amounts[]" = "coins[]"` (an array of
 addresses), or `"amounts[]" = "tokens[]"` (the contract's `tokens` list, in order); a single
-integer binds to the listed token an integer argument indexes, `dx = "tokens[i]"`. Each non-zero
-element is a chip; a title never names an array's elements. `tokens[..]` names the list only in
-a function without a value called `tokens`. A tool binds with `#[aomi(amount = "<token field>")]` (whole tokens, such as `"0.46"`)
+integer binds to the listed token a single integer argument indexes, `dx = "tokens[i]"`. Two
+arrays of fixed length (`uint256[3]`, `[u64; 3]`, the list) pair only when equally long. Each
+non-zero element is a chip; a title never names an array's elements. When the call's arrays are
+not as long as each other at run time (or an index picks no listed token), each non-zero amount
+is still a chip, of no token. `tokens[..]` names the list only where no top-level value of the
+call (argument, account, output; any type, shown or not) is called `tokens`; there `tokens[]` is
+that value. The list's order is the package's claim about the contract: approving the release
+includes checking it against the pool's own token order. A tool binds with `#[aomi(amount = "<token field>")]` (whole tokens, such as `"0.46"`)
 or `#[aomi(amount_raw = "<token field>")]` (base units). A tool amount is a string or an integer:
 a JSON number loses digits. A token field's chain is the chain field it names, else the tool's one
 chain field, else the call's; a named chain field without a value shows nothing, never another
@@ -424,8 +436,9 @@ or `native` amount.
 Under 1.1 no two labels share an address on a chain. Whether a declared token shows as a ticker
 is the host's decision: a verified release's declarations, Aomi's registry first. The release
 check always holds token entries against the live verified `aomi/tokens` release, one symbol,
-name and decimals per chain and address, and the host's native coins (locally `aomi-build-core
-check --tokens <folder>`, required for a package with token entries). It refuses a `token =
+name and decimals per chain and address, and each chain's native coins as the SDK lists them
+(`aomi_spec::NATIVE_COINS`, the same for the host and locally `aomi-build-core check --tokens
+<folder>`, required for a package with token entries). It refuses a `token =
 "aomi/tokens"` entry at an address the registry does not have, an own token at a registry
 token's address unless its symbol, name and decimals there are the registry's, and an own token
 whose symbol or name reads as a registry token's symbol or name, or the native coin's (case,
@@ -458,10 +471,13 @@ Tool titles and annotations are outside the release envelope: the host checks th
 tool title names is one the call touches before it trusts the title.
 
 **Chips.** From every typed value of the call: amounts with their token and their exact quantity
-where known (`units` in base units, `whole` in whole tokens; two amounts are one chip only when
-both are equal), then tokens the host vouches for, contracts some package names and the
-person's wallets, each once. Only resolved values are chips: never the called contract, the
-Solana account read or its program, an unknown address, an unknown symbol or an unnamed wallet.
+where known (`units` in base units, `whole` in whole tokens; equal amounts are one chip, `count`
+how many values hold it), then amounts of no token (`unbound`: the token value is no address or
+symbol the host knows, an index picks no listed token, or arrays differ in length; the amount as
+the call holds it, the chain only when the call settles it), then tokens the host vouches for,
+contracts some package names and the person's wallets, each once. Every non-zero amount bound to
+a token is a chip. Of addresses only resolved values are: never the called contract, the Solana
+account read or its program, an unknown address, an unknown symbol or an unnamed wallet.
 Solana keys compare exactly, EVM addresses in any case (chips carry them in lower case). The
 host adds the chain.
 

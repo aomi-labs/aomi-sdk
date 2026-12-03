@@ -214,9 +214,11 @@ pub fn encode_value(
     if let Some(arr) = type_node.get("array") {
         return encode_array(idl, out, arr, value, field);
     }
-    if let Some(name) = defined_name(type_node) {
-        let resolved =
-            lookup_type(idl, name).ok_or_else(|| EncodeError::UnknownDefined(name.to_string()))?;
+    if defined_name(type_node).is_some() {
+        let resolved = crate::walker::resolve(&idl.types, type_node).map_err(|e| match e {
+            crate::WalkError::UnknownDefined(name) => EncodeError::UnknownDefined(name),
+            e => EncodeError::BadTypeNode(e.to_string()),
+        })?;
         return encode_value(idl, out, resolved, value, field);
     }
 
@@ -554,17 +556,6 @@ fn defined_name(node: &Value) -> Option<&str> {
     def.get("name").and_then(|n| n.as_str())
 }
 
-fn lookup_type<'a>(idl: &'a Idl, name: &str) -> Option<&'a Value> {
-    idl.types.iter().find_map(|t| {
-        let t_name = t.get("name").and_then(|n| n.as_str())?;
-        if t_name == name {
-            t.get("type").or(Some(t))
-        } else {
-            None
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,5 +850,19 @@ mod tests {
         );
         let err = encode_instruction(&idl, "do_it", &json!({ "small": 300 })).unwrap_err();
         assert!(matches!(err, EncodeError::OutOfRange { ty: "u8", .. }));
+    }
+
+    /// RV-SDK3 C6: a type referring to itself is an error, never a stack
+    /// overflow.
+    #[test]
+    fn a_reference_to_itself_is_an_error() {
+        let idl = idl_with(
+            "do_it",
+            json!([{ "name": "a", "type": { "defined": "A" } }]),
+            json!({ "kind": "struct", "fields": [] }),
+            json!([{ "name": "A", "type": { "defined": "A" } }]),
+        );
+        let err = encode_instruction(&idl, "do_it", &json!({ "a": 1 })).unwrap_err();
+        assert!(matches!(err, EncodeError::BadTypeNode(_)), "{err}");
     }
 }

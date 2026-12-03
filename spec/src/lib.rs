@@ -47,7 +47,7 @@ pub use aomi_sandbox::SERVED;
 pub use aomi_sandbox::WORLD;
 pub use guards::{Catalogue, EvaluatorIds};
 pub use semver;
-pub use vocabulary::{CHAINS, TAGS};
+pub use vocabulary::{CHAINS, NATIVE_COINS, TAGS};
 
 #[cfg(feature = "release")]
 pub use agent::{
