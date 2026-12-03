@@ -204,18 +204,51 @@ fn check_static(node: roxmltree::Node) -> Result<(), String> {
         if foreign || !ATTRIBUTES.contains(&name) {
             return Err(format!("the attribute {name} is not allowed on an icon"));
         }
-        if name == "style"
-            && let Some((property, _)) = (attribute.value().split(';'))
+        let declarations: Vec<(&str, &str)> = match name {
+            "style" => (attribute.value().split(';'))
                 .filter_map(|declaration| declaration.split_once(':'))
-                .find(|(property, _)| !ATTRIBUTES.contains(&property.trim()))
-        {
-            return Err(format!(
-                "the style property {} is not allowed on an icon",
-                property.trim()
-            ));
+                .map(|(property, value)| (property.trim(), value.trim()))
+                .collect(),
+            _ => vec![(name, attribute.value().trim())],
+        };
+        for (property, value) in declarations {
+            if !ATTRIBUTES.contains(&property) {
+                return Err(format!(
+                    "the style property {property} is not allowed on an icon"
+                ));
+            }
+            let reference = match property {
+                "mask" | "clip-path" => value == "none" || local_url(value),
+                "href" => local_id(value),
+                _ => true,
+            };
+            if !reference {
+                return Err(format!(
+                    "{property}: {value} is not allowed; it is none or url(#id) of this file"
+                ));
+            }
         }
     }
     Ok(())
+}
+
+/// `url(#id)`, the id quoted or not: a reference within the file.
+fn local_url(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix("url(").and_then(|v| v.strip_suffix(')')) else {
+        return false;
+    };
+    let inner = inner.trim();
+    let unquoted = ['"', '\'']
+        .iter()
+        .find_map(|q| inner.strip_prefix(*q)?.strip_suffix(*q));
+    local_id(unquoted.unwrap_or(inner))
+}
+
+/// `#id`: letters, digits and `- _ . :`.
+fn local_id(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|id| {
+        !id.is_empty() && (id.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+    })
 }
 
 /// One attribute: no event handler, nothing outside the file, no colour
@@ -375,6 +408,27 @@ mod tests {
             assert!(library.is_ok() || !library.unwrap_err().starts_with(message));
         }
         mark(r##"<defs><linearGradient id="g"><stop offset="0" stop-color="currentColor" stop-opacity=".5"/></linearGradient></defs><g transform="scale(2)" fill-opacity=".5"><circle cx="1" cy="1" r="1" fill="currentColor"/><use href="#g"/></g>"##).unwrap();
+    }
+
+    #[test]
+    fn a_1_1_mask_or_clip_is_a_reference_in_the_file() {
+        let mark = |body: &str| check_icon("m.svg", svg(body).as_bytes(), Icon::Mark);
+        for body in [
+            r#"<path mask="image('https://x.test/a.png')" d="M0 0"/>"#,
+            r#"<path style="mask: image-set('a.png' 1x)" d="M0 0"/>"#,
+            r#"<path clip-path="cross-fade('a.png', 'b.png')" d="M0 0"/>"#,
+            r#"<path mask="url(#m) image('a.png')" d="M0 0"/>"#,
+            r#"<path style="clip-path: inset(1px)" d="M0 0"/>"#,
+        ] {
+            let error = mark(body).unwrap_err();
+            assert!(error.contains("none or url(#id)"), "{body}: {error}");
+        }
+        for body in [
+            r#"<path mask="url(#m)" clip-path="none" d="M0 0"/>"#,
+            r#"<path style="mask: url('#m'); clip-path: url(#c)" d="M0 0"/>"#,
+        ] {
+            mark(body).unwrap();
+        }
     }
 
     #[test]

@@ -156,16 +156,21 @@ pub fn served(version: &Version) -> bool {
 }
 
 /// Versions among which is the lowest version `engine` admits within any
-/// major or minor: its comparators' bounds and the next version after each.
+/// major or minor: its comparators' bounds and the next version after each
+/// (none past a component's largest value).
 fn candidates(engine: &VersionReq) -> impl Iterator<Item = Version> + '_ {
     engine.comparators.iter().flat_map(|c: &Comparator| {
         let (minor, patch) = (c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         [
-            Version::new(c.major, minor, patch),
-            Version::new(c.major, minor, patch + 1),
-            Version::new(c.major, minor + 1, 0),
-            Version::new(c.major + 1, 0, 0),
+            Some(Version::new(c.major, minor, patch)),
+            patch
+                .checked_add(1)
+                .map(|p| Version::new(c.major, minor, p)),
+            minor.checked_add(1).map(|m| Version::new(c.major, m, 0)),
+            c.major.checked_add(1).map(|m| Version::new(m, 0, 0)),
         ]
+        .into_iter()
+        .flatten()
     })
 }
 
@@ -409,6 +414,10 @@ mod tests {
         for range in ["^1.1", ">=1.1.0", "~1.2", ">1.0", "^2.0", "=1.1.0"] {
             assert!(!below(range), "{range}");
         }
+        // A bound at a component's largest value has no next version.
+        assert!(below(">=1.0.18446744073709551615"));
+        assert!(!below(">=1.1, <=1.18446744073709551615.0"));
+        assert!(!below(">=18446744073709551615.0.0"));
     }
 
     #[test]

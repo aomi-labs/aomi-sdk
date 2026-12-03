@@ -107,10 +107,11 @@ Run from the project root. `--package <name>` names a package of the root
      whose values do not resolve is not shown, so don't count on it.
    - Name contracts (`name = "Aave pool"`, one label per address), mark plain
      Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
-     ones; check with `--tokens <aomi/tokens folder>`) or `token = { symbol,
-     name, decimals, icon }` (the protocol's own; ASCII symbol, never one that
-     reads as a registry ticker). Icons: monochrome static SVG shapes, token
-     icons at most 8 KB. Long lists go in `[package] onchain =
+     ones; `aomi build check` needs `--tokens <aomi/tokens folder>` whenever
+     there are token entries) or `token = { symbol, name, decimals, icon }`
+     (the protocol's own; ASCII symbol, neither symbol nor name reading as a
+     registry ticker, name or native coin). Icons: monochrome static SVG
+     shapes (`mask`/`clip-path` only `url(#id)`), token icons at most 8 KB. Long lists go in `[package] onchain =
      "onchain.toml"` (same schema).
    - Tools: `[tools.<name>] title`, typed by `#[aomi(chain|token = "x"|amount = "x"|wallet)]`
      under `#[aomi_sdk::fields]`; `{result.<field>}` needs `Tool::result_schema`

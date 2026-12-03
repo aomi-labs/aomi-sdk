@@ -40,16 +40,16 @@ enum Command {
     /// guard ids name the publisher `local`. A folder keeps the release in
     /// `.aomi-release.json`, which a backend's `--packages-dir` runs it from.
     /// `untitled` lists the tools, writes and skill-named reads without a
-    /// title. With `--tokens`, its token entries are held against that
-    /// `aomi/tokens` folder or bundle, as publish holds them against the
-    /// live registry.
+    /// title. A package with `[onchain]` token entries needs `--tokens`: they
+    /// are held against that `aomi/tokens` folder or bundle, as publish holds
+    /// them against the live registry (and the host's native coins).
     Check {
         path: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
         #[arg(long)]
         wasm: Option<PathBuf>,
         /// The `aomi/tokens` package (folder or bundle) to check token
-        /// entries against.
+        /// entries against; required when the package has any.
         #[arg(long)]
         tokens: Option<PathBuf>,
     },
@@ -204,9 +204,20 @@ impl Command {
                                 format!("{} has no [onchain] tokens", tokens.display()),
                             )
                         })?;
-                        Some(TokenRegistry::of(descriptor))
+                        TokenRegistry::of(descriptor)
+                            .map_err(|e| Refusal::new("manifest_invalid", e))?
                     }
-                    None => None,
+                    // Token entries are checked against the registry, never skipped.
+                    None if (bundle.descriptor().into_iter())
+                        .flat_map(|d| d.contracts.values())
+                        .any(|d| d.token.is_some()) =>
+                    {
+                        return Err(Refusal::new(
+                            "manifest_invalid",
+                            "[onchain] token entries are checked against aomi/tokens: pass --tokens <its folder or bundle>",
+                        ));
+                    }
+                    None => TokenRegistry::default(),
                 };
                 let mut inputs = bundle
                     .manifest()
@@ -226,7 +237,7 @@ impl Command {
                     ));
                 }
                 let sandbox = Sandbox::new().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-                let checked = bundle.check(&sandbox, "local", registry.as_ref()).await?;
+                let checked = bundle.check(&sandbox, "local", &registry).await?;
                 if path.is_dir() {
                     let json = serde_json::to_vec(&checked.release)
                         .map_err(|e| Refusal::new("io", e.to_string()))?;

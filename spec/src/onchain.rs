@@ -2,7 +2,7 @@
 //! each beside its interface file (D3), and the one `descriptor.json` they
 //! compile to at pack time. Everything downstream reads the descriptor.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::guards::package::{Spender, TableAction, TokenStandard};
 use crate::guards::svm::SvmAction;
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::display::{
-    self as show, ACCOUNT, Call, Display, Fields, Grammar, Lookup, NATIVE, Role, Template,
+    self as show, ACCOUNT, Call, Display, Fields, Grammar, Key, Lookup, NATIVE, Role, Template,
     plain_name,
 };
 use crate::vocabulary::{CHAINS, wildcard_family, word};
@@ -120,83 +120,147 @@ pub enum Decimals {
     PerChain(BTreeMap<String, u8>),
 }
 
-/// The tokens a release of [`TOKEN_REGISTRY`] declares, by chain and
-/// address: what the release check holds other packages' `token` entries
-/// against (CONTRACT.md §17). The Manager builds it from the registry's live
-/// verified release.
+impl Decimals {
+    /// The decimals on `chain`.
+    pub fn on(&self, chain: &str) -> Option<u8> {
+        match self {
+            Self::All(n) => Some(*n),
+            Self::PerChain(each) => each.get(chain).copied(),
+        }
+    }
+}
+
+/// The tokens a release of [`TOKEN_REGISTRY`] declares, one per chain and
+/// address, and the native coins the host reserves: what the release check
+/// holds other packages' `token` entries against (CONTRACT.md §17). The
+/// Manager builds it from the registry's live verified release
+/// ([`TokenRegistry::of`]) and adds its native coins
+/// ([`TokenRegistry::native`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TokenRegistry {
-    /// `(chain, address, symbol, name)`.
-    tokens: Vec<(String, String, String, String)>,
+    /// By chain and address (an EVM one in lower case).
+    tokens: BTreeMap<(String, String), Listed>,
+    /// Each chain's native coin: symbol and name.
+    natives: BTreeMap<String, (String, String)>,
+}
+
+/// One token of the registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Listed {
+    symbol: String,
+    name: String,
+    decimals: u8,
+}
+
+/// An address as the registry keys it: an EVM one in lower case.
+fn registry_key(chain: &str, family: Family, address: &str) -> (String, String) {
+    let address = match family {
+        Family::Evm => address.to_ascii_lowercase(),
+        Family::Svm => address.to_owned(),
+    };
+    (chain.to_owned(), address)
 }
 
 impl TokenRegistry {
     /// The registry the own tokens of `descriptor`, the registry release's,
-    /// make.
-    pub fn of(descriptor: &Descriptor) -> Self {
-        let tokens = (descriptor.contracts.values())
-            .filter_map(|d| match &d.token {
-                Some(TokenEntry::Own(own)) => Some((d, own)),
-                _ => None,
-            })
-            .flat_map(|(d, own)| {
-                (d.address.iter()).map(|(chain, address)| {
-                    (
-                        chain.clone(),
-                        address.clone(),
-                        own.symbol.clone(),
-                        own.name.clone(),
-                    )
-                })
-            })
-            .collect();
-        Self { tokens }
+    /// make: one symbol, name and decimals per chain and address, an error
+    /// when two entries give one address different facts.
+    pub fn of(descriptor: &Descriptor) -> Result<Self, String> {
+        let mut registry = Self::default();
+        for (label, d) in &descriptor.contracts {
+            let Some(TokenEntry::Own(own)) = &d.token else {
+                continue;
+            };
+            for (chain, address) in &d.address {
+                let decimals = (own.decimals.on(chain))
+                    .ok_or_else(|| format!("[onchain.{label}] token: no decimals on {chain}"))?;
+                let listed = Listed {
+                    symbol: own.symbol.clone(),
+                    name: own.name.clone(),
+                    decimals,
+                };
+                let key = registry_key(chain, d.family, address);
+                match registry.tokens.get(&key) {
+                    Some(other) if *other != listed => {
+                        return Err(format!(
+                            "[onchain.{label}] token: {address} on {chain} is also {} ({}, {} decimals)",
+                            other.symbol, other.name, other.decimals
+                        ));
+                    }
+                    _ => registry.tokens.insert(key, listed),
+                };
+            }
+        }
+        Ok(registry)
+    }
+
+    /// Reserves `chain`'s native coin, `symbol` and `name`: no own token
+    /// may read as it there.
+    pub fn native(mut self, chain: &str, symbol: &str, name: &str) -> Self {
+        (self.natives).insert(chain.to_owned(), (symbol.to_owned(), name.to_owned()));
+        self
     }
 }
 
 impl Descriptor {
     /// Package `id`'s token entries against `registry`: each `"aomi/tokens"`
-    /// reference is a registry token at its address on each of its chains,
-    /// and no own token declares a registry token's address, or takes a
-    /// registry token's symbol (or a look-alike) or name on a chain where it
-    /// is at another address. The registry's own release is not held
-    /// against itself; an own entry exactly as the registry has it passes.
+    /// reference is a registry token at its address on each of its chains;
+    /// an own token at a registry address is exactly that token (symbol,
+    /// name and decimals), and elsewhere neither its symbol nor its name
+    /// reads as (or looks like) a registry token's symbol or name, or the
+    /// native coin's, on that chain. The registry's own release is not held
+    /// against itself.
     pub fn check_tokens(&self, id: &str, registry: &TokenRegistry) -> Result<(), String> {
         if id == TOKEN_REGISTRY {
             return Ok(());
         }
         for (label, d) in &self.contracts {
+            let Some(token) = &d.token else {
+                continue;
+            };
             for (chain, address) in &d.address {
-                let on = (registry.tokens.iter()).filter(|t| t.0 == *chain);
-                let mut at = on.clone().filter(|t| d.is_at(chain, &t.1));
-                match &d.token {
-                    None => {}
-                    Some(TokenEntry::Registry(_)) if at.next().is_some() => {}
-                    Some(TokenEntry::Registry(_)) => {
+                let listed = registry.tokens.get(&registry_key(chain, d.family, address));
+                let own = match token {
+                    TokenEntry::Registry(_) if listed.is_some() => continue,
+                    TokenEntry::Registry(_) => {
                         return Err(format!(
                             "[onchain.{label}] token \"{TOKEN_REGISTRY}\": {TOKEN_REGISTRY} has no token at {address} on {chain}"
                         ));
                     }
-                    Some(TokenEntry::Own(own)) => {
-                        if let Some(token) = at.next() {
-                            if (own.symbol.as_str(), own.name.as_str()) == (&token.2, &token.3) {
-                                continue;
-                            }
-                            return Err(format!(
-                                "[onchain.{label}] token: {address} on {chain} is {TOKEN_REGISTRY}'s {}; write token = \"{TOKEN_REGISTRY}\"",
-                                token.2
-                            ));
-                        }
-                        let claimed = on
-                            .clone()
-                            .find(|t| read_alike(&own.symbol, &t.2) || read_alike(&own.name, &t.3));
-                        if let Some(token) = claimed {
-                            return Err(format!(
-                                "[onchain.{label}] token {} ({}) reads as {TOKEN_REGISTRY}'s {} ({}) on {chain}, which is at {}",
-                                own.symbol, own.name, token.2, token.3, token.1
-                            ));
-                        }
+                    TokenEntry::Own(own) => own,
+                };
+                if let Some(listed) = listed {
+                    let facts = (&own.symbol, &own.name, own.decimals.on(chain));
+                    if facts == (&listed.symbol, &listed.name, Some(listed.decimals)) {
+                        continue;
                     }
+                    return Err(format!(
+                        "[onchain.{label}] token: {address} on {chain} is {TOKEN_REGISTRY}'s {} ({}, {} decimals); write token = \"{TOKEN_REGISTRY}\"",
+                        listed.symbol, listed.name, listed.decimals
+                    ));
+                }
+                let tokens = (registry.tokens.iter())
+                    .filter(|((on, _), _)| on == chain)
+                    .map(|((_, at), t)| (t.symbol.as_str(), t.name.as_str(), Some(at.as_str())));
+                let native =
+                    (registry.natives.get(chain)).map(|(s, n)| (s.as_str(), n.as_str(), None));
+                for (symbol, name, at) in tokens.chain(native) {
+                    let claims = [&own.symbol, &own.name]
+                        .iter()
+                        .any(|own| read_alike(own, symbol) || read_alike(own, name));
+                    if !claims {
+                        continue;
+                    }
+                    let what = match at {
+                        Some(at) => format!(
+                            "{TOKEN_REGISTRY}'s {symbol} ({name}) on {chain}, which is at {at}"
+                        ),
+                        None => format!("{chain}'s native coin {symbol} ({name})"),
+                    };
+                    return Err(format!(
+                        "[onchain.{label}] token {} ({}) reads as {what}",
+                        own.symbol, own.name
+                    ));
                 }
             }
         }
@@ -917,7 +981,7 @@ impl Descriptor {
             let amount = amount.trim_end_matches('0').trim_end_matches('.');
             details.push(format!("sends {amount} native"));
         }
-        let heading = (d.show_write(chain, write, &values, lookup))
+        let heading = (d.show_write(chain, write, &values, lookup, false))
             .and_then(|display| display.title)
             .unwrap_or_else(|| title(package, called));
         Some(format!("{heading}\n{}", details.join("; ")))
@@ -969,7 +1033,9 @@ impl Descriptor {
         } else if integers {
             details += "; integers in base units";
         }
-        let heading = (d.show_ix(write, accounts, decoded.as_ref(), lookup).title)
+        let heading = (d
+            .show_ix(write, accounts, decoded.as_ref(), lookup, false)
+            .title)
             .unwrap_or_else(|| title(package, &write.name));
         Some(format!("{heading}\n{details}"))
     }
@@ -1107,11 +1173,7 @@ impl Deployment {
         };
         let members = account["type"]["fields"].as_array().map(Vec::as_slice);
         let members = members.unwrap_or_default();
-        let repeated = repeated(members.iter().filter_map(|m| m["name"].as_str()));
-        fields.ambiguous = repeated.iter().map(|r| format!("result.{r}")).collect();
-        for field in members {
-            svm_slot(field, "result.", &self.types, &mut fields, 0);
-        }
+        svm_members(members, &Key::output(""), &self.types, &mut fields, 0);
         self.bind(&mut fields);
         Some(fields)
     }
@@ -1130,7 +1192,7 @@ impl Deployment {
 
     /// The display of a call on `chain` with these values: `title`
     /// rendered, the chips of every typed value but the call's own
-    /// `excluded` addresses.
+    /// `excluded` addresses (only the title without `chips`).
     #[expect(
         clippy::too_many_arguments,
         reason = "One rendering for writes, reads, instructions and accounts"
@@ -1144,17 +1206,17 @@ impl Deployment {
         outputs: Option<&Value>,
         excluded: &[&str],
         lookup: &dyn Lookup,
+        chips: bool,
     ) -> Display {
         let template = title.and_then(|t| Template::stored(t, fields));
-        let call = Call {
-            fields,
-            inputs,
-            outputs,
-            chain,
-            excluded,
-            lookup,
-        };
-        call.display(template.as_ref())
+        let call = Call::new(fields, inputs, outputs, chain, excluded, lookup);
+        match chips {
+            true => call.display(template.as_ref()),
+            false => Display {
+                title: call.title(template.as_ref()),
+                chips: Vec::new(),
+            },
+        }
     }
 
     /// The display of write `write` called on `chain` with decoded
@@ -1165,6 +1227,7 @@ impl Deployment {
         write: &Write,
         values: &[DynSolValue],
         lookup: &dyn Lookup,
+        chips: bool,
     ) -> Option<Display> {
         let called = self.address.get(chain)?;
         let fields = self.write_fields(write, &[]);
@@ -1177,6 +1240,7 @@ impl Deployment {
             None,
             &[called],
             lookup,
+            chips,
         ))
     }
 
@@ -1195,7 +1259,7 @@ impl Deployment {
     ) -> Option<Display> {
         if let Some(write) = self.write_at(calldata) {
             let values = decode(&write.signature, &calldata[4..])?;
-            return self.show_write(chain, write, &values, lookup);
+            return self.show_write(chain, write, &values, lookup, true);
         }
         let called = self.address.get(chain)?;
         let selector = calldata.get(..4)?;
@@ -1221,6 +1285,7 @@ impl Deployment {
             outputs.as_ref(),
             &[called],
             lookup,
+            true,
         ))
     }
 
@@ -1232,6 +1297,7 @@ impl Deployment {
         accounts: &[String],
         decoded: Option<&Value>,
         lookup: &dyn Lookup,
+        chips: bool,
     ) -> Display {
         let mut inputs = serde_json::Map::new();
         for (name, key) in write.accounts.iter().zip(accounts) {
@@ -1256,6 +1322,7 @@ impl Deployment {
             None,
             &program,
             lookup,
+            chips,
         )
     }
 
@@ -1268,7 +1335,7 @@ impl Deployment {
         lookup: &dyn Lookup,
     ) -> Option<Display> {
         let (write, decoded) = self.instruction(data)?;
-        Some(self.show_ix(write, accounts, decoded.as_ref(), lookup))
+        Some(self.show_ix(write, accounts, decoded.as_ref(), lookup, true))
     }
 
     /// The display of the Solana account at `address`, of type `account`
@@ -1295,6 +1362,7 @@ impl Deployment {
             Some(fields),
             &excluded,
             lookup,
+            true,
         ))
     }
 
@@ -1697,11 +1765,12 @@ impl Deployment {
 
     /// The read (EVM: view function, by name or full signature; Solana:
     /// account type) a read title names.
+    /// A listed write of the same name makes a bare name overloaded too.
     fn read_named(&self, name: &str) -> Result<&str, String> {
         let matching: Vec<&str> = match self.family {
-            Family::Evm => (self.reads.iter())
+            Family::Evm => (self.writes.iter().map(|w| w.signature.as_str()))
+                .chain(self.reads.iter().map(String::as_str))
                 .filter(|r| *r == name || self::name(r) == name)
-                .map(String::as_str)
                 .collect(),
             Family::Svm => (self.accounts.iter())
                 .filter_map(|a| a["name"].as_str())
@@ -1709,8 +1778,9 @@ impl Deployment {
                 .collect(),
         };
         match (matching.as_slice(), self.family) {
-            ([read], _) => Ok(read),
-            ([], Family::Evm) => Err(format!(
+            ([read], Family::Svm) => Ok(read),
+            ([read], Family::Evm) if self.reads.iter().any(|r| r == read) => Ok(read),
+            ([] | [_], Family::Evm) => Err(format!(
                 "title {name} is not one of its writes or view functions"
             )),
             ([], Family::Svm) => Err(format!(
@@ -1735,17 +1805,16 @@ fn account_types(idl: &Idl) -> Vec<Value> {
         .collect()
 }
 
-/// The names in `names` more than one value has.
-fn repeated<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
-    let mut repeated: Vec<String> = Vec::new();
-    for name in names.clone() {
-        if names.clone().filter(|n| *n == name).nth(1).is_some()
-            && !repeated.iter().any(|r| r == name)
-        {
-            repeated.push(name.to_owned());
+/// The names in `names` more than one value has, in one pass.
+fn repeated<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut repeated = BTreeSet::new();
+    for name in names {
+        if !seen.insert(name) {
+            repeated.insert(name);
         }
     }
-    repeated
+    repeated.into_iter().collect()
 }
 
 /// The values of an EVM function: `inputs` by name (an unnamed one by
@@ -1756,26 +1825,22 @@ fn evm_fields(inputs: &[Value], outputs: Option<&[Value]>) -> Fields {
         outputs: outputs.is_some(),
         ..Fields::default()
     };
-    evm_slots(inputs, "", &mut fields);
-    evm_slots(outputs.unwrap_or_default(), "result.", &mut fields);
+    evm_slots(inputs, &Key::input(""), &mut fields);
+    evm_slots(outputs.unwrap_or_default(), &Key::output(""), &mut fields);
     fields
 }
 
-fn evm_slots(params: &[Value], prefix: &str, fields: &mut Fields) {
+fn evm_slots(params: &[Value], parent: &Key, fields: &mut Fields) {
     let names: Vec<String> = (0..params.len()).map(|i| arg(params, i)).collect();
-    let repeated = repeated(names.iter().map(String::as_str));
+    for name in repeated(names.iter().map(String::as_str)) {
+        fields.ambiguous(parent.join(name));
+    }
     for (param, name) in params.iter().zip(&names) {
-        let path = format!("{prefix}{name}");
-        if repeated.contains(name) {
-            if !fields.ambiguous.contains(&path) {
-                fields.ambiguous.push(path);
-            }
-            continue;
-        }
+        let key = parent.join(name);
         let ty = param["type"].as_str().unwrap_or_default();
         if ty == "tuple" {
             let members = param["components"].as_array().map(Vec::as_slice);
-            evm_slots(members.unwrap_or_default(), &format!("{path}."), fields);
+            evm_slots(members.unwrap_or_default(), &key, fields);
             continue;
         }
         let kind = match ty {
@@ -1790,8 +1855,8 @@ fn evm_slots(params: &[Value], prefix: &str, fields: &mut Fields) {
             },
         };
         let role = (kind == show::Kind::Address).then_some(Role::Address);
-        fields.slots.push(show::Slot {
-            path,
+        fields.push(show::Slot {
+            key,
             declared: ty.to_owned(),
             kind,
             role,
@@ -1807,13 +1872,13 @@ fn svm_fields(args: &[Value], accounts: &[String], types: &[Value]) -> Fields {
     let mut fields = Fields::default();
     let names =
         (args.iter().filter_map(|a| a["name"].as_str())).chain(accounts.iter().map(String::as_str));
-    fields.ambiguous = repeated(names);
-    for arg in args {
-        svm_slot(arg, "", types, &mut fields, 0);
+    for name in repeated(names) {
+        fields.ambiguous(Key::input(name));
     }
-    for account in accounts.iter().filter(|a| !fields.ambiguous.contains(a)) {
-        fields.slots.push(show::Slot {
-            path: account.clone(),
+    svm_members(args, &Key::input(""), types, &mut fields, 0);
+    for account in accounts {
+        fields.push(show::Slot {
+            key: Key::input(account.clone()),
             declared: ACCOUNT.into(),
             kind: show::Kind::Address,
             role: Some(Role::Address),
@@ -1822,57 +1887,49 @@ fn svm_fields(args: &[Value], accounts: &[String], types: &[Value]) -> Fields {
     fields
 }
 
-/// One IDL field `{ name, type }` as slots under `prefix`; a defined
-/// struct's members below it, a few levels deep. Only the wrappers the
-/// decoder reads (`option`) are looked through.
-fn svm_slot(field: &Value, prefix: &str, types: &[Value], fields: &mut Fields, depth: u8) {
-    let Some(name) = field["name"].as_str() else {
-        return;
-    };
-    let path = format!("{prefix}{name}");
-    if fields.ambiguous.contains(&path) {
-        return;
+/// IDL fields `{ name, type }` as slots below `parent`, a name two share
+/// ambiguous; a struct's members below it, a few levels deep. A type
+/// resolves as the decoder resolves it ([`aomi_idl::resolve`]), and only
+/// the wrapper it reads (`option`) is looked through. The declared type is
+/// as written (`option<pubkey>`).
+fn svm_members(members: &[Value], parent: &Key, types: &[Value], fields: &mut Fields, depth: u8) {
+    for name in repeated(members.iter().filter_map(|m| m["name"].as_str())) {
+        fields.ambiguous(parent.join(name));
     }
-    let mut ty = &field["type"];
-    while let Some(inner) = ty.get("option") {
-        ty = inner;
-    }
-    if let Some(defined) = ty.get("defined") {
-        let wanted = defined.as_str().or(defined["name"].as_str());
-        let def = types.iter().find(|t| t["name"].as_str() == wanted);
-        let members = def.and_then(|d| d.get("type").unwrap_or(d)["fields"].as_array());
-        if depth < 4
-            && let Some(members) = members
-        {
-            let repeated = repeated(members.iter().filter_map(|m| m["name"].as_str()));
-            fields
-                .ambiguous
-                .extend(repeated.iter().map(|r| format!("{path}.{r}")));
-            for member in members {
-                svm_slot(member, &format!("{path}."), types, fields, depth + 1);
-            }
+    for field in members {
+        let Some(name) = field["name"].as_str() else {
+            continue;
+        };
+        let key = parent.join(name);
+        let mut ty = aomi_idl::resolve(types, &field["type"]);
+        while let Some(inner) = ty.get("option") {
+            ty = aomi_idl::resolve(types, inner);
         }
-        return;
-    }
-    let declared = idl_type(ty);
-    let kind = match declared.as_str() {
-        "pubkey" | "publicKey" => show::Kind::Address,
-        "string" => show::Kind::Text,
-        "u8" | "u16" | "u32" | "u64" | "u128" => {
-            let bits: usize = declared[1..].parse().unwrap_or(64);
-            show::Kind::Uint {
-                max: U256::MAX >> (256 - bits),
+        if ty.get("kind").is_some() || ty.get("defined").is_some() {
+            if let Some(members) = ty["fields"].as_array().filter(|_| depth < 4) {
+                svm_members(members, &key, types, fields, depth + 1);
             }
+            continue;
         }
-        _ => show::Kind::Other,
-    };
-    let role = (kind == show::Kind::Address).then_some(Role::Address);
-    fields.slots.push(show::Slot {
-        path,
-        declared,
-        kind,
-        role,
-    });
+        let kind = match ty.as_str().unwrap_or_default() {
+            "pubkey" | "publicKey" => show::Kind::Address,
+            "string" => show::Kind::Text,
+            int @ ("u8" | "u16" | "u32" | "u64" | "u128") => {
+                let bits: usize = int[1..].parse().unwrap_or(64);
+                show::Kind::Uint {
+                    max: U256::MAX >> (256 - bits),
+                }
+            }
+            _ => show::Kind::Other,
+        };
+        let role = (kind == show::Kind::Address).then_some(Role::Address);
+        fields.push(show::Slot {
+            key,
+            declared: idl_type(&field["type"]),
+            kind,
+            role,
+        });
+    }
 }
 
 /// The values of `data`, ABI-encoded as `signature`'s inputs.

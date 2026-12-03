@@ -362,16 +362,21 @@ built-in tools. Nothing is read from a chain to render: every value comes from t
 **Where titles are.** `[onchain.<label>.title] <function> = "…"` for a contract's writes and its
 reads (EVM view and pure functions; Solana: the account types the program's IDL declares), and
 `[tools.<name>] title = "…"` for a package tool. A title is a few words on one line that start
-with a letter or digit, without control, direction or invisible characters, and at most **48
+with a letter or digit, without control, line or paragraph separator, direction or invisible
+characters, and at most **48
 wide**: its characters, each placeholder counted as 6 whatever its name (`Swap {amount_in}
 {token_in} for {result.amount_out} {token_out}` is 12 + 4 × 6 = 36). A write without one shows as
 the package and the function. A release whose engine a 1.0 host could run keeps 1.0's rule:
 write titles only, at most 48 characters as written, words before the first `{`, each
-placeholder an address argument (`{chain}` then names an argument called `chain`).
+placeholder an argument declared `address`, `pubkey` or `publicKey` itself, by name or (unnamed)
+by any number spelling its position (`{0}`, `{00}`) (`{chain}` then names an argument called
+`chain`). A stored title that does not show as written (1.0 refused only line feeds) renders no
+heading.
 
 **Values.** A call's inputs by name (an unnamed EVM argument by position, a tuple or struct member
 as `<arg>.<member>`; Solana instructions also name their accounts), and a read's or tool's
-outputs as `result.<name>` (`result.0` for an unnamed one). A write, and a tool marked `writes =
+outputs as `result.<name>` (`result.0` for an unnamed one). `result.` always means an output: an
+input named `result` (and its members) is never named by a title or binding. A write, and a tool marked `writes =
 true` or returning a `prepared` or `sign` outcome, has no outputs. A name two values share (two
 ABI arguments, an argument and an account, two accounts of flattened groups) is never shown,
 and nor is anything below it; a tool property with a dot in its name is no value.
@@ -387,7 +392,7 @@ and nor is anything below it; a tool property with a dot in its name is no value
 
 Any other type (`bool`, `string`, bytes, an unbound integer) cannot be a placeholder. A title
 renders only when every value it names resolves: text that is no address where an address goes,
-a chain the host does not know, or base units of a token whose decimals it does not know leave
+a chain the host does not know (its values are then no chips either), or base units of a token whose decimals it does not know leave
 the title to the host's fallback.
 
 **Amounts.** `[onchain.<label>.amounts] <integer> = "<token address argument>"` (or
@@ -412,16 +417,20 @@ or `native` amount.
 
 Under 1.1 no two labels share an address on a chain. Whether a declared token shows as a ticker
 is the host's decision: a verified release's declarations, Aomi's registry first. The release
-check, given the live verified `aomi/tokens` release (`aomi-build-core check --tokens <folder>`
-locally), refuses a `token = "aomi/tokens"` entry at an address the registry does not have, an
-own token at a registry token's address, and an own token whose symbol or name reads as a
-registry token's (case, `0`/O, `l`/`1`/I, `rn`/m and the like) on a chain where that token is at
-another address. The registry's own release is not held against itself.
+check always holds token entries against the live verified `aomi/tokens` release, one symbol,
+name and decimals per chain and address, and the host's native coins (locally `aomi-build-core
+check --tokens <folder>`, required for a package with token entries). It refuses a `token =
+"aomi/tokens"` entry at an address the registry does not have, an own token at a registry
+token's address unless its symbol, name and decimals there are the registry's, and an own token
+whose symbol or name reads as a registry token's symbol or name, or the native coin's (case,
+`0`/O, `l`/`1`/I, `rn`/m and the like), on that chain. The registry's own release is not held
+against itself.
 
 **Icons.** Every icon of a 1.1 release (package, contract, token, tool) is a square monochrome SVG
 (§8) of static shapes only: `svg g defs symbol use path rect circle ellipse line polyline polygon
 clipPath mask linearGradient radialGradient stop title desc`, with geometry, paint, opacity,
-clip, mask, gradient and `href` (`#id`) attributes; no animation, filter, text or foreign
+clip, mask, gradient and `href` (`#id`) attributes, `mask` and `clip-path` only `none` or
+`url(#id)`; no animation, filter, text or foreign
 element or attribute. A token icon is at most 8 KB, any other 32 KB. The release envelope binds
 each contract and token icon's sha256, so changing an icon's bytes needs approval again. A 1.0
 release's package icon keeps §8's rule.
@@ -442,11 +451,13 @@ tool does not have. The host strips `x-aomi` from schema nodes before a model se
 Tool titles and annotations are outside the release envelope: the host checks that a token a
 tool title names is one the call touches before it trusts the title.
 
-**Chips.** From every typed value of the call: amounts with their token (`units`: the exact base
-units, when known), then tokens the host vouches for, contracts some package names and the
+**Chips.** From every typed value of the call: amounts with their token and their exact quantity
+where known (`units` in base units, `whole` in whole tokens; two amounts are one chip only when
+both are equal), then tokens the host vouches for, contracts some package names and the
 person's wallets, each once. Only resolved values are chips: never the called contract, the
 Solana account read or its program, an unknown address, an unknown symbol or an unnamed wallet.
-Solana keys compare exactly, EVM addresses in any case. The host adds the chain.
+Solana keys compare exactly, EVM addresses in any case (chips carry them in lower case). The
+host adds the chain.
 
 **1.1 keys.** Any key above (`[package] onchain`; `name`, `icon`, `token`, `account`, `amounts`
 on `[onchain]`, even `account = false` or `amounts = {}`; a read's title; a 1.1 placeholder in a
