@@ -42,6 +42,8 @@ fn strip_unsupported_provider_schema_keywords(schema: &mut Value, is_root: bool)
             // OpenAI Responses strict-mode tool schemas support `minItems` /
             // `maxItems` for arrays, but reject `uniqueItems`.
             object.remove("uniqueItems");
+            // Display types for the host (CONTRACT.md §17), not the model.
+            object.remove("x-aomi");
             if is_root {
                 // OpenAI strict tool schemas and Anthropic tool schemas reject
                 // top-level composition. Runtime validators enforce these

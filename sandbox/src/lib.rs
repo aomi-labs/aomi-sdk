@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@1.0.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@1.x`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].
@@ -34,7 +34,7 @@ pub const WORLD: u32 = 1;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["1.0.0"];
+pub const SERVED: &[&str] = &["1.1.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;

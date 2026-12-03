@@ -166,7 +166,8 @@ impl Interface {
         }
         add_chains(&mut doc, &address, family)?;
         let text = doc.to_string() + &stub(label, &address, &writes, &proposals);
-        PackageManifest::parse(&text).map_err(|e| Refusal::new("manifest_invalid", e.message))?;
+        PackageManifest::parse_in(&text, &|path| std::fs::read(package.join(path)).ok())
+            .map_err(|e| Refusal::new("manifest_invalid", e.message))?;
 
         let path = format!("{dir}/{label}.json");
         let file = package.join(&path);

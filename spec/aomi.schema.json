@@ -294,6 +294,13 @@
             "null"
           ]
         },
+        "onchain": {
+          "description": "Path of a TOML file of more `[onchain.<label>]` sections, such as\n`onchain.toml`, read as if written here.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "skills": {
           "default": [],
           "items": {
@@ -325,11 +332,24 @@
       "additionalProperties": false,
       "description": "One `[onchain.<label>]`: a contract with `abi/<label>.json` or a program\nwith `idl/<label>.json`. An entry that is only an address, such as a token\nanother entry's `approval_spender` names, needs no interface file.",
       "properties": {
+        "account": {
+          "default": false,
+          "description": "Solana: a plain account the agent reads, such as a market; no IDL.",
+          "type": "boolean"
+        },
         "address": {
           "additionalProperties": {
             "type": "string"
           },
           "description": "The deployment on each chain, by chain name.",
+          "type": "object"
+        },
+        "amounts": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Integer arguments shown as amounts: each, or a read's\n`result.<output>`, to the token argument whose decimals it uses, or\n`native`. A binding applies to each write and read that has both.",
           "type": "object"
         },
         "approval_spender": {
@@ -352,6 +372,20 @@
           "description": "Money checks: per write, an argument or account (or the position of\nan unnamed argument) and what it must be.",
           "type": "object"
         },
+        "icon": {
+          "description": "Path of a monochrome SVG for the contract, checked as the package\nicon is; the package icon when unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The contract's name in titles and chips, at most 32 characters, such\nas `\"Aave pool\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "native_value": {
           "default": [],
           "description": "The writes that may carry native value.",
@@ -365,8 +399,19 @@
             "type": "string"
           },
           "default": {},
-          "description": "The title a person sees for each write, a few words such as\n`\"Supply {asset}\"`. `{arg}` names a token-address argument and shows\nas the token's symbol from a curated list; when it cannot, the title\nis the words before the first `{`. Unset, the title is the package\nand the function.",
+          "description": "The title a person sees for a write or a read (Solana: an account\ntype the program owns), a few words such as `\"Supply {amount}\n{asset}\"` (CONTRACT.md §17). Unset, a write's title is the package\nand the function.",
           "type": "object"
+        },
+        "token": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/TokenEntry"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The entry is a token: `\"aomi/tokens\"`, whose release names it, or\nits own facts when the package's protocol issues it."
         },
         "verify": {
           "description": "A builtin evaluator for calls `check` cannot cover:\n`builtin/evm/<protocol>` or `builtin/svm/<protocol>`.",
@@ -388,6 +433,25 @@
         "address"
       ],
       "type": "object"
+    },
+    "Decimals": {
+      "anyOf": [
+        {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "additionalProperties": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "object"
+        }
+      ]
     },
     "Expect": {
       "anyOf": [
@@ -482,6 +546,48 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "OwnToken": {
+      "additionalProperties": false,
+      "description": "A token the package's protocol issues.",
+      "properties": {
+        "decimals": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Decimals"
+            }
+          ],
+          "description": "One number, or one per chain of `address`. The descriptor always\nhas them per chain."
+        },
+        "icon": {
+          "description": "Path of a monochrome SVG, checked as the package icon is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "At most 40 characters: `Aave USDC`.",
+          "type": "string"
+        },
+        "symbol": {
+          "description": "The ticker, at most 16 characters without spaces: `aUSDC`.",
+          "type": "string"
+        },
+        "underlying": {
+          "description": "The `[onchain]` label of the token it is a receipt for (aUSDC:\n`usdc`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "symbol",
+        "name",
+        "decimals"
+      ],
       "type": "object"
     },
     "Pace": {
@@ -852,6 +958,18 @@
       },
       "type": "object"
     },
+    "TokenEntry": {
+      "anyOf": [
+        {
+          "description": "`\"aomi/tokens\"`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/OwnToken"
+        }
+      ],
+      "description": "What `token` says about an `[onchain]` entry."
+    },
     "TokenOwner": {
       "additionalProperties": false,
       "properties": {
@@ -893,6 +1011,18 @@
       "additionalProperties": false,
       "description": "What `describe()` does not say about a tool.",
       "properties": {
+        "group": {
+          "description": "The argument that alone may differ between calls the host folds\ninto one row.",
+          "type": "string"
+        },
+        "icon": {
+          "description": "Path of a monochrome SVG for the tool's rows; the package icon when\nunset.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The title a person sees for a call, a few words such as `\"Swap\n{amount_in} {token_in} for {token_out}\"` (CONTRACT.md §17). Display\nonly: the sandbox ignores it.",
+          "type": "string"
+        },
         "writes": {
           "description": "Places orders or changes state off-chain. Read-only agents refuse it\nand cannot list its package; with network hosts, they need an\nexplicit `writes = false` (unset is unclassified).",
           "type": "boolean"

@@ -1,6 +1,7 @@
 //! `aomi_sdk::onchain!()`: typed calls for the contracts a package's
 //! `[onchain]` sections describe, read from the `generated/descriptor.json`
-//! that `aomi build gen` writes.
+//! that `aomi build gen` writes. `#[aomi_sdk::fields]`: display types on a
+//! tool's argument or result fields, as the `x-aomi` schema keyword.
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +28,88 @@ pub fn onchain(input: TokenStream) -> TokenStream {
             .to_compile_error()
             .into(),
     }
+}
+
+/// Types the fields of a tool's arguments or result for titles and chips
+/// (sdk/wit/CONTRACT.md §17): each `#[aomi(..)]` field attribute becomes
+/// `#[schemars(extend("x-aomi" = ..))]`, so put it above
+/// `#[derive(JsonSchema)]`.
+///
+/// - `#[aomi(chain)]`: a chain id or name.
+/// - `#[aomi(token)]`, `#[aomi(token = "<chain field>")]`: a token address,
+///   mint or symbol, on that field's chain.
+/// - `#[aomi(amount = "<token field>")]`: an amount in whole tokens
+///   (`"0.46"`); `amount_raw` for base units. `"native"` for the chain's coin.
+/// - `#[aomi(wallet)]`: a wallet address.
+///
+/// The release check checks each against the fields it names.
+#[proc_macro_attribute]
+pub fn fields(attr: TokenStream, item: TokenStream) -> TokenStream {
+    if !attr.is_empty() {
+        let message = "#[aomi_sdk::fields] takes no arguments";
+        return syn::Error::new(Span::call_site(), message)
+            .to_compile_error()
+            .into();
+    }
+    let mut input = syn::parse_macro_input!(item as syn::DeriveInput);
+    match annotate(&mut input) {
+        Ok(()) => quote!(#input).into(),
+        Err(error) => error.to_compile_error().into(),
+    }
+}
+
+fn annotate(input: &mut syn::DeriveInput) -> syn::Result<()> {
+    let syn::Data::Struct(data) = &mut input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "#[aomi_sdk::fields] goes on a struct with named fields",
+        ));
+    };
+    for field in data.fields.iter_mut() {
+        let mut annotated = false;
+        let mut kept = Vec::new();
+        for attr in std::mem::take(&mut field.attrs) {
+            if !attr.path().is_ident("aomi") {
+                kept.push(attr);
+                continue;
+            }
+            if annotated {
+                return Err(syn::Error::new_spanned(attr, "one #[aomi(..)] per field"));
+            }
+            annotated = true;
+            let value = x_aomi(&attr)?;
+            kept.push(syn::parse_quote!(#[schemars(extend("x-aomi" = #value))]));
+        }
+        field.attrs = kept;
+    }
+    Ok(())
+}
+
+/// The `x-aomi` value of one `#[aomi(..)]`, as `json!` tokens.
+fn x_aomi(attr: &syn::Attribute) -> syn::Result<Tokens> {
+    let mut value = None;
+    attr.parse_nested_meta(|meta| {
+        if value.is_some() {
+            return Err(meta.error("one of chain, wallet, token, amount or amount_raw"));
+        }
+        let key = meta.path.get_ident().map(ToString::to_string).unwrap_or_default();
+        value = Some(match key.as_str() {
+            "chain" | "wallet" | "token" if meta.input.is_empty() || meta.input.peek(syn::Token![,]) => {
+                quote!(#key)
+            }
+            "token" | "amount" | "amount_raw" => {
+                let field: syn::LitStr = meta.value()?.parse()?;
+                quote!({ #key: #field })
+            }
+            _ => {
+                return Err(meta.error(
+                    "expected chain, wallet, token, token = \"<chain field>\", amount = \"<token field>\" or amount_raw = \"<token field>\"",
+                ));
+            }
+        });
+        Ok(())
+    })?;
+    value.ok_or_else(|| syn::Error::new_spanned(attr, "#[aomi(..)] is empty"))
 }
 
 fn expand(folder: &str) -> Result<Tokens, String> {

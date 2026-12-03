@@ -5,6 +5,8 @@
 //!   rows) and its checks; evaluating a transaction is the host's.
 //! - [`tool_schema`]: the tool parameter schema grammar model providers accept.
 //! - [`vocabulary`]: the chain and tag words an `aomi.toml` may use.
+//! - [`display`]: the title templates and chips of contract calls and tool
+//!   calls, rendered for the host (CONTRACT.md §17).
 //! - With the default `release` feature, the package and root `aomi.toml`
 //!   validators, the deterministic release bundle and the release check
 //!   (CONTRACT.md §8–§9, GUARDS.md A2). The Manager checks an upload with
@@ -23,6 +25,8 @@ pub mod vocabulary;
 mod agent;
 #[cfg(feature = "release")]
 mod bundle;
+#[cfg(feature = "release")]
+pub mod display;
 #[cfg(feature = "release")]
 mod icon;
 #[cfg(feature = "release")]
@@ -59,8 +63,8 @@ pub use bundle::{
 pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot};
 #[cfg(feature = "release")]
 pub use onchain::{
-    Approvals, Check, Contract, Deployment, Descriptor, Expect, Position, TokenOwner, Tokens,
-    Write, is_address,
+    Approvals, Check, Contract, Decimals, Deployment, Descriptor, Expect, OwnToken, Position,
+    TOKEN_REGISTRY, TokenEntry, TokenOwner, Tokens, Write, is_address,
 };
 #[cfg(feature = "release")]
 pub use provenance::{BUNDLE_FORMAT, BuiltBy, PROVENANCE, Provenance};

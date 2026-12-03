@@ -24,6 +24,16 @@ fn core(args: &[&str]) -> (Value, bool) {
     (value, out.status.success())
 }
 
+/// `core`, without the `untitled` list `check` adds beside the release
+/// (the server's publish answer has none).
+fn checked(args: &[&str]) -> (Value, bool) {
+    let (mut value, ok) = core(args);
+    if let Some(object) = value.as_object_mut() {
+        object.remove("untitled");
+    }
+    (value, ok)
+}
+
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(FIXTURES).join(name)).unwrap()
 }
@@ -140,7 +150,7 @@ async fn check_matches_server_publish_validation() {
         std::fs::write(&file, &tar).unwrap();
 
         let server = manager_publish(&tar).await;
-        let (local, ok) = core(&["check", path(&file)]);
+        let (local, ok) = checked(&["check", path(&file)]);
         assert_eq!(local, server, "{case}");
         assert_eq!(ok, server.get("release").is_some(), "{case}");
     }
@@ -151,6 +161,9 @@ async fn check_matches_server_publish_validation() {
     std::fs::write(&component, &wasm).unwrap();
     let (local, ok) = core(&["check", path(package.path()), "--wasm", path(&component)]);
     assert!(ok, "{local}");
+    // Beside the release, what a person would see untitled.
+    assert_eq!(local["untitled"], json!(["[tools.price] title"]), "{local}");
+    let local = json!({ "release": local["release"] });
     let tar = upload(&[
         ("aomi.toml", hello().as_bytes()),
         ("package.wasm", &wasm),
@@ -176,7 +189,7 @@ async fn check_matches_server_publish_validation() {
     assert_eq!(server["error"]["code"], "provenance_invalid", "{server}");
     std::fs::write(dir.path().join("upload.tar"), &tar).unwrap();
     assert_eq!(
-        core(&["check", path(&dir.path().join("upload.tar"))]).0,
+        checked(&["check", path(&dir.path().join("upload.tar"))]).0,
         server
     );
     // ...and keeps that release for `--packages-dir`.
@@ -640,6 +653,26 @@ fn doctor_reports_the_servers_checks_without_building() {
         [("warn", "packages/hello"), ("error", "packages/broken")],
         "{report}"
     );
+}
+
+#[test]
+fn doctor_warns_about_untitled_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let abi = r#"[{"type":"function","name":"supply","stateMutability":"nonpayable","inputs":[{"name":"asset","type":"address"}],"outputs":[]}]"#;
+    let toml = "[package]\nname = \"lend\"\ndescription = \"Lend.\"\nversion = \"1.0.0\"\nengine = \"^1.0\"\n[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }\nwrite = [\"supply\"]\n";
+    let package = dir.path().join("lend");
+    std::fs::create_dir_all(package.join("abi")).unwrap();
+    std::fs::write(package.join("abi/pool.json"), abi).unwrap();
+    std::fs::write(package.join("aomi.toml"), toml).unwrap();
+    let (report, _) = core(&["doctor", path(&package)]);
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(
+        report["findings"],
+        json!([{ "level": "warn", "subject": ".", "message": "no title: [onchain.pool] write supply" }])
+    );
+    let titled = format!("{toml}[onchain.pool.title]\nsupply = \"Supply {{asset}}\"\n");
+    std::fs::write(package.join("aomi.toml"), titled).unwrap();
+    assert_eq!(core(&["doctor", path(&package)]).0["findings"], json!([]));
 }
 
 /// An instructions-only package, like `aomi/erc20`: it checks and packs with

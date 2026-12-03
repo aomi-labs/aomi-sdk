@@ -17,14 +17,16 @@ Commands: `check`, `test`, `pack`, `manifest`, `init`, `new package|agent`, `too
 
 ```json
 {"build_core":"8.0.0","build_core_rev":"36f7305…","bundle_format":1,
- "interfaces":["aomi:package/chain@1.0.0","aomi:package/types@1.0.0"],"sdk":"8.0.0"}
+ "interfaces":["aomi:package/chain@1.1.0","aomi:package/types@1.1.0"],"sdk":"8.0.0"}
 ```
 
 `sdk` is the version `aomi_sdk::package!` marked the component with (absent for a text-only
 package or a component built before the mark); `build_core_rev` is `AOMI_BUILD_CORE_REV` at this
 binary's build time, when set. `check` holds a bundle's `provenance.json` to its component
-(`provenance_invalid`) and prints `{"release": …}` with `version`, `engine`, `contract` and
-`provenance`; `pack` prints `package`, `version`, `engine`, `digest`, `size` and `provenance`;
+(`provenance_invalid`) and prints `{"release": …, "untitled": […]}`: the release with `version`,
+`engine`, `contract` and `provenance`, and what a person would see without a title (each model
+tool without `[tools.<name>] title`, each `[onchain]` write without one, each read a skill names
+without one; `sdk/wit/CONTRACT.md` §17). `doctor` warns about the untitled writes and reads; `pack` prints `package`, `version`, `engine`, `digest`, `size` and `provenance`;
 the `test` report carries `version`, `engine` and `provenance` too. A bundle with `world = 1` or
 `contract = 1` (stored before versioning) still opens; packing and checking refuse both.
 

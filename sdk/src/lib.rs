@@ -1,7 +1,7 @@
 //! # aomi-sdk
 //!
 //! The guest SDK for Aomi packages. A package is a WebAssembly component for
-//! the `aomi:package@1.0.0` world (contract version 1), built for
+//! the `aomi:package@1.1.0` world (contract version 1), built for
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
@@ -74,7 +74,7 @@ pub mod log {
 }
 pub use ctx::Continuation;
 pub use outcome::Outcome;
-pub use tool::Tool;
+pub use tool::{Tool, result_schema};
 pub use types::{Chain, Erc191Domain, SignRequest, SvmMessageDomain, Wallet, WalletKind};
 
 // The contract's types under the names packages use. Each is the WIT record
@@ -111,7 +111,7 @@ pub mod alloy {
     pub use alloy_sol_types as sol_types;
 }
 
-pub use aomi_sdk_macros::onchain;
+pub use aomi_sdk_macros::{fields, onchain};
 
 /// The `aomi:package` major this SDK implements; `describe()` reports it
 /// as the manifest's `contract`. `[package] engine` in `aomi.toml` is the
