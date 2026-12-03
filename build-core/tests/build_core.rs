@@ -24,12 +24,13 @@ fn core(args: &[&str]) -> (Value, bool) {
     (value, out.status.success())
 }
 
-/// `core`, without the `untitled` list `check` adds beside the release
-/// (the server's publish answer has none).
+/// `core`, without the `untitled` list and `coverage` line `check` adds
+/// beside the release (the server's publish answer has neither).
 fn checked(args: &[&str]) -> (Value, bool) {
     let (mut value, ok) = core(args);
     if let Some(object) = value.as_object_mut() {
         object.remove("untitled");
+        object.remove("coverage");
     }
     (value, ok)
 }
@@ -163,6 +164,10 @@ async fn check_matches_server_publish_validation() {
     assert!(ok, "{local}");
     // Beside the release, what a person would see untitled.
     assert_eq!(local["untitled"], json!(["[tools.price] title"]), "{local}");
+    assert_eq!(
+        local["coverage"], "no title: [tools.price] title",
+        "{local}"
+    );
     let local = json!({ "release": local["release"] });
     let tar = upload(&[
         ("aomi.toml", hello().as_bytes()),
@@ -1387,13 +1392,11 @@ fn check_needs_the_registry_for_token_entries() {
         "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"USDC\", name = \"Mine\", decimals = 6 }\n",
     );
     let (refused, ok) = core(&["check", path(coin.path())]);
-    assert!(
-        !ok && refused["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("--tokens"),
-        "{refused}"
-    );
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(!ok, "{refused}");
+    for says in ["none was given", "Build API", "offline, pass --tokens"] {
+        assert!(message.contains(says), "{says}: {message}");
+    }
     let (refused, ok) = core(&["check", path(coin.path()), "--tokens", path(tokens.path())]);
     assert!(
         !ok && refused["error"]["message"]
@@ -1424,6 +1427,8 @@ fn check_needs_the_registry_for_token_entries() {
         path(tokens.path()),
     ]);
     assert!(ok, "{checked}");
+    assert_eq!(checked["untitled"], json!([]), "{checked}");
+    assert_eq!(checked["coverage"], "all titled", "{checked}");
     let plain = package("plain", "");
     let (checked, ok) = core(&["check", path(plain.path())]);
     assert!(ok, "{checked}");
