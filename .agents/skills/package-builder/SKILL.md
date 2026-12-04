@@ -90,9 +90,10 @@ Run from the project root. `--package <name>` names a package of the root
    `aomi build pack --out <dir>` keeps the bundles.
 7. Titles (`sdk/wit/CONTRACT.md` §17; needs `engine = "^1.1"`): every
    model tool, every `[onchain]` write and every read a skill names gets a
-   title a person sees in the trace. `aomi-build-core check <package>`
-   (bundled with the CLI) lists the gaps in `untitled` (doctor warns about
-   writes and reads); done when it prints `untitled: []`.
+   title a person sees in the trace. `aomi build pack --package <name> --out
+   dist`, then `aomi build check dist/<name>.tar --json` lists the gaps in
+   `untitled` (doctor warns about writes and reads); done when `untitled` is
+   `[]`.
    - `[onchain.<label>.title] supply = "Supply {amount} {asset}"`, reads too
      (`getReserveData = "Check {asset} reserve"`; Solana: account types). One
      line starting with a letter or digit, at most 48 wide: characters, each
@@ -120,8 +121,8 @@ Run from the project root. `--package <name>` names a package of the root
    - Name contracts (`name = "Aave pool"`, one label per address), mark plain
      Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
      ones, from Aomi's `aomi/tokens` registry package; ask Aomi to add a
-     missing one; `aomi-build-core check` needs `--tokens <aomi/tokens folder>`
-     whenever there are token entries) or `token = { symbol, name, decimals, icon }`
+     missing one; with token entries `aomi build check` reads the live
+     registry from Build with the builder key, or `--tokens <aomi/tokens folder>`) or `token = { symbol, name, decimals, icon }`
      (the protocol's own; ASCII symbol, neither symbol nor name reading as a
      registry ticker, name or native coin). Icons: monochrome static SVG
      shapes (`mask`/`clip-path` only `url(#id)`), token icons at most 8 KB;

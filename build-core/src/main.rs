@@ -311,15 +311,21 @@ fn open(path: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
     })
 }
 
+/// Whether `folder` holds a Rust crate: a `Cargo.toml` with a `[package]`
+/// table. A virtual workspace manifest defines no crate.
+pub(crate) fn is_crate(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|manifest| manifest.contains_key("package"))
+}
+
 /// Packs the package at `folder` with its component: `wasm`, else
-/// `folder/package.wasm`. A Rust package (a `Cargo.toml`) with neither is
-/// refused: packed text-only, it would list none of its tools, and `check`
-/// would read every one of them titled.
+/// `folder/package.wasm`. A Rust package (a crate `Cargo.toml`) with neither
+/// is refused: packed text-only, it would list none of its tools, and
+/// `check` would read every one of them titled.
 pub(crate) fn pack(folder: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
-    if wasm.is_none()
-        && folder.join("Cargo.toml").is_file()
-        && !folder.join("package.wasm").exists()
-    {
+    if wasm.is_none() && is_crate(folder) && !folder.join("package.wasm").exists() {
         return Err(Refusal::new(
             "component_missing",
             format!(
