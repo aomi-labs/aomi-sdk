@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `aomi build tool add` (`aomi-build-core`) and `aomi-openapi` wrote
+  `aomi-sdk = "8"` (and `aomi-progenitor-client = "0.14"`) into a package
+  outside a workspace that declares them. Neither is on crates.io at those
+  versions, so the package did not resolve. They now write
+  `{ git = "https://github.com/aomi-labs/aomi-sdk", rev = "<commit>" }`, the
+  commit the binary was built from (`build.rs`: `AOMI_SDK_GIT_REV`, else
+  `git rev-parse HEAD`, else `.cargo_vcs_info.json`). `SDK_ON_CRATES_IO`
+  switches both back to registry versions once 8.x is published.
+- Docs: `aomi-openapi` is not on crates.io, so the 8.0.0 note below that says
+  `cargo install aomi-openapi` does not work. Install it with
+  `cargo install --locked --git https://github.com/aomi-labs/aomi-sdk --rev 6bbd16f855dca1c257696fed220833951246138d aomi-openapi`.
+  Builders outside this repository pin `aomi-sdk` to that git revision
+  (`sdk/README.md`).
+
 ## 8.0.0
 
 ### Changed (breaking)

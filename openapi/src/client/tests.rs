@@ -87,11 +87,60 @@ fn shared_run_writes_a_crate_and_wires_the_workspace() {
     assert!(cargo.contains("aomi-progenitor-client = { workspace = true }"));
     let root = std::fs::read_to_string(fx.path("Cargo.toml")).unwrap();
     assert!(root.contains("\"crates/clients/*\""));
-    assert!(root.contains("aomi-sdk = { version = \"8\", default-features = false }"));
-    assert!(root.contains(&format!(
-        "aomi-progenitor-client = \"{PROGENITOR_CLIENT_VERSION}\""
-    )));
-    assert!(!root.contains("git ="));
+    // Neither crate is on crates.io at these versions: both are pinned to
+    // the commit this binary was built from.
+    let rev = git_rev();
+    assert!(
+        root.contains(&format!(
+            "aomi-sdk = {{ git = \"{SDK_GIT}\", rev = \"{rev}\", default-features = false }}"
+        )),
+        "{root}"
+    );
+    assert!(
+        root.contains(&format!(
+            "aomi-progenitor-client = {{ git = \"{SDK_GIT}\", rev = \"{rev}\" }}"
+        )),
+        "{root}"
+    );
+}
+
+/// The commit `build.rs` found; tests run in a checkout, so there is one.
+fn git_rev() -> &'static str {
+    let Source::Git { rev } = Source::current() else {
+        panic!("SDK_ON_CRATES_IO is set");
+    };
+    assert_eq!(rev.len(), 40, "build.rs found no commit");
+    rev
+}
+
+#[test]
+fn registry_source_writes_versions() {
+    assert_eq!(Source::Registry.requirement(SDK_VERSION), "\"8\"");
+    assert_eq!(
+        Source::Registry.requirement(PROGENITOR_CLIENT_VERSION),
+        format!("\"{PROGENITOR_CLIENT_VERSION}\"")
+    );
+    assert_eq!(
+        Source::Git { rev: "" }.requirement(SDK_VERSION),
+        format!("{{ git = \"{SDK_GIT}\" }}")
+    );
+}
+
+/// `aomi build tool add` (build-core) writes the same requirement from the
+/// same build script and switch.
+#[test]
+fn build_core_pins_the_sdk_the_same_way() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |path: &str| std::fs::read_to_string(here.join(path)).unwrap();
+    assert_eq!(
+        read("build.rs"),
+        read("../build-core/build.rs"),
+        "openapi/build.rs and build-core/build.rs must stay identical"
+    );
+    let scaffold = read("../build-core/src/scaffold.rs");
+    let switch = format!("const SDK_ON_CRATES_IO: bool = {SDK_ON_CRATES_IO};");
+    assert!(scaffold.contains(&switch), "build-core lacks `{switch}`");
+    assert!(scaffold.contains(&format!("const SDK_GIT: &str = \"{SDK_GIT}\";")));
 }
 
 #[test]
@@ -167,18 +216,17 @@ fn manifest_edits_keep_authored_dependencies() {
 }
 
 #[test]
-fn a_package_outside_a_workspace_names_versions() {
+fn a_package_outside_a_workspace_pins_the_git_revision() {
     let text = "[package]\nname = \"p\"\n";
-    let out = ensure_deps(text, &DetectedDeps::default(), Deps::Versions).unwrap();
+    let out = ensure_deps(text, &DetectedDeps::default(), Deps::Pinned).unwrap();
+    let pin = format!("{{ git = \"{SDK_GIT}\", rev = \"{}\" }}", git_rev());
+    assert!(out.contains(&format!("aomi-sdk = {pin}")), "{out}");
     assert!(
-        out.contains(&format!("aomi-sdk = \"{SDK_VERSION}\"")),
+        out.contains(&format!("aomi-progenitor-client = {pin}")),
         "{out}"
     );
-    assert!(out.contains(&format!(
-        "aomi-progenitor-client = \"{PROGENITOR_CLIENT_VERSION}\""
-    )));
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(Deps::of(dir.path()), Deps::Versions);
+    assert_eq!(Deps::of(dir.path()), Deps::Pinned);
     std::fs::write(
         dir.path().join("Cargo.toml"),
         "[workspace]\n[workspace.dependencies]\naomi-sdk = \"8\"\n",

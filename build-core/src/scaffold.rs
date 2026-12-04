@@ -182,7 +182,9 @@ pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
             if !folder.join("Cargo.toml").exists() {
                 write(
                     &folder.join("Cargo.toml"),
-                    &CARGO.replace("{name}", &package),
+                    &CARGO
+                        .replace("{name}", &package)
+                        .replace("{sdk}", &sdk_requirement()),
                 )?;
             }
             format!("//! {package}: TODO: what its tools do.\n{stub}\naomi_sdk::package!({ty});\n")
@@ -231,11 +233,31 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-aomi-sdk = "8"
+aomi-sdk = {sdk}
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 "#;
+
+/// Where a new package takes `aomi-sdk` from. aomi-sdk 8 is not on crates.io
+/// (the newest there is 7.0.0), so a package pins the git revision this
+/// binary was built from (`build.rs`). Set this to `true` once 8.x is
+/// published to write `aomi-sdk = "8"` instead; `aomi-openapi` has the same
+/// switch in `openapi/src/client/mod.rs`.
+const SDK_ON_CRATES_IO: bool = false;
+const SDK_GIT: &str = "https://github.com/aomi-labs/aomi-sdk";
+
+/// The `aomi-sdk` requirement a new package's `Cargo.toml` names.
+fn sdk_requirement() -> String {
+    let rev = env!("AOMI_SDK_GIT_REV");
+    if SDK_ON_CRATES_IO {
+        format!("\"{}\"", env!("CARGO_PKG_VERSION_MAJOR"))
+    } else if rev.is_empty() {
+        format!("{{ git = \"{SDK_GIT}\" }}")
+    } else {
+        format!("{{ git = \"{SDK_GIT}\", rev = \"{rev}\" }}")
+    }
+}
 
 const TOOL: &str = r#"
 #[derive(serde::Deserialize, schemars::JsonSchema)]

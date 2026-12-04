@@ -12,7 +12,7 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 ## What lives here
 
 - `sdk`: the `aomi-sdk` crate (the `Tool` trait, `package!`, `http`, `secrets`, `testing`) and its WIT in `sdk/wit`
-- `openapi`: the `aomi-openapi` CLI (`cargo install aomi-openapi`), which generates clients and tools from OpenAPI specs. See [`docs/aomi-openapi.md`](./docs/aomi-openapi.md)
+- `openapi`: the `aomi-openapi` CLI, which generates clients and tools from OpenAPI specs. See [`docs/aomi-openapi.md`](./docs/aomi-openapi.md)
 - `spec`, `sandbox`, `idl`: `aomi-spec` (the rules a package is judged by), `aomi-sandbox` (the runtime that runs it) and `aomi-idl`
 - `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, pack, onchain, doctor)
 - `macros`: `aomi_sdk::onchain!()`, typed calls from a package's `[onchain]` descriptor
@@ -27,6 +27,15 @@ The runtime and loader are not in this repository.
 
 The `aomi` CLI (npm) runs the loop; the `package-builder` coding-assistant skill in
 `.agents/skills/package-builder` walks a coding agent through it.
+
+```bash
+npm install -g @aomi-labs/cli@2.0.1   # or @next; npm's `latest` is still 0.2.0, which has no `aomi build`
+rustup target add wasm32-wasip2       # Rust packages; aomi-sdk 8 needs Rust 1.98
+```
+
+aomi-sdk 8 is not on crates.io yet (the newest there is 7.0.0), so a package
+outside this repository pins a git revision of it; see
+[`sdk/README.md`](./sdk/README.md#a-package).
 
 ```bash
 aomi build init my-project --publisher my-org   # root aomi.toml, aomi.schema.json, packages/my-project

@@ -17,7 +17,7 @@ themselves live in the packages repository.
   `aomi-openapi gen-client` and the runtime its clients use; `progenitor-client/fixture`
   proves generated clients compile.
 - `sdk/examples`: two example packages.
-- `examples`: the docs examples (projects with a root aomi.toml); their Rust packages are workspace members, `aomi-sdk = "8"` patched to `sdk/`. Change them together with the docs pages that show them.
+- `examples`: the docs examples (projects with a root aomi.toml); their Rust packages are workspace members, `aomi-sdk = "8"` patched to `sdk/`. That requirement resolves only inside this repo (8 is not on crates.io): docs for builders outside it give the git pin from `sdk/README.md`, and `aomi build tool add` / `aomi-openapi` write the git revision they were built from (`build.rs`; switch `SDK_ON_CRATES_IO`). Change them together with the docs pages that show them.
 - `docs/`: package layout and the `aomi-openapi` guide.
 
 ## Rules

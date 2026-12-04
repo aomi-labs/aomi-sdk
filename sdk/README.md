@@ -16,11 +16,17 @@ A package crate is a `cdylib` with an `aomi.toml` beside its `Cargo.toml`:
 crate-type = ["cdylib"]
 
 [dependencies]
-aomi-sdk = "8"
+aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "6bbd16f855dca1c257696fed220833951246138d" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
+
+aomi-sdk 8 is not on crates.io yet (the newest there is 7.0.0), so `aomi-sdk = "8"` does not
+resolve: pin a git revision. This one is the revision Aomi's runtime and its own packages
+(`aomi-labs/packages`) use; `aomi build tool add` writes the revision its `aomi-build-core` was
+built from. Add `features = ["evm"]` for typed EVM calls (`onchain!()`) or `["svm"]` for Solana.
+Once 8.x is on crates.io, `aomi-sdk = "8"` works.
 
 ```rust
 use aomi_sdk::{Ctx, Outcome, Result, Tool, http};
@@ -120,7 +126,7 @@ With feature `testing` in the package's dev-dependencies, a case is one line:
 
 ```toml
 [dev-dependencies]
-aomi-sdk = { version = "8", features = ["testing"] }
+aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "6bbd16f855dca1c257696fed220833951246138d", features = ["testing"] }
 ```
 
 ```rust

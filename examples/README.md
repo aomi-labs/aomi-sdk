@@ -18,7 +18,11 @@ cargo test -p evm-lend                      # the same fixtures natively (aomi_s
 ```
 
 In this repository the two Rust packages are workspace members. Their `Cargo.toml` says
-`aomi-sdk = "8"`, as a builder's does; the root `[patch.crates-io]` points that at `sdk/`.
+`aomi-sdk = { version = "8", … }`, which resolves here only through the root `[patch.crates-io]`
+(pointing it at `sdk/`): aomi-sdk 8 is not on crates.io yet. Copied out of this repository, a
+package needs the git revision instead, as in [`sdk/README.md`](../sdk/README.md#a-package):
+`aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "6bbd16f855dca1c257696fed220833951246138d", features = ["evm"] }`
+(`["svm"]` for `solana-stake`; add `"testing"` in `[dev-dependencies]`).
 `scripts/examples.sh` is what CI runs: doctor on each project, the committed
 `generated/descriptor.json` is current, and every fixture case passes in the sandbox with this
 checkout's `aomi-build-core`.

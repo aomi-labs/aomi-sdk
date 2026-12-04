@@ -967,7 +967,22 @@ fn tool_add_writes_a_listed_stub() {
     let (added, ok) = core(&["tool", "add", "price", "--package", path(&package)]);
     assert!(ok, "{added}");
     let cargo = std::fs::read_to_string(package.join("Cargo.toml")).unwrap();
-    assert!(cargo.contains("name = \"prices\"") && cargo.contains("aomi-sdk = \"8\""));
+    assert!(cargo.contains("name = \"prices\""), "{cargo}");
+    // aomi-sdk 8 is not on crates.io: the package pins the commit this
+    // binary was built from, which the test build knows from its checkout.
+    let rev = env!("AOMI_SDK_GIT_REV");
+    assert_eq!(rev.len(), 40, "build.rs found no commit");
+    assert!(
+        cargo.contains(&format!(
+            "aomi-sdk = {{ git = \"https://github.com/aomi-labs/aomi-sdk\", rev = \"{rev}\" }}"
+        )),
+        "{cargo}"
+    );
+    let parsed: toml::Table = cargo.parse().unwrap();
+    assert_eq!(
+        parsed["dependencies"]["aomi-sdk"]["rev"].as_str(),
+        Some(rev)
+    );
     assert!(core(&["tool", "add", "quote_fee", "--package", path(&package)]).1);
     let lib = std::fs::read_to_string(package.join("src/lib.rs")).unwrap();
     assert!(
