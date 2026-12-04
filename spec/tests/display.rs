@@ -261,6 +261,73 @@ fn a_write_renders_its_title_and_chips() {
     );
 }
 
+/// The host's lookup, recording each token it vouches for.
+#[derive(Default)]
+struct Recording(std::cell::RefCell<Vec<String>>);
+
+impl Lookup for Recording {
+    fn chain_name(&self, chain: &str) -> Option<String> {
+        Host.chain_name(chain)
+    }
+    fn wallet(&self, chain: &str, address: &str) -> Option<String> {
+        Host.wallet(chain, address)
+    }
+    fn token(&self, chain: &str, address: &str) -> Option<Token> {
+        self.0.borrow_mut().push(address.to_owned());
+        Host.token(chain, address)
+    }
+    fn token_by_symbol(&self, chain: &str, symbol: &str) -> Option<(String, Token)> {
+        Host.token_by_symbol(chain, symbol)
+    }
+    fn native(&self, chain: &str) -> Option<Token> {
+        Host.native(chain)
+    }
+    fn contract(&self, chain: &str, address: &str) -> Option<String> {
+        Host.contract(chain, address)
+    }
+    fn decimals(&self, chain: &str, address: &str) -> Option<u8> {
+        Host.decimals(chain, address)
+    }
+}
+
+/// A signing review's heading is the title alone: it renders no chips, so
+/// it never looks up a token the title does not show. The host counts the
+/// tokens it looked up as shown, and a chip's token would vouch for a
+/// literal title (`Supply USDC` over an unrelated asset).
+#[test]
+fn a_review_heading_resolves_no_chip_tokens() {
+    let text = format!("{HEAD}{POOL}").replace(
+        "supply = \"Supply {amount} {asset}\"",
+        "supply = \"Supply USDC\"",
+    );
+    let bundle = pack(&[("aomi.toml", &text)]).unwrap_or_else(|e| panic!("{}", e.message));
+    let data = calldata(
+        "supply(address,uint256,address,uint16)",
+        vec![
+            address(BASE_USDC),
+            uint(1_500_000, 256),
+            address(WALLET),
+            uint(0, 16),
+        ],
+    );
+    let review = Recording::default();
+    let heading = (bundle.descriptor().unwrap())
+        .review("aave", "pool", "base", &data, "0", WALLET, &review)
+        .unwrap();
+    assert!(
+        heading.starts_with("Supply USDC\npool.supply("),
+        "{heading}"
+    );
+    assert!(review.0.borrow().is_empty(), "{:?}", review.0.borrow());
+    // The trace row's chips do look the token up.
+    let row = Recording::default();
+    let pool = &bundle.descriptor().unwrap().contracts["pool"];
+    let shown = pool.display_call("base", &data, None, &row).unwrap();
+    assert_eq!(shown.title.as_deref(), Some("Supply USDC"));
+    assert!(!shown.chips.is_empty());
+    assert!(row.0.borrow().iter().any(|a| a == BASE_USDC));
+}
+
 /// A router whose ABI names two arguments alike and returns unnamed outputs.
 const ROUTER_ABI: &str = r#"[
   { "type": "function", "name": "pay", "stateMutability": "nonpayable", "outputs": [],
