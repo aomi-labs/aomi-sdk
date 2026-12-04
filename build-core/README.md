@@ -28,11 +28,17 @@ binary's build time, when set. `check` holds a bundle's `provenance.json` to its
 tool without `[tools.<name>] title`, each `[onchain]` write without one, each read a skill names
 without one; `sdk/wit/CONTRACT.md` §17), with `coverage` the same as one line to print in text
 mode: `all titled` or `no title: <entries>`. Token entries need the `aomi/tokens` registry:
-`aomi build` fetches it from the Build API; offline, pass `--tokens <folder or bundle>`. `doctor` warns about the untitled writes and reads; `pack` prints `package`, `version`, `engine`, `digest`, `size` and `provenance`;
+`aomi build` fetches it from the Build API; offline, pass `--tokens <folder or bundle>`, which
+must list at least one token deployment. A maintainer of `aomi/tokens` checks a candidate
+registry against itself, as publish does (the server exempts `aomi/tokens` by publisher):
+`check <registry> --tokens <registry>`; checked against the live registry, a changed row is
+refused. Coverage counts every tool the component lists, so a Rust package (a `Cargo.toml`)
+needs its component: `check`, `pack` and `test` refuse a Rust folder without `--wasm` or
+`package.wasm` (`component_missing`) rather than pack it text-only. `doctor` warns about the untitled writes and reads; `pack` prints `package`, `version`, `engine`, `digest`, `size` and `provenance`;
 the `test` report carries `version`, `engine` and `provenance` too. A bundle with `world = 1` or
 `contract = 1` (stored before versioning) still opens; packing and checking refuse both.
 
-`test <folder> [--wasm <component>] [--case <stem>]…` packs and checks the package as `check`
+`test <folder> [--wasm <component>] [--case <stem>]… [--tokens <path>]` packs and checks the package as `check`
 does, then runs each `fixtures/<case>.json` (the format in `aomi_sdk::fixture`; a file without
 `tool` and `expect` is not a case) on the component in the sandbox. During the initial package check, guest HTTP requests are refused before DNS,
 including when the package has zero cases. During each case, HTTP goes to a local mock

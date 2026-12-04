@@ -271,7 +271,7 @@ impl Command {
             Self::Tool(ToolCommand::Add { name, package }) => scaffold::tool_add(&package, &name),
             Self::Gen { package } => generate::run(&package),
             Self::Pack { folder, wasm, out } => {
-                let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
+                let bundle = pack(&folder, wasm.as_deref())?;
                 std::fs::write(&out, bundle.bytes()).map_err(|e| Refusal::io(&out, e))?;
                 let manifest = bundle.manifest();
                 Ok(json!({
@@ -306,9 +306,30 @@ impl Command {
 /// A package folder, packed first, or a bundle file.
 fn open(path: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
     Ok(match path.is_dir() {
-        true => Bundle::pack(path, wasm, &EvaluatorIds, &built_by())?,
+        true => pack(path, wasm)?,
         false => Bundle::from_tar(&read(path)?, &EvaluatorIds)?,
     })
+}
+
+/// Packs the package at `folder` with its component: `wasm`, else
+/// `folder/package.wasm`. A Rust package (a `Cargo.toml`) with neither is
+/// refused: packed text-only, it would list none of its tools, and `check`
+/// would read every one of them titled.
+pub(crate) fn pack(folder: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
+    if wasm.is_none()
+        && folder.join("Cargo.toml").is_file()
+        && !folder.join("package.wasm").exists()
+    {
+        return Err(Refusal::new(
+            "component_missing",
+            format!(
+                "{} is a Rust package (Cargo.toml) with no component: build it with \
+                 `aomi build pack`, or pass --wasm <component>",
+                folder.display()
+            ),
+        ));
+    }
+    Ok(Bundle::pack(folder, wasm, &EvaluatorIds, &built_by())?)
 }
 
 /// What `bundle`'s token entries are held against: the `aomi/tokens`
@@ -325,7 +346,14 @@ pub(crate) fn token_registry(
             let registry = open(tokens, None)?;
             let descriptor = (registry.descriptor())
                 .ok_or_else(|| invalid(format!("{} has no [onchain] tokens", tokens.display())))?;
-            TokenRegistry::of(descriptor).map_err(invalid)
+            let registry = TokenRegistry::of(descriptor).map_err(invalid)?;
+            if registry.is_empty() {
+                return Err(invalid(format!(
+                    "{} has no token deployments: --tokens names the aomi/tokens registry",
+                    tokens.display()
+                )));
+            }
+            Ok(registry)
         }
         None if (bundle.descriptor().into_iter())
             .flat_map(|d| d.contracts.values())
