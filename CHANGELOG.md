@@ -1,5 +1,41 @@
 # Changelog
 
+## 8.1.0
+
+`aomi-sdk`, `aomi-sdk-macros`, `aomi-spec`, `aomi-sandbox` and `aomi-build-core`. The contract is
+`aomi:package@1.1.0` (`sdk/wit/CONTRACT.md` §16, §17): names, interfaces and tokens. No WIT
+function changed; components built for 1.0 link unchanged, and a manifest that uses a 1.1 key
+needs `engine = "^1.1"`. The model words every title; packages declare none.
+
+### Added
+
+- `[onchain.<label>]`: `name` (at most 32 characters), `icon` (a monochrome SVG, checked as the
+  package icon), `interface` (a shared or renamed `.json` ABI or IDL in the package; default
+  `abi/<label>.json`, `idl/<label>.json` on Solana) and `token` (`"aomi/tokens"` for a token
+  Aomi's registry names, or `{ symbol, name, decimals, icon?, underlying?, tags? }` for the
+  package's own; decimals one number or per chain; `tags` from `aomi_spec::TOKEN_TAGS`:
+  `usd-stable`, `policy`, `wrapped`, `bridged`).
+- `[package] onchain = "onchain.toml"`: more `[onchain]` sections in a file of the same schema,
+  merged; a label in both is refused. The release row's manifest holds the merged sections.
+- `[tools.<name>] icon`.
+- Token checks: `TokenRegistry::of(<aomi/tokens descriptor>)`, `Descriptor::check_tokens`,
+  `Bundle::check_tokens`; `Bundle::check` takes the registry (`aomi-build-core check --tokens`).
+  Under 1.1 no two `[onchain]` labels share an address.
+- Icons: every 1.1 icon is static SVG shapes (an element and attribute allowlist); token icons
+  at most 8 KB. The envelope's `onchain.icons` binds each contract and token icon's sha256.
+- A new release holds every Solana write's argument types to resolving, whatever the engine.
+
+### Changed
+
+- `aomi_sandbox::SERVED = ["1.1.0"]`; the WIT package is `aomi:package@1.1.0`.
+- A 1.1 key needs an engine no 1.0 host could run (`^1.0.1` is refused too).
+- `Descriptor::review(label, chain, data, value, wallet)` and `review_ix(label, accounts, data,
+  wallet)` return the decoded call only (no heading, no package name, no lookup); a Solana
+  instruction whose arguments do not decode shows their raw bytes.
+- 1.0's write titles (`[onchain.<label>.title]`) are read and ignored where a 1.0 host could run
+  the package, and in a stored 1.0 release's `descriptor.json`; under 1.1 they are refused.
+- `descriptor.json` carries `name`, `icon` and `token` when set.
+
 ## 8.0.0
 
 ### Changed (breaking)

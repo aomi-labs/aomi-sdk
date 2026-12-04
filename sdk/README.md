@@ -1,7 +1,7 @@
 # aomi-sdk
 
 The guest SDK for Aomi packages. A package is a WebAssembly component for the
-`aomi:package@1.0.0` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
+`aomi:package@1.1.0` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
 contract and its version rules in [`wit/CONTRACT.md`](wit/CONTRACT.md)), built for
 `wasm32-wasip2`. A package's `aomi.toml` names its own `version` and the `engine` range of
 `aomi:package` versions it works with. The backend runs each call on a fresh sandboxed
@@ -70,6 +70,23 @@ code. See the two examples:
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
+
+## Names and tokens
+
+The model words every title a person sees. `aomi.toml` names the package's contracts and tokens
+(`sdk/wit/CONTRACT.md` §17; `engine = "^1.1"`), which the host shows beside them:
+
+```toml
+[onchain.pool]
+name = "Aave pool"
+address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
+write = ["supply"]
+
+[onchain.ausdc]
+address = { base = "0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB" }
+interface = "abi/atoken.json"   # shared with other aTokens
+token = { symbol = "aUSDC", name = "Aave USDC", decimals = 6, tags = ["usd-stable"] }
+```
 
 ## Host imports and outcomes
 

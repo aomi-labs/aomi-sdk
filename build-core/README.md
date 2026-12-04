@@ -17,18 +17,25 @@ Commands: `check`, `test`, `pack`, `manifest`, `init`, `new package|agent`, `too
 
 ```json
 {"build_core":"8.0.0","build_core_rev":"36f7305…","bundle_format":1,
- "interfaces":["aomi:package/chain@1.0.0","aomi:package/types@1.0.0"],"sdk":"8.0.0"}
+ "interfaces":["aomi:package/chain@1.1.0","aomi:package/types@1.1.0"],"sdk":"8.0.0"}
 ```
 
 `sdk` is the version `aomi_sdk::package!` marked the component with (absent for a text-only
 package or a component built before the mark); `build_core_rev` is `AOMI_BUILD_CORE_REV` at this
 binary's build time, when set. `check` holds a bundle's `provenance.json` to its component
-(`provenance_invalid`) and prints `{"release": …}` with `version`, `engine`, `contract` and
-`provenance`; `pack` prints `package`, `version`, `engine`, `digest`, `size` and `provenance`;
+(`provenance_invalid`) and prints `{"release": …}`: the release with `version`, `engine`,
+`contract`, `provenance` and the tools its component lists. Token entries need the `aomi/tokens`
+registry: `aomi build` fetches it from the Build API; offline, pass `--tokens <folder or bundle>`,
+which must list at least one token deployment. A maintainer of `aomi/tokens` checks a candidate
+registry against itself, as publish does (the server exempts `aomi/tokens` by publisher):
+`check <registry> --tokens <registry>`; checked against the live registry, a changed row is
+refused. A Rust package (a `Cargo.toml`) needs its component: `check`, `pack` and `test` refuse a
+Rust folder without `--wasm` or `package.wasm` (`component_missing`) rather than pack it
+text-only, listing none of its tools. `pack` prints `package`, `version`, `engine`, `digest`, `size` and `provenance`;
 the `test` report carries `version`, `engine` and `provenance` too. A bundle with `world = 1` or
 `contract = 1` (stored before versioning) still opens; packing and checking refuse both.
 
-`test <folder> [--wasm <component>] [--case <stem>]…` packs and checks the package as `check`
+`test <folder> [--wasm <component>] [--case <stem>]… [--tokens <path>]` packs and checks the package as `check`
 does, then runs each `fixtures/<case>.json` (the format in `aomi_sdk::fixture`; a file without
 `tool` and `expect` is not a case) on the component in the sandbox. During the initial package check, guest HTTP requests are refused before DNS,
 including when the package has zero cases. During each case, HTTP goes to a local mock

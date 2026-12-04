@@ -25,6 +25,7 @@ use std::process::ExitCode;
 use aomi_sandbox::Sandbox;
 use aomi_spec::{
     BuiltBy, Bundle, EvaluatorIds, PackageManifest, Release, ReleaseRejection, RootManifest,
+    TokenRegistry,
 };
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -38,17 +39,25 @@ enum Command {
     /// packed first, or a bundle file, such as an existing release. Its
     /// guard ids name the publisher `local`. A folder keeps the release in
     /// `.aomi-release.json`, which a backend's `--packages-dir` runs it from.
+    /// A package with `[onchain]` token entries needs
+    /// `--tokens`: they are held against that `aomi/tokens` folder or bundle,
+    /// as publish holds them against the live registry (and the SDK's native
+    /// coins). `aomi build` fetches the registry from the Build API.
     Check {
         path: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
         #[arg(long)]
         wasm: Option<PathBuf>,
+        /// The `aomi/tokens` package (folder or bundle) to check token
+        /// entries against; required when the package has any.
+        #[arg(long)]
+        tokens: Option<PathBuf>,
     },
     /// Run every fixture case (`fixtures/<case>.json`) of a package folder
     /// on its component in the sandbox, against the recorded HTTP, chain
     /// and simulation replies, after packing and checking it as `check`
-    /// does. Staged transactions are checked against the package's own
-    /// `[onchain]` rows.
+    /// does (token entries need `--tokens` here too). Staged transactions
+    /// are checked against the package's own `[onchain]` rows.
     Test {
         folder: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
@@ -57,6 +66,9 @@ enum Command {
         /// Only this case (a file stem); repeat for more.
         #[arg(long = "case")]
         cases: Vec<String>,
+        /// As `check --tokens`: required when the package has token entries.
+        #[arg(long)]
+        tokens: Option<PathBuf>,
     },
     /// Read a package folder's `[package] name`, and nothing else of its
     /// `aomi.toml`: `pack` checks the rest. On a project root: the
@@ -178,12 +190,9 @@ impl From<ReleaseRejection> for Refusal {
 impl Command {
     async fn run(self) -> Result<Value, Refusal> {
         match self {
-            Self::Check { path, wasm } => {
-                let bundle = if path.is_dir() {
-                    Bundle::pack(&path, wasm.as_deref(), &EvaluatorIds, &built_by())?
-                } else {
-                    Bundle::from_tar(&read(&path)?, &EvaluatorIds)?
-                };
+            Self::Check { path, wasm, tokens } => {
+                let bundle = open(&path, wasm.as_deref())?;
+                let registry = token_registry(tokens.as_deref(), &bundle)?;
                 let mut inputs = bundle
                     .manifest()
                     .members()
@@ -202,7 +211,7 @@ impl Command {
                     ));
                 }
                 let sandbox = Sandbox::new().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-                let checked = bundle.check(&sandbox, "local").await?;
+                let checked = bundle.check(&sandbox, "local", &registry).await?;
                 if path.is_dir() {
                     let json = serde_json::to_vec(&checked.release)
                         .map_err(|e| Refusal::new("io", e.to_string()))?;
@@ -214,7 +223,8 @@ impl Command {
                 folder,
                 wasm,
                 cases,
-            } => fixtures::run(&folder, wasm.as_deref(), &cases).await,
+                tokens,
+            } => fixtures::run(&folder, wasm.as_deref(), &cases, tokens.as_deref()).await,
             Self::Manifest { folder } => {
                 let path = folder.join("aomi.toml");
                 let text = std::fs::read_to_string(&path).map_err(|e| Refusal::io(&path, e))?;
@@ -254,7 +264,7 @@ impl Command {
             Self::Tool(ToolCommand::Add { name, package }) => scaffold::tool_add(&package, &name),
             Self::Gen { package } => generate::run(&package),
             Self::Pack { folder, wasm, out } => {
-                let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
+                let bundle = pack(&folder, wasm.as_deref())?;
                 std::fs::write(&out, bundle.bytes()).map_err(|e| Refusal::io(&out, e))?;
                 let manifest = bundle.manifest();
                 Ok(json!({
@@ -283,6 +293,81 @@ impl Command {
             }
             Self::Doctor { path } => Ok(doctor::run(&path)),
         }
+    }
+}
+
+/// A package folder, packed first, or a bundle file.
+fn open(path: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
+    Ok(match path.is_dir() {
+        true => pack(path, wasm)?,
+        false => Bundle::from_tar(&read(path)?, &EvaluatorIds)?,
+    })
+}
+
+/// Whether `folder` holds a Rust crate: a `Cargo.toml` with a `[package]`
+/// table, or Cargo's legacy `[project]` alias for it. A virtual workspace
+/// manifest defines no crate.
+pub(crate) fn is_crate(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|manifest| {
+            manifest.contains_key("package") || manifest.contains_key("project")
+        })
+}
+
+/// Packs the package at `folder` with its component: `wasm`, else
+/// `folder/package.wasm`. A Rust package (a crate `Cargo.toml`) with neither
+/// is refused: packed text-only, it would list none of its tools.
+pub(crate) fn pack(folder: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
+    if wasm.is_none() && is_crate(folder) && !folder.join("package.wasm").exists() {
+        return Err(Refusal::new(
+            "component_missing",
+            format!(
+                "{} is a Rust package (Cargo.toml) with no component: build it with \
+                 `aomi build pack`, or pass --wasm <component>",
+                folder.display()
+            ),
+        ));
+    }
+    Ok(Bundle::pack(folder, wasm, &EvaluatorIds, &built_by())?)
+}
+
+/// What `bundle`'s token entries are held against: the `aomi/tokens`
+/// folder or bundle at `tokens`. Without one, a bundle with token entries
+/// is refused (they are checked, never skipped) and any other gets the
+/// empty registry. `check` and `test` both read `--tokens` here.
+pub(crate) fn token_registry(
+    tokens: Option<&Path>,
+    bundle: &Bundle,
+) -> Result<TokenRegistry, Refusal> {
+    let invalid = |message: String| Refusal::new("manifest_invalid", message);
+    match tokens {
+        Some(tokens) => {
+            let registry = open(tokens, None)?;
+            let descriptor = (registry.descriptor())
+                .ok_or_else(|| invalid(format!("{} has no [onchain] tokens", tokens.display())))?;
+            let registry = TokenRegistry::of(descriptor).map_err(invalid)?;
+            if registry.is_empty() {
+                return Err(invalid(format!(
+                    "{} has no token deployments: --tokens names the aomi/tokens registry",
+                    tokens.display()
+                )));
+            }
+            Ok(registry)
+        }
+        None if (bundle.descriptor().into_iter())
+            .flat_map(|d| d.contracts.values())
+            .any(|d| d.token.is_some()) =>
+        {
+            Err(invalid(
+                "[onchain] token entries are checked against the aomi/tokens registry, \
+                 and none was given: `aomi build` fetches it from the Build API; \
+                 offline, pass --tokens <aomi/tokens folder or bundle file>"
+                    .to_owned(),
+            ))
+        }
+        None => Ok(TokenRegistry::default()),
     }
 }
 

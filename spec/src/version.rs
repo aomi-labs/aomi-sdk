@@ -143,7 +143,7 @@ fn served_versions() -> impl Iterator<Item = Version> {
         .map(|v| Version::parse(v).expect("SERVED holds versions"))
 }
 
-/// [`SERVED`] as messages show it: `1.0.0` (or `1.2.0, 2.0.0`).
+/// [`SERVED`] as messages show it: `1.1.0` (or `1.2.0, 2.0.0`).
 pub fn served_text() -> String {
     SERVED.join(", ")
 }
@@ -155,24 +155,40 @@ pub fn served(version: &Version) -> bool {
         && served_versions().any(|served| served.major == version.major && *version <= served)
 }
 
-/// Whether `engine` admits some version of a major this host serves. The
-/// lowest version a range admits is one of its comparators' bounds or the
-/// next version after one, so those are the versions tried.
-fn admits_a_served_major(engine: &VersionReq) -> bool {
-    let bounds = |c: &Comparator| {
+/// Versions among which is the lowest version `engine` admits within any
+/// major or minor: its comparators' bounds and the next version after each
+/// (none past a component's largest value).
+fn candidates(engine: &VersionReq) -> impl Iterator<Item = Version> + '_ {
+    engine.comparators.iter().flat_map(|c: &Comparator| {
         let (minor, patch) = (c.minor.unwrap_or(0), c.patch.unwrap_or(0));
         [
-            Version::new(c.major, minor, patch),
-            Version::new(c.major, minor, patch + 1),
-            Version::new(c.major, minor + 1, 0),
-            Version::new(c.major + 1, 0, 0),
+            Some(Version::new(c.major, minor, patch)),
+            patch
+                .checked_add(1)
+                .map(|p| Version::new(c.major, minor, p)),
+            minor.checked_add(1).map(|m| Version::new(c.major, m, 0)),
+            c.major.checked_add(1).map(|m| Version::new(m, 0, 0)),
         ]
-    };
+        .into_iter()
+        .flatten()
+    })
+}
+
+/// Whether `engine` admits some version of a major this host serves.
+fn admits_a_served_major(engine: &VersionReq) -> bool {
     let majors: Vec<u64> = served_versions().map(|v| v.major).collect();
-    let tried = (majors.iter().map(|m| Version::new(*m, 0, 0)))
-        .chain(engine.comparators.iter().flat_map(bounds));
+    let tried = (majors.iter().map(|m| Version::new(*m, 0, 0))).chain(candidates(engine));
     tried
         .filter(|v| majors.contains(&v.major))
+        .any(|v| engine.matches(&v))
+}
+
+/// Whether `engine` admits a version of `version`'s major below it: a host
+/// of that older minor could run the release.
+pub(crate) fn admits_below(engine: &VersionReq, version: &Version) -> bool {
+    let floor = Version::new(version.major, 0, 0);
+    (std::iter::once(floor.clone()).chain(candidates(engine)))
+        .filter(|v| *v >= floor && v < version)
         .any(|v| engine.matches(&v))
 }
 
@@ -380,9 +396,35 @@ mod tests {
     }
 
     #[test]
+    fn ranges_below_a_minor_are_found() {
+        let below =
+            |range: &str| admits_below(&parse_engine(range).unwrap(), &Version::new(1, 1, 0));
+        for range in [
+            "^1.0",
+            "^1.0.1",
+            "~1.0.3",
+            ">=1.0.5, <1.0.6",
+            "=1.0.7",
+            ">1.0.3",
+            "*",
+            ">=0.9",
+        ] {
+            assert!(below(range), "{range}");
+        }
+        for range in ["^1.1", ">=1.1.0", "~1.2", ">1.0", "^2.0", "=1.1.0"] {
+            assert!(!below(range), "{range}");
+        }
+        // A bound at a component's largest value has no next version.
+        assert!(below(">=1.0.18446744073709551615"));
+        assert!(!below(">=1.1, <=1.18446744073709551615.0"));
+        assert!(!below(">=18446744073709551615.0.0"));
+    }
+
+    #[test]
     fn served_versions_are_the_hosts_majors_at_or_below_their_entry() {
         assert!(served(&Version::new(1, 0, 0)));
-        assert!(!served(&Version::new(1, 1, 0)));
+        assert!(served(&Version::new(1, 1, 0)));
+        assert!(!served(&Version::new(1, 2, 0)));
         assert!(!served(&Version::new(2, 0, 0)));
         assert!(!served(&Version::new(0, 9, 0)));
         assert!(!served(&Version::parse("1.0.0-rc.1").unwrap()));
@@ -409,7 +451,7 @@ mod tests {
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "engine ^2.0: this host serves aomi:package 1.0.0"
+            "engine ^2.0: this host serves aomi:package 1.1.0"
         );
         // Text-only: only the engine itself.
         assert_eq!(check("^1.0", &[]), Ok(()));
@@ -419,12 +461,12 @@ mod tests {
         assert_eq!(check(">1.0.0, <2", &[]), Ok(()));
         assert!(check("<1.0.0", &[]).is_err());
         // A component built against a newer minor than this host links.
-        let newer = [Interface::parse("aomi:package/chain@1.1.0").unwrap()];
+        let newer = [Interface::parse("aomi:package/chain@1.2.0").unwrap()];
         let refused = check("^1.0", &newer).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "the component imports aomi:package/chain@1.1.0; this host serves aomi:package 1.0.0"
+            "the component imports aomi:package/chain@1.2.0; this host serves aomi:package 1.1.0"
         );
     }
 
@@ -436,7 +478,7 @@ mod tests {
         let refused = check_stored(Some("^2.0"), 1, &types).unwrap_err();
         assert_eq!(
             refused.message,
-            "engine ^2.0: this host serves aomi:package 1.0.0"
+            "engine ^2.0: this host serves aomi:package 1.1.0"
         );
         assert_eq!(
             check_stored(None, 2, &[]).unwrap_err().code,

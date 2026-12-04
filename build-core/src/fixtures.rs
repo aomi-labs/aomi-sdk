@@ -32,7 +32,6 @@ use aomi_sdk::fixture::{
     self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
 };
 use aomi_spec::guards::PackageGuards;
-use aomi_spec::{Bundle, EvaluatorIds};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -48,6 +47,7 @@ fn host_checks() -> Value {
             "evaluator deployments compared with Aomi's built-in rows",
             "[onchain] checks on tokens in Aomi's catalogue (a transfer or approve check there is refused)",
             "verify coverage: whether builtin/evm|svm/<protocol> covers each verify write",
+            "[onchain] token entries against the live aomi/tokens release (locally: against --tokens)",
         ],
         "stage": [
             "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [onchain] write declares",
@@ -61,11 +61,18 @@ fn host_checks() -> Value {
 
 /// Runs the cases of the package at `folder` (all of them, or the stems in
 /// `only`) on its component: `wasm`, else `folder/package.wasm`. The package
-/// is packed and checked as `check` does first.
-pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
-    let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
+/// is packed and checked as `check` does first, its token entries against
+/// the `aomi/tokens` folder or bundle at `tokens`.
+pub async fn run(
+    folder: &Path,
+    wasm: Option<&Path>,
+    only: &[String],
+    tokens: Option<&Path>,
+) -> Result<Value, Refusal> {
+    let bundle = crate::pack(folder, wasm)?;
+    let registry = crate::token_registry(tokens, &bundle)?;
     let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-    let checked = bundle.check(&sandbox, "local").await?;
+    let checked = bundle.check(&sandbox, "local", &registry).await?;
     let cases = cases(folder, only)?;
     let name = bundle.manifest().config.package.name.clone();
     let package = match bundle.wasm() {

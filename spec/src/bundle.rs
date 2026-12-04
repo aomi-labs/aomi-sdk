@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::manifest::{COMPONENT, MANIFEST};
-use crate::onchain::{DESCRIPTOR, Descriptor};
+use crate::onchain::{DESCRIPTOR, Descriptor, TokenEntry, TokenRegistry};
 use crate::provenance::{BuiltBy, PROVENANCE, Provenance};
 use crate::{PackageManifest, RejectionCode, ReleaseRejection, check_path};
 
@@ -214,7 +214,7 @@ impl Bundle {
             std::fs::read(&file).map_err(failed)
         };
         let toml = read(MANIFEST)?;
-        let manifest = PackageManifest::parse(manifest_text(&toml)?)?;
+        let manifest = PackageManifest::parse_in(manifest_text(&toml)?, &|path| read(path).ok())?;
         manifest.new_release()?;
         let mut members = BTreeMap::from([(MANIFEST.to_owned(), toml)]);
         let optional = manifest.optional();
@@ -230,6 +230,7 @@ impl Bundle {
             members.insert(path, bytes);
         }
         if let Some(descriptor) = manifest.descriptor(&members)? {
+            descriptor.check_new().map_err(manifest_invalid)?;
             members.insert(DESCRIPTOR.to_owned(), descriptor.bytes(&members));
         }
         if wasm.is_some() || folder.join(COMPONENT).exists() {
@@ -260,7 +261,8 @@ impl Bundle {
         let toml = members
             .get(MANIFEST)
             .ok_or_else(|| bundle_invalid(format!("no {MANIFEST}")))?;
-        let manifest = PackageManifest::parse(manifest_text(toml)?)?;
+        let manifest =
+            PackageManifest::parse_in(manifest_text(toml)?, &|path| members.get(path).cloned())?;
         let descriptor = manifest.validate(&members, catalogue)?;
         let provenance = (members.get(PROVENANCE))
             .map(|bytes| Provenance::read(bytes))
@@ -347,6 +349,20 @@ impl Bundle {
             skills: skills.collect(),
             descriptor: self.descriptor.clone(),
         }
+    }
+
+    /// Its `[onchain]` token entries against `registry`, the live verified
+    /// release of `aomi/tokens` with the SDK's native coins (CONTRACT.md
+    /// §17): part of the release check.
+    pub fn check_tokens(
+        &self,
+        publisher: &str,
+        registry: &TokenRegistry,
+    ) -> Result<(), ReleaseRejection> {
+        let Some(descriptor) = &self.descriptor else {
+            return Ok(());
+        };
+        (descriptor.check_tokens(&self.id(publisher), registry)).map_err(manifest_invalid)
     }
 
     /// `publisher`'s package id for this bundle, `<publisher>/<name>`.
@@ -444,6 +460,16 @@ impl Bundle {
                 })
                 .collect(),
             chains: self.manifest.chains.clone().unwrap_or_default(),
+            icons: (descriptor.contracts.values())
+                .flat_map(|d| {
+                    let own = match &d.token {
+                        Some(TokenEntry::Own(own)) => own.icon.as_ref(),
+                        _ => None,
+                    };
+                    d.icon.iter().chain(own)
+                })
+                .map(|path| (path.clone(), sha256(&self.members[path])))
+                .collect(),
         });
         Envelope::new(
             config.network.hosts.iter().cloned(),
@@ -471,13 +497,16 @@ impl Bundle {
     /// `publisher`'s package with the loaded module. A text-only package
     /// has no tools. A manifest without `version`, or naming `engine` by an
     /// old key, is refused: only a stored release reads that way
-    /// ([`Bundle::open`]).
+    /// ([`Bundle::open`]). Its token entries are held against `tokens`
+    /// ([`Bundle::check_tokens`]).
     pub async fn check(
         &self,
         sandbox: &Sandbox,
         publisher: &str,
+        tokens: &TokenRegistry,
     ) -> Result<CheckedRelease, ReleaseRejection> {
         self.manifest.new_release()?;
+        self.check_tokens(publisher, tokens)?;
         let component = self.wasm();
         let imports = match component {
             Some(wasm) => crate::version::interfaces(wasm)?,
@@ -485,6 +514,10 @@ impl Bundle {
         };
         let manifest = &self.manifest;
         crate::version::check_engine(&manifest.engine, &manifest.engine_text, &imports)?;
+        // Open reads a stored 1.0 descriptor leniently; a new release is strict.
+        if let Some(descriptor) = &self.descriptor {
+            descriptor.check_new().map_err(manifest_invalid)?;
+        }
         let provenance = self.provenance.clone().ok_or_else(|| {
             crate::provenance::invalid(format!(
                 "the bundle has no {PROVENANCE}; pack it with aomi-build-core 8 or later"
@@ -695,6 +728,10 @@ fn encode(members: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, ReleaseRejecti
             .map_err(failed)?;
     }
     builder.into_inner().map_err(failed)
+}
+
+fn manifest_invalid(message: String) -> ReleaseRejection {
+    ReleaseRejection::new(RejectionCode::ManifestInvalid, message)
 }
 
 fn manifest_text(bytes: &[u8]) -> Result<&str, ReleaseRejection> {
@@ -1008,7 +1045,7 @@ mod tests {
             let bytes = hello_with_world(keys);
             let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
             let refused = bundle
-                .check(&Sandbox::new().unwrap(), "local")
+                .check(&Sandbox::new().unwrap(), "local", &TokenRegistry::default())
                 .await
                 .err()
                 .unwrap();
@@ -1154,7 +1191,7 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^2.0: this host serves aomi:package 1.0.0"
+                "engine ^2.0: this host serves aomi:package 1.1.0"
             )
         );
     }
@@ -1169,7 +1206,10 @@ mod tests {
             let sandbox = &sandbox;
             async move {
                 let bundle = Bundle::open(bytes, &EvaluatorIds)?;
-                bundle.check(sandbox, "local").await.map(|c| c.release)
+                bundle
+                    .check(sandbox, "local", &TokenRegistry::default())
+                    .await
+                    .map(|c| c.release)
             }
         };
         let good = Provenance {

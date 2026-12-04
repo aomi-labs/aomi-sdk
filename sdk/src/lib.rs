@@ -1,7 +1,7 @@
 //! # aomi-sdk
 //!
 //! The guest SDK for Aomi packages. A package is a WebAssembly component for
-//! the `aomi:package@1.0.0` world (contract version 1), built for
+//! the `aomi:package@1.1.0` world (contract version 1), built for
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
