@@ -1251,9 +1251,9 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
 }
 
 /// RV-SDK2 9: `check` holds token entries against the registry, never
-/// skipping them.
+/// skipping them; `test` reads `--tokens` the same way (TD-SDK9).
 #[test]
-fn check_needs_the_registry_for_token_entries() {
+fn check_and_test_need_the_registry_for_token_entries() {
     let package = |name: &str, token: &str| {
         let dir = tempfile::tempdir().unwrap();
         let toml = format!(
@@ -1272,45 +1272,49 @@ fn check_needs_the_registry_for_token_entries() {
         "coin",
         "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"USDC\", name = \"Mine\", decimals = 6 }\n",
     );
-    let (refused, ok) = core(&["check", path(coin.path())]);
-    let message = refused["error"]["message"].as_str().unwrap();
-    assert!(!ok, "{refused}");
-    for says in ["none was given", "Build API", "offline, pass --tokens"] {
-        assert!(message.contains(says), "{says}: {message}");
+    for command in ["check", "test"] {
+        let (refused, ok) = core(&[command, path(coin.path())]);
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(!ok, "{refused}");
+        for says in ["none was given", "Build API", "offline, pass --tokens"] {
+            assert!(message.contains(says), "{says}: {message}");
+        }
+        let (refused, ok) = core(&[command, path(coin.path()), "--tokens", path(tokens.path())]);
+        assert!(
+            !ok && refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("reads as"),
+            "{refused}"
+        );
+        // RV-SDK3 (RV-SDK2 9): the native coins are the SDK's, here as on the
+        // host.
+        let ether = package(
+            "ether",
+            "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"ETH\", name = \"Mine\", decimals = 18 }\n",
+        );
+        let (refused, ok) = core(&[command, path(ether.path()), "--tokens", path(tokens.path())]);
+        assert!(
+            !ok && refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("native coin ETH"),
+            "{refused}"
+        );
+        // The registry passes against itself; a package without tokens needs none.
+        let (checked, ok) = core(&[
+            command,
+            path(tokens.path()),
+            "--tokens",
+            path(tokens.path()),
+        ]);
+        assert!(ok, "{checked}");
+        if command == "check" {
+            assert_eq!(checked["untitled"], json!([]), "{checked}");
+            assert_eq!(checked["coverage"], "all titled", "{checked}");
+        }
+        let plain = package("plain", "");
+        let (checked, ok) = core(&[command, path(plain.path())]);
+        assert!(ok, "{checked}");
     }
-    let (refused, ok) = core(&["check", path(coin.path()), "--tokens", path(tokens.path())]);
-    assert!(
-        !ok && refused["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("reads as"),
-        "{refused}"
-    );
-    // RV-SDK3 (RV-SDK2 9): the native coins are the SDK's, here as on the
-    // host.
-    let ether = package(
-        "ether",
-        "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"ETH\", name = \"Mine\", decimals = 18 }\n",
-    );
-    let (refused, ok) = core(&["check", path(ether.path()), "--tokens", path(tokens.path())]);
-    assert!(
-        !ok && refused["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("native coin ETH"),
-        "{refused}"
-    );
-    // The registry passes against itself; a package without tokens needs none.
-    let (checked, ok) = core(&[
-        "check",
-        path(tokens.path()),
-        "--tokens",
-        path(tokens.path()),
-    ]);
-    assert!(ok, "{checked}");
-    assert_eq!(checked["untitled"], json!([]), "{checked}");
-    assert_eq!(checked["coverage"], "all titled", "{checked}");
-    let plain = package("plain", "");
-    let (checked, ok) = core(&["check", path(plain.path())]);
-    assert!(ok, "{checked}");
 }

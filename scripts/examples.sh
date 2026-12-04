@@ -71,12 +71,32 @@ for dir in examples/*/packages/*/ sdk/examples/hello-reader/; do
   provenance "${dir%/}"
 done
 
+# `test` holds token entries against an aomi/tokens registry, as publish
+# does; `aomi build` fetches it from the Build API. Offline: the one token
+# the examples name, mSOL, as the registry lists it.
+tokens="$out/tokens"
+mkdir -p "$tokens/skills"
+echo "Tokens." > "$tokens/skills/tokens.md"
+cat > "$tokens/aomi.toml" <<'TOML'
+[package]
+name = "tokens"
+description = "The examples' registry tokens."
+version = "1.0.0"
+engine = "^1.1"
+chains = ["solana"]
+skills = [{ id = "tokens", path = "skills/tokens.md", description = "Tokens." }]
+
+[onchain.msol]
+address = { solana = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So" }
+token = { symbol = "mSOL", name = "Marinade staked SOL", decimals = 9 }
+TOML
+
 for dir in examples/*/packages/*/; do
   dir="${dir%/}"
   name="$(basename "$dir")"
   wasm=()
   [[ -f "$dir/Cargo.toml" ]] && wasm=(--wasm "target/wasm32-wasip2/release/${name//-/_}.wasm")
   echo "test $dir"
-  core test "$dir" "${wasm[@]}"
+  core test "$dir" "${wasm[@]}" --tokens "$tokens"
   echo
 done

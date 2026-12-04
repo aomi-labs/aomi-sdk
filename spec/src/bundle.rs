@@ -528,27 +528,6 @@ impl Bundle {
     ) -> Result<CheckedRelease, ReleaseRejection> {
         self.manifest.new_release()?;
         self.check_tokens(publisher, tokens)?;
-        self.check_release(sandbox, publisher).await
-    }
-
-    /// [`Bundle::check`] without the token lint, which needs the registry:
-    /// for a local fixture run, which lists that lint among the checks left
-    /// to publish.
-    pub async fn check_component(
-        &self,
-        sandbox: &Sandbox,
-        publisher: &str,
-    ) -> Result<CheckedRelease, ReleaseRejection> {
-        self.manifest.new_release()?;
-        self.check_release(sandbox, publisher).await
-    }
-
-    /// The release check after the manifest's and the token lint.
-    async fn check_release(
-        &self,
-        sandbox: &Sandbox,
-        publisher: &str,
-    ) -> Result<CheckedRelease, ReleaseRejection> {
         let component = self.wasm();
         let imports = match component {
             Some(wasm) => crate::version::interfaces(wasm)?,
