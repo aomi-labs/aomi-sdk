@@ -48,8 +48,9 @@ pub struct Contract {
     /// A builtin evaluator for calls `check` cannot cover:
     /// `builtin/evm/<protocol>` or `builtin/svm/<protocol>`.
     pub verify: Option<String>,
-    /// 1.0's write titles. Read so a 1.0 package still loads, never used:
-    /// the model words every title (CONTRACT.md §17); refused under 1.1.
+    /// 1.0's write titles, carried into the descriptor as written so a 1.0
+    /// package repacks to the same bytes; nothing reads them: the model
+    /// words every title (CONTRACT.md §17). Refused under 1.1.
     #[serde(default)]
     #[schemars(skip)]
     pub title: BTreeMap<String, String>,
@@ -430,6 +431,9 @@ pub struct Write {
     pub args: Vec<Value>,
     pub native_value: bool,
     pub checks: Vec<Check>,
+    /// 1.0's title, as written in `title`; nothing reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -605,20 +609,8 @@ impl Descriptor {
         self.file(members, Format::B1)
     }
 
-    /// Whether `file` is this descriptor as some release wrote it. A 1.0
-    /// release kept each write's `title`, which nothing reads now.
+    /// Whether `file` is this descriptor as some release wrote it.
     pub(crate) fn written(&self, file: &[u8], members: &BTreeMap<String, Vec<u8>>) -> bool {
-        let file = match serde_json::from_slice::<Value>(file) {
-            Ok(mut value) => {
-                let contracts = value["contracts"].as_object_mut().into_iter().flatten();
-                let writes = contracts.flat_map(|(_, d)| d["writes"].as_array_mut());
-                for write in writes.flatten() {
-                    write.as_object_mut().map(|write| write.remove("title"));
-                }
-                serde_json_canonicalizer::to_vec(&value).unwrap_or_default()
-            }
-            Err(_) => file.to_vec(),
-        };
         [Format::B1, Format::B2, Format::Listed]
             .into_iter()
             .any(|format| self.file(members, format) == file)
@@ -1281,6 +1273,7 @@ impl Deployment {
                 selector: found.selector,
                 native_value,
                 checks,
+                title: contract.title.get(name).cloned(),
             });
         }
         let reads = interface.as_ref().map(Interface::reads).unwrap_or_default();

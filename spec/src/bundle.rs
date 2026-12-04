@@ -198,10 +198,23 @@ impl Bundle {
         catalogue: &'static dyn Catalogue,
         built_by: &BuiltBy,
     ) -> Result<Self, ReleaseRejection> {
+        let root = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
         let read = |path: &str| {
             let file = match wasm {
                 Some(wasm) if path == COMPONENT => wasm.to_path_buf(),
-                _ => folder.join(path),
+                _ => {
+                    let file = folder.join(path);
+                    // A symlinked parent directory could lead out of the package.
+                    if file
+                        .canonicalize()
+                        .is_ok_and(|real| !real.starts_with(&root))
+                    {
+                        return Err(bundle_invalid(format!("{path} is outside the package")));
+                    }
+                    file
+                }
             };
             let failed = |e: std::io::Error| bundle_invalid(format!("{path}: {e}"));
             let meta = std::fs::symlink_metadata(&file).map_err(failed)?;
