@@ -1,14 +1,165 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "allOf": [
-    {
-      "$ref": "#/definitions/PackageConfig"
-    },
-    {
-      "$ref": "#/definitions/Card"
-    }
-  ],
   "definitions": {
+    "AgentConfig": {
+      "additionalProperties": false,
+      "description": "One agent. As written in `[[agents]]`, `voice` is a markdown path;\nresolved, it is the markdown text.",
+      "properties": {
+        "allowed_origins": {
+          "default": [],
+          "description": "Third-party browser origins that may embed the agent; empty means\nnone. Aomi's own portal is always admitted. Requests without an\n`Origin` are not browsers and are not checked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "audience": {
+          "$ref": "#/definitions/Audience"
+        },
+        "chains": {
+          "description": "Chain names or family wildcards. When omitted, selection stores the union\nof the selected package releases' chains, including defaults and extends.",
+          "items": {
+            "enum": [
+              "ethereum",
+              "sepolia",
+              "arbitrum",
+              "optimism",
+              "polygon",
+              "base",
+              "megaeth",
+              "robinhood",
+              "robinhood-testnet",
+              "monad",
+              "monad-testnet",
+              "arc",
+              "arc-testnet",
+              "unifi-testnet",
+              "bsc",
+              "gnosis",
+              "unichain",
+              "zksync-era",
+              "worldchain",
+              "stable",
+              "hyperevm",
+              "tempo",
+              "avalanche",
+              "katana",
+              "solana",
+              "evm:*",
+              "svm:*"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "defaults": {
+          "description": "Ids and `tag:` selectors on in the agent's chats until the person\nturns one off; stored as `packages` is, less what it selects.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "exclude": {
+          "default": [],
+          "description": "Ids and `tag:` selectors taken out of what `packages`, `defaults` and\n`extends` select: exclude wins.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "extends": {
+          "description": "`publisher/name[@number]`: start from that agent's packages and\ndefaults at that config, its live one at publish when no number is written. Stored\nwith the number it pinned (D12).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model_cost": {
+          "$ref": "#/definitions/ModelCost"
+        },
+        "name": {
+          "type": "string"
+        },
+        "packages": {
+          "default": [],
+          "description": "`publisher/name[@range]` ids and `tag:<tag>` selectors; stored, the\nbare ids [`AgentConfig::select`] resolved, their ranges in\n`versions`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "read_only": {
+          "default": false,
+          "description": "Never stages, signs or writes, and lists none of [`READ_ONLY_OMITS`]\nand no package with a `writes` tool.",
+          "type": "boolean"
+        },
+        "shortcuts": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/Shortcut"
+          },
+          "type": "array"
+        },
+        "subagents": {
+          "description": "May delegate to task children. Off unless set; `aomi/main` always\ndelegates (D9), and `false` there is refused.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "telegram": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Telegram"
+            }
+          ],
+          "default": {
+            "group": {
+              "enabled": false,
+              "tools": []
+            },
+            "show_tool_calls": false
+          }
+        },
+        "user_token_key": {
+          "description": "A partner agent's Ed25519 public key (base64url, 32 bytes): the key\nits users' tokens are signed with (D11).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "voice": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wallet_rules": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WalletRules"
+            }
+          ],
+          "default": {
+            "agent": false,
+            "ask_only": false,
+            "default": "ask"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "display_name",
+        "model_cost",
+        "audience"
+      ],
+      "type": "object"
+    },
     "Approvals": {
       "anyOf": [
         {
@@ -20,6 +171,22 @@
         }
       ],
       "description": "The tokens a contract may be approved for."
+    },
+    "Audience": {
+      "oneOf": [
+        {
+          "enum": [
+            "public",
+            "signed-in"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "partner",
+          "description": "Only a request with an access key for the agent, or a user token its\npartner signed (`user_token_key`).",
+          "type": "string"
+        }
+      ]
     },
     "Capabilities": {
       "properties": {
@@ -60,14 +227,43 @@
     "CardInfo": {
       "properties": {
         "chains": {
-          "description": "Chain names, or `evm` / `svm` for any chain of that family; omit for\na chain-neutral package.",
+          "default": null,
+          "description": "Chain names or family wildcards (`evm:*`, `svm:*`). Defaults to the\nchains with an onchain address, or none for a chain-neutral package.",
           "items": {
+            "enum": [
+              "ethereum",
+              "sepolia",
+              "arbitrum",
+              "optimism",
+              "polygon",
+              "base",
+              "megaeth",
+              "robinhood",
+              "robinhood-testnet",
+              "monad",
+              "monad-testnet",
+              "arc",
+              "arc-testnet",
+              "unifi-testnet",
+              "bsc",
+              "gnosis",
+              "unichain",
+              "zksync-era",
+              "worldchain",
+              "stable",
+              "hyperevm",
+              "tempo",
+              "avalanche",
+              "katana",
+              "solana",
+              "evm:*",
+              "svm:*"
+            ],
             "type": "string"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "description": {
           "description": "One line for the Library card.",
@@ -79,6 +275,10 @@
             "string",
             "null"
           ]
+        },
+        "engine": {
+          "description": "The aomi:package versions it works with, e.g. ^1.0.",
+          "type": "string"
         },
         "guards": {
           "description": "Path of `guards.json`.",
@@ -109,16 +309,15 @@
           },
           "type": "array"
         },
-        "world": {
-          "description": "The `aomi:package` world version the package is built against: 1.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
+        "version": {
+          "description": "The package's semver version, e.g. 1.4.0; the same version cannot be\npublished twice.",
+          "type": "string"
         }
       },
       "required": [
         "description",
-        "world"
+        "version",
+        "engine"
       ],
       "type": "object"
     },
@@ -258,6 +457,14 @@
       },
       "type": "object"
     },
+    "ModelCost": {
+      "description": "Who pays for the model.",
+      "enum": [
+        "builder",
+        "person"
+      ],
+      "type": "string"
+    },
     "Network": {
       "properties": {
         "hosts": {
@@ -372,6 +579,56 @@
       ],
       "type": "object"
     },
+    "Project": {
+      "additionalProperties": false,
+      "properties": {
+        "publisher": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "publisher"
+      ],
+      "type": "object"
+    },
+    "RootManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/AgentConfig"
+          },
+          "type": "array"
+        },
+        "packages": {
+          "items": {
+            "$ref": "#/definitions/RootPackage"
+          },
+          "type": "array"
+        },
+        "project": {
+          "$ref": "#/definitions/Project"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "type": "object"
+    },
+    "RootPackage": {
+      "additionalProperties": false,
+      "description": "One `[[packages]]` entry: a package folder, relative to the root.",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "SecretEncoding": {
       "enum": [
         "utf8",
@@ -450,6 +707,23 @@
       "required": [
         "name",
         "owner"
+      ],
+      "type": "object"
+    },
+    "Shortcut": {
+      "additionalProperties": false,
+      "description": "A Telegram command that calls one tool by its full `<package>_<tool>` name.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "tool"
       ],
       "type": "object"
     },
@@ -538,6 +812,46 @@
       ],
       "type": "object"
     },
+    "Telegram": {
+      "additionalProperties": false,
+      "properties": {
+        "group": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TelegramGroup"
+            }
+          ],
+          "default": {
+            "enabled": false,
+            "tools": []
+          }
+        },
+        "show_tool_calls": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "TelegramGroup": {
+      "additionalProperties": false,
+      "description": "`[agents.telegram.group]`: answer in group chats with only `tools`. Off\nunless enabled.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "tools": {
+          "default": [],
+          "description": "Tools by name or `\"*\"`, plus `\"web\"`, `\"evm-reads\"`, `\"svm-reads\"`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "TokenOwner": {
       "additionalProperties": false,
       "properties": {
@@ -585,7 +899,70 @@
         }
       },
       "type": "object"
+    },
+    "WalletMode": {
+      "description": "The lane an agent's wallet connections start in.",
+      "enum": [
+        "ask",
+        "instant"
+      ],
+      "type": "string"
+    },
+    "WalletRules": {
+      "additionalProperties": false,
+      "description": "`[agents.wallet_rules]`, the old `[wallets]` (its `suggest` is `default`).\nWallet families come from [`AgentConfig::wallet_families`].",
+      "properties": {
+        "agent": {
+          "default": false,
+          "description": "Make an agent wallet per user on first use.",
+          "type": "boolean"
+        },
+        "ask_only": {
+          "default": false,
+          "description": "Never Instant.",
+          "type": "boolean"
+        },
+        "create": {
+          "description": "May the agent's chats create more wallets; missing means `others`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "default": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WalletMode"
+            }
+          ],
+          "default": "ask",
+          "description": "The lane the agent's own connections start in."
+        },
+        "others": {
+          "description": "Only the default of `create`; missing means `!agent`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     }
   },
+  "oneOf": [
+    {
+      "$ref": "#/definitions/RootManifest"
+    },
+    {
+      "allOf": [
+        {
+          "$ref": "#/definitions/PackageConfig"
+        },
+        {
+          "$ref": "#/definitions/Card"
+        }
+      ]
+    }
+  ],
   "title": "aomi.toml"
 }

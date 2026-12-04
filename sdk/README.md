@@ -1,8 +1,10 @@
 # aomi-sdk
 
 The guest SDK for Aomi packages. A package is a WebAssembly component for the
-`aomi:package@1.0.0` world (world version 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit)),
-built for `wasm32-wasip2`. The backend runs each call on a fresh sandboxed
+`aomi:package@1.0.0` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
+contract and its version rules in [`wit/CONTRACT.md`](wit/CONTRACT.md)), built for
+`wasm32-wasip2`. A package's `aomi.toml` names its own `version` and the `engine` range of
+`aomi:package` versions it works with. The backend runs each call on a fresh sandboxed
 instance.
 
 ## A package

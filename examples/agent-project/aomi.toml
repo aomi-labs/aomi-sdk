@@ -9,7 +9,8 @@ path = "packages/savings-guide"
 name = "saver"
 display_name = "Saver"
 voice = "agents/saver.md"
-chains = ["base"]
+# Omit chains to use the union from the selected packages and defaults,
+# including the ones inherited through extends.
 # Start from Aomi's main agent: its packages and its defaults, at its live
 # release when you publish (write "aomi/main@<number>" to pin one).
 extends = "aomi/main"
@@ -27,4 +28,3 @@ allowed_origins = ["https://example.com"]
 
 [agents.wallet_rules]
 default = "ask"
-families = ["evm"]

@@ -83,7 +83,7 @@ pub fn new_package(root: &Path, name: &str) -> Result<Value, Refusal> {
     write(
         &folder.join("aomi.toml"),
         &format!(
-            "#:schema {SCHEMA}\n[package]\nname = \"{name}\"\ndescription = \"TODO: one line for the Library card: what it does, on which chains.\"\nworld = 1\nskills = [{{ id = \"{name}\", path = \"skills/{name}.md\", description = \"TODO: when to load this skill\" }}]\n"
+            "#:schema {SCHEMA}\n[package]\nname = \"{name}\"\ndescription = \"TODO: one line for the Library card: what it does, on which chains.\"\nversion = \"0.1.0\"\nengine = \"^1.0\"\nskills = [{{ id = \"{name}\", path = \"skills/{name}.md\", description = \"TODO: when to load this skill\" }}]\n"
         ),
     )?;
     write(
@@ -125,7 +125,6 @@ pub fn new_agent(root: &Path, name: &str) -> Result<Value, Refusal> {
     entry["name"] = value(name);
     entry["display_name"] = value(name);
     entry["voice"] = value(&voice);
-    entry["chains"] = value(Array::from_iter(["evm", "svm"]));
     entry["packages"] = value(packages);
     entry["model_cost"] = value("builder");
     entry["audience"] = value("public");

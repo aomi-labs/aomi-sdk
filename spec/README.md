@@ -13,6 +13,24 @@ opens a release) and `aomi build` (through `aomi-build-core`) run this same code
   bundle (`Bundle::pack`, `Bundle::open`), the release check (`Bundle::check`, which loads the
   component in `aomi-sandbox`) and `[onchain]` descriptors.
 
+## Chain scope
+
+Package and agent `chains` accept vocabulary names such as `base` and `solana`.
+Use `evm:*` for all EVM chains the host serves and `svm:*` for all Solana chains it
+serves. Existing files and releases may also use `evm` and `svm`. Library and Build
+can use `vocabulary::chain_label` to display either spelling.
+
+A package that omits `chains` takes the chain names of its `[onchain]` addresses.
+With no addresses it is chain-neutral. Addresses always use concrete names.
+Transaction permissions still take families, for example `transactions = ["svm"]`.
+
+An agent that omits `chains` takes the union from its selected packages and defaults,
+including those inherited through `extends`, after tag expansion, exclusions and
+version resolution. A wildcard absorbs names in its family. For example, `base`,
+`evm:*` and `solana` yield `["evm:*", "solana"]`. The union is sorted and an empty
+union enables no chains. Explicit agent chains take precedence. Wallet families come
+from the resulting chains. Doctor suggests removing any old `wallet_rules.families`.
+
 ## The built-in catalogue
 
 A few checks need Aomi's built-in guard rows: deployments added to a builtin evaluator, checks

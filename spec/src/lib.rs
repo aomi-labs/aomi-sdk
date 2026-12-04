@@ -29,19 +29,26 @@ mod icon;
 mod manifest;
 #[cfg(feature = "release")]
 mod onchain;
+#[cfg(feature = "release")]
+mod provenance;
+#[cfg(feature = "release")]
+pub mod version;
 
 #[cfg(feature = "release")]
 use std::fmt;
 
-/// The `aomi:package` world version this host runs (`[package] world`).
+/// The `aomi:package` versions this host links, the newest of each major.
+pub use aomi_sandbox::SERVED;
+/// The `aomi:package` major this host runs: `contract` in `describe()`.
 pub use aomi_sandbox::WORLD;
 pub use guards::{Catalogue, EvaluatorIds};
+pub use semver;
 pub use vocabulary::{CHAINS, TAGS};
 
 #[cfg(feature = "release")]
 pub use agent::{
-    AgentConfig, Audience, Listable, Listing, ModelCost, Project, READ_ONLY_OMITS, RootManifest,
-    RootPackage, Shortcut, Telegram, TelegramGroup, WalletMode, WalletRules,
+    AgentConfig, Audience, Listable, ListedRelease, Listing, ModelCost, Project, READ_ONLY_OMITS,
+    RootManifest, RootPackage, Shortcut, Telegram, TelegramGroup, WalletMode, WalletRules,
 };
 #[cfg(feature = "release")]
 pub use bundle::{
@@ -55,6 +62,8 @@ pub use onchain::{
     Approvals, Check, Contract, Deployment, Descriptor, Expect, Position, TokenOwner, Tokens,
     Write, is_address,
 };
+#[cfg(feature = "release")]
+pub use provenance::{BUNDLE_FORMAT, BuiltBy, PROVENANCE, Provenance};
 
 /// Why a release or agent config was refused. Codes are stable strings.
 #[cfg(feature = "release")]
@@ -67,6 +76,13 @@ pub enum RejectionCode {
     ToolsInvalid,
     TooLarge,
     CompileTooSlow,
+    VersionInvalid,
+    EngineInvalid,
+    EngineMismatch,
+    EngineUnsupported,
+    ProvenanceInvalid,
+    RangeInvalid,
+    RangeUnsatisfied,
 }
 
 #[cfg(feature = "release")]
@@ -80,6 +96,13 @@ impl RejectionCode {
             Self::ToolsInvalid => "tools_invalid",
             Self::TooLarge => "too_large",
             Self::CompileTooSlow => "compile_too_slow",
+            Self::VersionInvalid => "version_invalid",
+            Self::EngineInvalid => "engine_invalid",
+            Self::EngineMismatch => "engine_mismatch",
+            Self::EngineUnsupported => "engine_unsupported",
+            Self::ProvenanceInvalid => "provenance_invalid",
+            Self::RangeInvalid => "range_invalid",
+            Self::RangeUnsatisfied => "range_unsatisfied",
         }
     }
 }

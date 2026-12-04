@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
+use aomi_spec::vocabulary::canonical_chain;
 use aomi_spec::{CHAINS, RootManifest};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -59,11 +60,37 @@ impl Doctor {
         });
     }
 
+    /// Old spellings an `[[agents]]` entry or `[package]` table still reads.
+    fn old_spellings(&mut self, subject: &str, written: &toml::Value) {
+        let chains = written.get("chains").and_then(toml::Value::as_array);
+        for chain in chains.into_iter().flatten().filter_map(toml::Value::as_str) {
+            let spelling = canonical_chain(chain);
+            if chain != spelling {
+                let message = format!("in chains, write {spelling:?} for {chain:?}");
+                self.push(Level::Warn, subject, message);
+            }
+        }
+        if written
+            .get("wallet_rules")
+            .and_then(|rules| rules.get("families"))
+            .is_some()
+        {
+            let message =
+                "remove wallet_rules.families; wallet families are derived from the agent's chains";
+            self.push(Level::Warn, subject, message.into());
+        }
+    }
+
     fn root(&mut self, dir: &Path, text: &str) {
         let root = match RootManifest::parse(text) {
             Ok(root) => root,
             Err(e) => return self.error(".", e.to_string()),
         };
+        let written = text.parse::<toml::Table>().unwrap_or_default();
+        let written = written.get("agents").and_then(toml::Value::as_array);
+        for (agent, entry) in root.agents.iter().zip(written.into_iter().flatten()) {
+            self.old_spellings(&agent.name, entry);
+        }
         for agent in &root.agents {
             let mut files = BTreeMap::new();
             if let Some(voice) = &agent.voice {
@@ -88,6 +115,12 @@ impl Doctor {
         match crate::pack_unbuilt(folder) {
             Err(e) => self.error(subject, e.to_string()),
             Ok(bundle) => {
+                let written = bundle
+                    .member("aomi.toml")
+                    .and_then(|text| std::str::from_utf8(text).ok()?.parse::<toml::Table>().ok());
+                if let Some(package) = written.as_ref().and_then(|table| table.get("package")) {
+                    self.old_spellings(subject, package);
+                }
                 let name = &bundle.manifest().config.package.name;
                 if folder.file_name().is_some_and(|f| f != name.as_str()) {
                     let message = format!("the folder is not named after the package {name}");

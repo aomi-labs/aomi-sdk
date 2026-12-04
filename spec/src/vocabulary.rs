@@ -4,8 +4,8 @@
 use aomi_sandbox::Family;
 
 /// The chains a package or agent may name: name, family and EVM chain id.
-/// `chains` hold these names and the family words `evm` and `svm`; each
-/// backend expands the family words to the chains it has providers for. A
+/// `chains` hold these names and the wildcards `evm:*` and `svm:*`; each
+/// backend expands the wildcards to the chains it has providers for. A
 /// name this backend does not serve is valid; it drops out at turn start.
 pub const CHAINS: [(&str, Family, Option<u64>); 25] = [
     ("ethereum", Family::Evm, Some(1)),
@@ -53,16 +53,47 @@ pub const TAGS: [&str; 13] = [
     "wallet",
 ];
 
-/// The family a chain word names: `evm`, `svm` or one of [`CHAINS`].
-pub fn family(word: &str) -> Option<Family> {
-    match word {
-        "evm" => Some(Family::Evm),
-        "svm" => Some(Family::Svm),
-        _ => CHAINS
-            .iter()
-            .find(|(name, ..)| *name == word)
-            .map(|(_, family, _)| *family),
+/// `evm:*` or `svm:*`: every chain of the family the host serves.
+pub fn wildcard(family: Family) -> &'static str {
+    match family {
+        Family::Evm => "evm:*",
+        Family::Svm => "svm:*",
     }
+}
+
+/// The family a wildcard covers, in either spelling: older manifests wrote
+/// the bare family word.
+pub(crate) fn wildcard_family(chain: &str) -> Option<Family> {
+    [Family::Evm, Family::Svm]
+        .into_iter()
+        .find(|f| chain == wildcard(*f) || chain == word(*f))
+}
+
+/// The spelling a release stores: a wildcard as `evm:*` / `svm:*`.
+pub fn canonical_chain(chain: &str) -> &str {
+    match wildcard_family(chain) {
+        Some(f) => wildcard(f),
+        None => chain,
+    }
+}
+
+/// How Library and Build display a chain selector.
+pub fn chain_label(chain: &str) -> &str {
+    match wildcard_family(chain) {
+        Some(Family::Evm) => "All EVM chains",
+        Some(Family::Svm) => "All Solana chains",
+        None => chain,
+    }
+}
+
+/// The family of a wildcard or one of [`CHAINS`].
+pub fn family(chain: &str) -> Option<Family> {
+    wildcard_family(chain).or_else(|| {
+        CHAINS
+            .iter()
+            .find(|(name, ..)| *name == chain)
+            .map(|(_, family, _)| *family)
+    })
 }
 
 /// `evm` or `svm`.
@@ -70,5 +101,91 @@ pub fn word(family: Family) -> &'static str {
     match family {
         Family::Evm => "evm",
         Family::Svm => "svm",
+    }
+}
+
+/// An agent's chain scope from its packages' chains: known selectors only,
+/// sorted, without repeats, a wildcard absorbing the names of its family.
+#[cfg(feature = "release")]
+pub(crate) fn chain_scope(chains: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+    let chains: std::collections::BTreeSet<String> = (chains.into_iter())
+        .map(|chain| canonical_chain(chain.as_ref()).to_owned())
+        .collect();
+    let absorbed = |chain: &str| {
+        wildcard_family(chain).is_none()
+            && family(chain).is_some_and(|f| chains.contains(wildcard(f)))
+    };
+    chains
+        .iter()
+        .filter(|chain| family(chain).is_some() && !absorbed(chain))
+        .cloned()
+        .collect()
+}
+
+/// Read chain selectors from TOML or stored JSON, including the old wildcard spellings.
+#[cfg(feature = "release")]
+pub(crate) fn read_chains<'de, D>(de: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::{Deserialize, de::Error};
+    let mut chains = Vec::new();
+    for entry in Vec::<String>::deserialize(de)? {
+        let chain = canonical_chain(&entry);
+        if family(chain).is_none() {
+            return Err(D::Error::custom(format!(
+                "chain {chain:?} is not a known chain"
+            )));
+        }
+        if chains.iter().any(|seen| seen == chain) {
+            return Err(D::Error::custom(format!("chain {chain} is listed twice")));
+        }
+        chains.push(chain.to_owned());
+    }
+    Ok(Some(chains))
+}
+
+/// The editor suggests only the current spellings.
+#[cfg(feature = "release")]
+pub(crate) fn chains_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let names: Vec<_> = CHAINS
+        .iter()
+        .map(|(name, ..)| *name)
+        .chain([wildcard(Family::Evm), wildcard(Family::Svm)])
+        .collect();
+    schemars::json_schema!({
+        "type": "array", "items": { "type": "string", "enum": names },
+        "minItems": 1, "uniqueItems": true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_cover_the_vocabulary_and_old_wildcards() {
+        for (name, f, _) in CHAINS {
+            assert_eq!(family(name), Some(f));
+            assert_eq!(chain_label(name), name);
+        }
+        for (chain, label) in [
+            ("evm", "All EVM chains"),
+            ("evm:*", "All EVM chains"),
+            ("svm", "All Solana chains"),
+            ("svm:*", "All Solana chains"),
+        ] {
+            assert_eq!(chain_label(chain), label);
+        }
+    }
+
+    #[cfg(feature = "release")]
+    #[test]
+    fn a_wildcard_absorbs_the_names_of_its_family() {
+        assert_eq!(
+            chain_scope(["solana", "base", "evm", "evm:*", "unknown"]),
+            ["evm:*", "solana"]
+        );
+        assert_eq!(chain_scope(["solana", "svm", "base"]), ["base", "svm:*"]);
     }
 }

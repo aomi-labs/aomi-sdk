@@ -45,7 +45,7 @@ pub fn aomi_toml(name: &str, ops: &[Op]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let mut out = format!(
-        "[package]\nname = \"{name}\"\ndescription = \"{name} API tools generated from its OpenAPI spec.\"\n# icon = \"icon.svg\"\nworld = 1\n\n[network]\nhosts = [{list}]\n"
+        "[package]\nname = \"{name}\"\ndescription = \"{name} API tools generated from its OpenAPI spec.\"\n# icon = \"icon.svg\"\nversion = \"0.1.0\"\nengine = \"^1.0\"\n\n[network]\nhosts = [{list}]\n"
     );
     for host in hosts {
         let _ = write!(

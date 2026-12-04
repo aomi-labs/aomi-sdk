@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aomi_sandbox::{Limits, PackageConfig, SecretOwner, SignatureKind, WORLD};
+use aomi_sandbox::{Limits, PackageConfig, SecretOwner, SignatureKind};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
@@ -14,13 +14,19 @@ use serde_json::{Map, Value, json};
 use crate::guards::Catalogue;
 use crate::icon::check_icon;
 use crate::onchain::{Contract, DESCRIPTOR, Descriptor};
-use crate::vocabulary::{CHAINS, TAGS, family, word};
+use crate::provenance::PROVENANCE;
+use crate::version::{parse_engine, parse_version};
+use crate::vocabulary::{
+    CHAINS, TAGS, canonical_chain, chains_schema, family, read_chains, wildcard_family, word,
+};
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
 pub(crate) const MANIFEST: &str = "aomi.toml";
 pub(crate) const COMPONENT: &str = "package.wasm";
-/// `[package] world` before SDK 8: read in stored releases only.
-pub(crate) const OLD_WORLD: &str = "contract";
+/// The names `[package] engine` had before versioning, each read in stored
+/// releases only as `engine = "^<N>.0"`: `world` (SDK 8 before versioning)
+/// and `contract` (before SDK 8).
+const OLD_ENGINE_KEYS: [&str; 2] = ["world", "contract"];
 
 #[derive(Clone, Debug)]
 pub struct PackageManifest {
@@ -30,12 +36,18 @@ pub struct PackageManifest {
     pub description: String,
     /// Path of the Library icon in the bundle: an SVG [`check_icon`] accepts.
     pub icon: Option<String>,
-    /// `[package] world`: the `aomi:package` world version.
-    pub world: u32,
-    /// Written as `[package] contract`, the name before SDK 8: a stored
-    /// release (row or bundle) still reads, unchanged; packing and the
+    /// `[package] version`; `None` only in a release stored before
+    /// versioning, whose row's number stands in (`0.0.<number>`).
+    pub version: Option<semver::Version>,
+    /// `[package] engine`, or `^N.0` read from a stored `world`/`contract`:
+    /// the `aomi:package` versions the package works with.
+    pub engine: semver::VersionReq,
+    /// The text of `engine` as written (or `^N.0` for an old key).
+    pub engine_text: String,
+    /// `Some("world")` / `Some("contract")` when `engine` came from that
+    /// stored key: the release still reads, unchanged; packing and the
     /// release check refuse it, so nothing new is written so.
-    pub old_world_key: bool,
+    pub old_engine_key: Option<&'static str>,
     /// Chain words from [`CHAINS`]; `None` for a chain-neutral package.
     pub chains: Option<Vec<String>>,
     /// Words from [`TAGS`].
@@ -75,10 +87,19 @@ struct CardInfo {
     description: String,
     /// A square SVG drawn in `currentColor`.
     icon: Option<String>,
-    /// The `aomi:package` world version the package is built against: 1.
-    world: u32,
-    /// Chain names, or `evm` / `svm` for any chain of that family; omit for
-    /// a chain-neutral package.
+    /// The package's semver version, e.g. 1.4.0; the same version cannot be
+    /// published twice.
+    #[serde(rename = "version")]
+    #[schemars(required)]
+    _version: Option<String>,
+    /// The aomi:package versions it works with, e.g. ^1.0.
+    #[serde(rename = "engine")]
+    #[schemars(required)]
+    _engine: Option<String>,
+    /// Chain names or family wildcards (`evm:*`, `svm:*`). Defaults to the
+    /// chains with an onchain address, or none for a chain-neutral package.
+    #[serde(default, deserialize_with = "read_chains")]
+    #[schemars(schema_with = "chains_schema")]
     chains: Option<Vec<String>>,
     /// What the package is for, from a fixed list.
     #[serde(default)]
@@ -90,16 +111,17 @@ struct CardInfo {
 }
 
 impl PackageManifest {
-    /// The JSON Schema of a package's `aomi.toml`, for editors (Taplo): the
+    /// The JSON Schema of a project or package `aomi.toml`, for editors: the
     /// sandbox's keys and the rest, each from its Rust types.
     pub fn schema() -> Value {
         let mut generator = SchemaSettings::draft07().into_generator();
         let config = generator.subschema_for::<PackageConfig>();
         let card = generator.subschema_for::<Card>();
+        let root = generator.subschema_for::<crate::RootManifest>();
         json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
             "title": "aomi.toml",
-            "allOf": [config, card],
+            "oneOf": [root, { "allOf": [config, card] }],
             "definitions": generator.take_definitions(true),
         })
     }
@@ -149,18 +171,47 @@ impl PackageManifest {
 
     fn read(value: toml::Value) -> Result<Self, ReleaseRejection> {
         let invalid = |e: toml::de::Error| invalid(format!("{MANIFEST}: {e}"));
-        // A release stored before SDK 8 names `world` `contract`; its row
-        // and bundle keep that spelling, so the digest and the row match.
+        // `version`, `engine` and their old keys are read here, with their
+        // own refusals; the card reads the rest.
         let mut card = value.clone();
-        let old_world_key = value
-            .get("package")
-            .and_then(|p| p.get(OLD_WORLD))
-            .is_some();
-        if let Some(package) = card.get_mut("package").and_then(toml::Value::as_table_mut)
-            && let Some(alias) = package.remove(OLD_WORLD)
-        {
-            package.entry("world").or_insert(alias);
-        }
+        let mut take = |key: &str| {
+            let package = card.get_mut("package")?.as_table_mut()?;
+            package.remove(key)
+        };
+        let version = take("version");
+        let engine = take("engine");
+        let old: Vec<(&'static str, toml::Value)> = OLD_ENGINE_KEYS
+            .into_iter()
+            .filter_map(|key| Some((key, take(key)?)))
+            .collect();
+        let text = |value: &toml::Value| match value {
+            toml::Value::String(text) => text.trim().to_owned(),
+            other => other.to_string(),
+        };
+        let version = version.map(|v| parse_version(&text(&v))).transpose()?;
+        let (engine_text, old_engine_key) = match (engine, old.first()) {
+            (Some(_), Some((key, _))) => {
+                return Err(self::invalid(format!(
+                    "[package] engine replaces {key}; write engine only"
+                )));
+            }
+            (Some(engine), None) => (text(&engine), None),
+            (None, Some((key, old))) => match old.as_integer() {
+                Some(major) if major >= 0 => (format!("^{major}.0"), Some(*key)),
+                _ => {
+                    return Err(self::invalid(format!(
+                        "[package] {key} is not a whole number"
+                    )));
+                }
+            },
+            (None, None) => {
+                return Err(ReleaseRejection::new(
+                    RejectionCode::EngineInvalid,
+                    "[package] engine is required: write engine = \"^1.0\"",
+                ));
+            }
+        };
+        let engine = parse_engine(&engine_text)?;
         let Card { package, onchain } = card.try_into().map_err(invalid)?;
         if let Some(label) = onchain.keys().find(|l| !is_name(l) || *l == "wallet") {
             return Err(self::invalid(format!(
@@ -182,8 +233,10 @@ impl PackageManifest {
             display_name: package.display_name,
             description: package.description,
             icon: package.icon,
-            world: package.world,
-            old_world_key,
+            version,
+            engine,
+            engine_text,
+            old_engine_key,
             chains,
             tags: package.tags,
             skills: package.skills,
@@ -193,12 +246,12 @@ impl PackageManifest {
         })
     }
 
-    /// The bundle members the file declares, itself included: its assets
-    /// and, with `[onchain]`, each interface file and the compiled
-    /// `descriptor.json`. The component is optional: a package without one
-    /// has no tools.
+    /// The bundle members the file declares, itself included: its assets,
+    /// the generated `provenance.json` and, with `[onchain]`, each interface
+    /// file and the compiled `descriptor.json`. The component is optional: a
+    /// package without one has no tools.
     pub fn members(&self) -> BTreeSet<String> {
-        let mut members = BTreeSet::from([MANIFEST.to_owned()]);
+        let mut members = BTreeSet::from([MANIFEST.to_owned(), PROVENANCE.to_owned()]);
         members.extend(self.assets().map(str::to_owned));
         if !self.onchain.is_empty() {
             members.insert(DESCRIPTOR.to_owned());
@@ -211,13 +264,16 @@ impl PackageManifest {
         members
     }
 
-    /// The declared members the bundle may lack: the interfaces of entries
-    /// that are only an address, unless an asset.
+    /// The declared members the bundle may lack: `provenance.json` (a
+    /// release stored before versioning has none; the release check
+    /// requires it) and the interfaces of entries that are only an address,
+    /// unless an asset.
     pub(crate) fn optional(&self) -> BTreeSet<String> {
         let mut optional: BTreeSet<String> = (self.onchain.iter())
             .filter(|(_, contract)| contract.address_only())
             .filter_map(|(label, contract)| contract.interface(label))
             .collect();
+        optional.insert(PROVENANCE.to_owned());
         for path in self.assets() {
             optional.remove(path);
         }
@@ -248,15 +304,28 @@ impl PackageManifest {
             .chain(self.guards.as_deref())
     }
 
-    /// Refuses the pre-SDK 8 `[package] contract`: what is packed or
-    /// published now says `world`. Only stored releases read it.
+    /// What a release packed or published now must say: `engine`, not an
+    /// old key, and a `version`. Only stored releases read without them.
     pub(crate) fn new_release(&self) -> Result<(), ReleaseRejection> {
-        match self.old_world_key {
-            true => Err(invalid(format!(
-                "[package] {OLD_WORLD} is the name before SDK 8; write world = {}",
-                self.world
-            ))),
-            false => Ok(()),
+        match self.old_engine_key {
+            Some("contract") => {
+                return Err(invalid(
+                    "[package] contract is the name before SDK 8; write engine = \"^1.0\" and a version",
+                ));
+            }
+            Some(key) => {
+                return Err(invalid(format!(
+                    "[package] {key} is the name before SDK 8 versioning; write engine = \"^1.0\" and a version"
+                )));
+            }
+            None => {}
+        }
+        match self.version {
+            Some(_) => Ok(()),
+            None => Err(ReleaseRejection::new(
+                RejectionCode::VersionInvalid,
+                "[package] version is required: write version = \"1.0.0\"",
+            )),
         }
     }
 
@@ -268,12 +337,9 @@ impl PackageManifest {
         members: &BTreeMap<String, Vec<u8>>,
         catalogue: &dyn Catalogue,
     ) -> Result<Option<Descriptor>, ReleaseRejection> {
-        if self.world != WORLD {
-            return Err(ReleaseRejection::new(
-                RejectionCode::ContractMismatch,
-                format!("world {}; this host runs {WORLD}", self.world),
-            ));
-        }
+        // The imports are held against `engine` when the component is
+        // checked; opening needs only that this host serves the range.
+        crate::version::check_engine(&self.engine, &self.engine_text, &[])?;
         self.config
             .validate()
             .map_err(|e| invalid(e.message.clone()))?;
@@ -294,7 +360,7 @@ impl PackageManifest {
         self.check_tags().map_err(invalid)?;
         for path in self.assets() {
             check_path(path).map_err(invalid)?;
-            if [MANIFEST, COMPONENT, DESCRIPTOR].contains(&path) {
+            if [MANIFEST, COMPONENT, DESCRIPTOR, PROVENANCE].contains(&path) {
                 return Err(invalid(format!(
                     "an icon, skill or guards file cannot be {path}"
                 )));
@@ -378,14 +444,6 @@ impl PackageManifest {
         if chains.is_empty() {
             return Err("[package] chains is empty; omit it for a chain-neutral package".into());
         }
-        for (i, chain) in chains.iter().enumerate() {
-            if family(chain).is_none() {
-                return Err(format!("[package] chain {chain:?} is not a known chain"));
-            }
-            if chains[..i].contains(chain) {
-                return Err(format!("[package] chain {chain} is listed twice"));
-            }
-        }
         if let Some(missing) = capabilities
             .transactions
             .iter()
@@ -398,7 +456,7 @@ impl PackageManifest {
         }
         let covered = |id: u64| {
             chains.iter().any(|chain| {
-                chain == "evm"
+                wildcard_family(chain) == Some(aomi_sandbox::Family::Evm)
                     || CHAINS
                         .iter()
                         .any(|(name, _, chain_id)| name == chain && *chain_id == Some(id))
@@ -499,7 +557,11 @@ impl StoredManifest<'_> {
     /// a chain-neutral package.
     pub fn chains(&self) -> Option<Vec<String>> {
         let chains = &self.0["package"]["chains"];
-        chains.is_array().then(|| entries(chains))
+        chains.is_array().then(|| {
+            (entries::<String>(chains).iter())
+                .map(|chain| canonical_chain(chain).to_owned())
+                .collect()
+        })
     }
 
     /// `[package] tags` as a card shows them: the entries that read.
@@ -542,4 +604,94 @@ fn entries<T: DeserializeOwned>(list: &Value) -> Vec<T> {
     let list = list.as_array().into_iter().flatten();
     list.filter_map(|entry| T::deserialize(entry).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(fields: &str) -> Result<PackageManifest, ReleaseRejection> {
+        PackageManifest::parse(&format!(
+            "[package]\nname = \"example\"\ndescription = \"Example\"\nversion = \"1.0.0\"\nengine = \"^1.0\"\n{fields}"
+        ))
+    }
+
+    #[test]
+    fn chains_cover_transactions_and_typed_data_domains() {
+        for (chain, permission, covered) in [
+            ("base", "evm", true),
+            ("evm:*", "evm", true),
+            ("solana", "svm", true),
+            ("svm:*", "svm", true),
+            ("evm:*", "svm", false),
+            ("svm:*", "evm", false),
+        ] {
+            let package = manifest(&format!(
+                "chains = [{chain:?}]\n[capabilities]\ntransactions = [{permission:?}]"
+            ))
+            .unwrap();
+            assert_eq!(
+                package.check_chains().is_ok(),
+                covered,
+                "{chain}, {permission}"
+            );
+        }
+        for (chain, covered) in [
+            ("base", true),
+            ("ethereum", false),
+            ("evm:*", true),
+            ("svm:*", false),
+        ] {
+            let package = manifest(&format!("chains = [{chain:?}]\n[[capabilities.signatures]]\nkind = \"evm-typed-data\"\ndomains = [{{ chain_id = 8453 }}]")).unwrap();
+            assert_eq!(package.check_chains().is_ok(), covered, "{chain}");
+        }
+        for bad in ["*", "base:*", "solana:*", "1", "unknown"] {
+            assert!(manifest(&format!("chains = [{bad:?}]")).is_err());
+        }
+        assert!(manifest("chains = [\"svm\", \"svm:*\"]").is_err());
+    }
+
+    #[test]
+    fn deployment_keys_are_names_even_under_a_wildcard() {
+        for (name, f, address) in [
+            ("base", "evm", "0x0000000000000000000000000000000000000001"),
+            (
+                "solana",
+                "svm",
+                "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+            ),
+        ] {
+            let wildcard = format!("{f}:*");
+            for selector in [name, &wildcard] {
+                let package = |key| {
+                    manifest(&format!("chains = [{selector:?}]\n[onchain.pool]\naddress = {{ {key:?} = {address:?} }}")).unwrap()
+                };
+                assert!(package(name).descriptor(&BTreeMap::new()).is_ok());
+                assert!(package(&wildcard).descriptor(&BTreeMap::new()).is_err());
+                assert!(package(f).descriptor(&BTreeMap::new()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn stored_and_written_chain_words_have_one_spelling() {
+        let written = manifest("chains = [\"evm\", \"svm\", \"base\"]").unwrap();
+        assert_eq!(
+            written.json["package"]["chains"],
+            json!(["evm:*", "svm:*", "base"])
+        );
+        let mut old = written.json.clone();
+        old["package"]["chains"] = json!(["evm", "svm", "base"]);
+        assert_eq!(
+            PackageManifest::stored(&old).unwrap().chains,
+            written.chains
+        );
+        assert_eq!(StoredManifest(&old).chains(), written.chains);
+        assert!(manifest("").unwrap().chains.is_none());
+        let inferred = manifest(
+            "[onchain.pool]\naddress = { base = \"0x0000000000000000000000000000000000000001\" }",
+        )
+        .unwrap();
+        assert_eq!(inferred.json["package"]["chains"], json!(["base"]));
+    }
 }
