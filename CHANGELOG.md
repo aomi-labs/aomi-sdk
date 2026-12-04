@@ -47,8 +47,10 @@ names, interfaces and tokens. Components built for 1.0 link unchanged, and a man
 - `Descriptor::review(label, chain, data, value, wallet)` and `review_ix(label, accounts, data,
   wallet)` return the decoded call only (no heading, no package name, no lookup); a Solana
   instruction whose arguments do not decode shows their raw bytes.
-- 1.0's write titles (`[onchain.<label>.title]`) are read and ignored where a 1.0 host could run
-  the package, and in a stored 1.0 release's `descriptor.json`; under 1.1 they are refused.
+- 1.0's write titles (`[onchain.<label>.title]`) still pack into `descriptor.json` as written where
+  a 1.0 host could run the package, so a 1.0 package repacks to the same descriptor and its stored
+  rows load; nothing reads them. Under 1.1 they are refused.
+- `pack` refuses a member whose real path (symlinked parent directories included) leaves the package.
 - `descriptor.json` carries `name`, `icon` and `token` when set.
 
 ### Fixed

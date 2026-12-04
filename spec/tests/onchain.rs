@@ -6,8 +6,8 @@ use alloy_dyn_abi::DynSolValue;
 use alloy_json_abi::Function;
 use alloy_primitives::{Address, U256};
 use aomi_spec::{
-    BuiltBy, Bundle, Decimals, EvaluatorIds, OwnToken, RejectionCode, ReleaseRejection, TokenEntry,
-    TokenRegistry,
+    BuiltBy, Bundle, Decimals, EvaluatorIds, Metadata, OwnToken, RejectionCode, ReleaseRejection,
+    TokenEntry, TokenRegistry,
 };
 use serde_json::{Value, json};
 
@@ -335,37 +335,78 @@ fn titles_and_display_keys_are_refused() {
     assert!(refusal.contains("unknown field `title`"), "{refusal}");
 }
 
-/// 1.0 had write titles: a 1.0 package with them still packs and opens,
-/// and so does a stored 1.0 release whose `descriptor.json` kept them.
+/// What 1.0 packed for `examples/evm-lend` (titles and all), which its
+/// compiled component hashes.
+const EVM_LEND_1_0: &str = r#"{"contracts":{"pool":{"address":{"base":"0xa238dd80c259a72e81d7e4664a9801593f98d1c5"},"approval_spender":true,"family":"evm","interface":"abi/pool.json","reads":["getUserAccountData"],"verify":null,"writes":[{"checks":[{"at":{"arg":2},"expect":"$wallet","name":"onBehalfOf"}],"name":"supply","native_value":false,"selector":"0x617ba037","signature":"supply(address,uint256,address,uint16)","title":"Supply {asset}"},{"checks":[{"at":{"arg":2},"expect":"$wallet","name":"to"}],"name":"withdraw","native_value":false,"selector":"0x69328dec","signature":"withdraw(address,uint256,address)","title":"Withdraw {asset}"}]}}}"#;
+
+/// A 1.0 package with write titles repacks to the `descriptor.json` 1.0
+/// wrote, so its component still matches, and its release row loads.
 #[test]
-fn a_1_0_release_with_write_titles_still_opens() {
-    let text = format!(
-        "{}[onchain.pool]\naddress = {{ base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }}\nwrite = [\"supply\", \"withdraw\"]\n[onchain.pool.title]\nsupply = \"Supply {{asset}} \"\n",
-        HEAD.replace("engine = \"^1.1\"", "engine = \"^1.0\"")
+fn a_1_0_package_repacks_to_its_1_0_descriptor() {
+    let pool = read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/evm-lend/packages/evm-lend/abi/pool.json"
+    ));
+    let text = r#"[package]
+name = "evm-lend"
+description = "Lend."
+version = "1.0.0"
+engine = "^1.0"
+chains = ["base"]
+[onchain.pool]
+address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
+write = ["supply", "withdraw"]
+approval_spender = true
+[onchain.pool.check]
+supply = { onBehalfOf = "$wallet" }
+withdraw = { to = "$wallet" }
+[onchain.pool.title]
+supply = "Supply {asset}"
+withdraw = "Withdraw {asset}"
+"#;
+    let bundle = pack(&[("aomi.toml", text), ("abi/pool.json", &pool)]).unwrap();
+    assert_eq!(
+        bundle.member("descriptor.json").unwrap(),
+        EVM_LEND_1_0.as_bytes()
     );
-    let bundle = pack(&[("aomi.toml", &text)]).unwrap();
-    let file = bundle.member("descriptor.json").unwrap();
-    let mut stored: Value = serde_json::from_slice(file).unwrap();
-    // Sorted keys, compact: the canonical form of this file.
-    assert_eq!(serde_json::to_vec(&stored).unwrap(), file);
-    assert!(
-        stored["contracts"]["pool"]["writes"][0]
-            .get("title")
-            .is_none()
-    );
-    stored["contracts"]["pool"]["writes"][0]["title"] = json!("Supply {asset} ");
-    let stored = serde_json::to_vec(&stored).unwrap();
-    let reopened = swapped(&bundle, "descriptor.json", &stored).unwrap();
-    assert_eq!(reopened.descriptor(), bundle.descriptor());
-    // Anything else in the file still has to be what the manifest compiles to.
-    let other = String::from_utf8(stored)
-        .unwrap()
-        .replace("\"supply\"", "\"lend\"");
-    let refusal = swapped(&bundle, "descriptor.json", other.as_bytes())
+    let row = Metadata::stored(&json!(bundle.metadata())).unwrap();
+    assert_eq!(row.descriptor.as_ref(), bundle.descriptor());
+}
+
+/// A `descriptor.json` of the wrong shape is refused, not a panic.
+#[test]
+fn a_misshapen_descriptor_is_refused() {
+    let bundle = aave("").unwrap();
+    for file in ["[]", r#"{"contracts":{"pool":[]}}"#] {
+        let refusal = swapped(&bundle, "descriptor.json", file.as_bytes())
+            .err()
+            .unwrap();
+        assert!(
+            refusal.message.contains("pack it again"),
+            "{file}: {}",
+            refusal.message
+        );
+    }
+}
+
+/// A member under a symlinked directory that leads out of the package is
+/// refused, not copied.
+#[cfg(unix)]
+#[test]
+fn an_interface_may_not_leave_the_package() {
+    let outside = folder(&[]);
+    let dir = folder(&[(
+        "aomi.toml",
+        &format!(
+            "{HEAD}[onchain.pool]\naddress = {{ base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\" }}\ninterface = \"shared/pool.json\"\nwrite = [\"supply\"]\n"
+        ),
+    )]);
+    std::os::unix::fs::symlink(outside.path().join("abi"), dir.path().join("shared")).unwrap();
+    let refusal = Bundle::pack(dir.path(), None, &EvaluatorIds, &BuiltBy::spec())
         .err()
         .unwrap();
     assert!(
-        refusal.message.contains("pack it again"),
+        refusal.message.contains("outside the package"),
         "{}",
         refusal.message
     );
