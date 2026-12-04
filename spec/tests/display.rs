@@ -2564,7 +2564,10 @@ mod review6 {
             "{review}"
         );
         let sandbox = aomi_sandbox::Sandbox::new().unwrap();
-        let refusal = stored.check_component(&sandbox, "local").await.err();
+        let refusal = (stored
+            .check(&sandbox, "local", &aomi_spec::TokenRegistry::default())
+            .await)
+            .err();
         let refusal = refusal.map(|r| r.message);
         assert!(
             refusal.as_deref().is_some_and(|m| m.contains("Lamports")),

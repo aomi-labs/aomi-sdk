@@ -58,8 +58,8 @@ enum Command {
     /// Run every fixture case (`fixtures/<case>.json`) of a package folder
     /// on its component in the sandbox, against the recorded HTTP, chain
     /// and simulation replies, after packing and checking it as `check`
-    /// does. Staged transactions are checked against the package's own
-    /// `[onchain]` rows.
+    /// does (token entries need `--tokens` here too). Staged transactions
+    /// are checked against the package's own `[onchain]` rows.
     Test {
         folder: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
@@ -68,6 +68,9 @@ enum Command {
         /// Only this case (a file stem); repeat for more.
         #[arg(long = "case")]
         cases: Vec<String>,
+        /// As `check --tokens`: required when the package has token entries.
+        #[arg(long)]
+        tokens: Option<PathBuf>,
     },
     /// Read a package folder's `[package] name`, and nothing else of its
     /// `aomi.toml`: `pack` checks the rest. On a project root: the
@@ -190,39 +193,8 @@ impl Command {
     async fn run(self) -> Result<Value, Refusal> {
         match self {
             Self::Check { path, wasm, tokens } => {
-                let open = |path: &Path, wasm: Option<&Path>| -> Result<Bundle, Refusal> {
-                    Ok(match path.is_dir() {
-                        true => Bundle::pack(path, wasm, &EvaluatorIds, &built_by())?,
-                        false => Bundle::from_tar(&read(path)?, &EvaluatorIds)?,
-                    })
-                };
                 let bundle = open(&path, wasm.as_deref())?;
-                let registry = match &tokens {
-                    Some(tokens) => {
-                        let registry = open(tokens, None)?;
-                        let descriptor = registry.descriptor().ok_or_else(|| {
-                            Refusal::new(
-                                "manifest_invalid",
-                                format!("{} has no [onchain] tokens", tokens.display()),
-                            )
-                        })?;
-                        TokenRegistry::of(descriptor)
-                            .map_err(|e| Refusal::new("manifest_invalid", e))?
-                    }
-                    // Token entries are checked against the registry, never skipped.
-                    None if (bundle.descriptor().into_iter())
-                        .flat_map(|d| d.contracts.values())
-                        .any(|d| d.token.is_some()) =>
-                    {
-                        return Err(Refusal::new(
-                            "manifest_invalid",
-                            "[onchain] token entries are checked against the aomi/tokens registry, \
-                             and none was given: `aomi build check` fetches it from the Build API; \
-                             offline, pass --tokens <aomi/tokens folder or bundle file>",
-                        ));
-                    }
-                    None => TokenRegistry::default(),
-                };
+                let registry = token_registry(tokens.as_deref(), &bundle)?;
                 let mut inputs = bundle
                     .manifest()
                     .members()
@@ -258,7 +230,8 @@ impl Command {
                 folder,
                 wasm,
                 cases,
-            } => fixtures::run(&folder, wasm.as_deref(), &cases).await,
+                tokens,
+            } => fixtures::run(&folder, wasm.as_deref(), &cases, tokens.as_deref()).await,
             Self::Manifest { folder } => {
                 let path = folder.join("aomi.toml");
                 let text = std::fs::read_to_string(&path).map_err(|e| Refusal::io(&path, e))?;
@@ -327,6 +300,45 @@ impl Command {
             }
             Self::Doctor { path } => Ok(doctor::run(&path)),
         }
+    }
+}
+
+/// A package folder, packed first, or a bundle file.
+fn open(path: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
+    Ok(match path.is_dir() {
+        true => Bundle::pack(path, wasm, &EvaluatorIds, &built_by())?,
+        false => Bundle::from_tar(&read(path)?, &EvaluatorIds)?,
+    })
+}
+
+/// What `bundle`'s token entries are held against: the `aomi/tokens`
+/// folder or bundle at `tokens`. Without one, a bundle with token entries
+/// is refused (they are checked, never skipped) and any other gets the
+/// empty registry. `check` and `test` both read `--tokens` here.
+pub(crate) fn token_registry(
+    tokens: Option<&Path>,
+    bundle: &Bundle,
+) -> Result<TokenRegistry, Refusal> {
+    let invalid = |message: String| Refusal::new("manifest_invalid", message);
+    match tokens {
+        Some(tokens) => {
+            let registry = open(tokens, None)?;
+            let descriptor = (registry.descriptor())
+                .ok_or_else(|| invalid(format!("{} has no [onchain] tokens", tokens.display())))?;
+            TokenRegistry::of(descriptor).map_err(invalid)
+        }
+        None if (bundle.descriptor().into_iter())
+            .flat_map(|d| d.contracts.values())
+            .any(|d| d.token.is_some()) =>
+        {
+            Err(invalid(
+                "[onchain] token entries are checked against the aomi/tokens registry, \
+                 and none was given: `aomi build` fetches it from the Build API; \
+                 offline, pass --tokens <aomi/tokens folder or bundle file>"
+                    .to_owned(),
+            ))
+        }
+        None => Ok(TokenRegistry::default()),
     }
 }
 
