@@ -88,7 +88,7 @@ skills = [{ id = "tokens", path = "skills/tokens.md", description = "Tokens." }]
 
 [onchain.msol]
 address = { solana = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So" }
-token = { symbol = "mSOL", name = "Marinade staked SOL", decimals = 9 }
+token = { symbol = "mSOL", name = "Marinade Staked SOL", decimals = 9 }
 TOML
 
 for dir in examples/*/packages/*/; do

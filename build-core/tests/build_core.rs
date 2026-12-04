@@ -1318,3 +1318,79 @@ fn check_and_test_need_the_registry_for_token_entries() {
         assert!(ok, "{checked}");
     }
 }
+
+/// RV-SDK-DOCS 1: a Rust package folder checked without its component would
+/// pack as text-only and list none of its tools, reading `all titled` while
+/// a compiled tool has no title. `check`, `pack` and `test` refuse it; with
+/// the component, every tool it lists is covered.
+#[test]
+fn a_rust_package_is_never_checked_without_its_component() {
+    let package = folder(&hello());
+    std::fs::write(
+        package.path().join("Cargo.toml"),
+        "[package]\nname = \"hello-reader\"\n",
+    )
+    .unwrap();
+    let out = package.path().join("out.tar");
+    for args in [
+        vec!["check", path(package.path())],
+        vec!["pack", path(package.path()), "--out", path(&out)],
+        vec!["test", path(package.path())],
+    ] {
+        let (refused, ok) = core(&args);
+        assert!(!ok, "{args:?}: {refused}");
+        assert_eq!(
+            refused["error"]["code"], "component_missing",
+            "{args:?}: {refused}"
+        );
+        let message = refused["error"]["message"].as_str().unwrap();
+        for says in ["Cargo.toml", "--wasm", "aomi build pack"] {
+            assert!(message.contains(says), "{says}: {message}");
+        }
+    }
+    let wasm = Path::new(FIXTURES).join("hello_reader.wasm");
+    let (checked, ok) = core(&["check", path(package.path()), "--wasm", path(&wasm)]);
+    assert!(ok, "{checked}");
+    assert_eq!(
+        checked["untitled"],
+        json!(["[tools.price] title"]),
+        "{checked}"
+    );
+    assert_eq!(
+        checked["coverage"], "no title: [tools.price] title",
+        "{checked}"
+    );
+}
+
+/// RV-SDK-DOCS 1: a `--tokens` registry with no owned token deployments
+/// (a wrong path, an ordinary package) would leave every name unchecked.
+#[test]
+fn a_registry_without_tokens_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("tokens");
+    std::fs::create_dir_all(registry.join("skills")).unwrap();
+    std::fs::write(registry.join("skills/t.md"), "T.").unwrap();
+    std::fs::write(
+        registry.join("aomi.toml"),
+        "[package]\nname = \"tokens\"\ndescription = \"T.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\nskills = [{ id = \"t\", path = \"skills/t.md\", description = \"T.\" }]\n[onchain.pool]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\n",
+    )
+    .unwrap();
+    let plain = folder(&hello());
+    let wasm = Path::new(FIXTURES).join("hello_reader.wasm");
+    for command in ["check", "test"] {
+        let (refused, ok) = core(&[
+            command,
+            path(plain.path()),
+            "--wasm",
+            path(&wasm),
+            "--tokens",
+            path(&registry),
+        ]);
+        assert!(!ok, "{command}: {refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("no token deployments"),
+            "{command}: {message}"
+        );
+    }
+}

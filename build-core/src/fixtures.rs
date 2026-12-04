@@ -32,7 +32,6 @@ use aomi_sdk::fixture::{
     self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
 };
 use aomi_spec::guards::PackageGuards;
-use aomi_spec::{Bundle, EvaluatorIds};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -70,7 +69,7 @@ pub async fn run(
     only: &[String],
     tokens: Option<&Path>,
 ) -> Result<Value, Refusal> {
-    let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
+    let bundle = crate::pack(folder, wasm)?;
     let registry = crate::token_registry(tokens, &bundle)?;
     let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
     let checked = bundle.check(&sandbox, "local", &registry).await?;

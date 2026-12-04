@@ -195,6 +195,11 @@ impl TokenRegistry {
         }
         Ok(registry)
     }
+
+    /// Whether it lists no token deployment.
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
 }
 
 impl Descriptor {
