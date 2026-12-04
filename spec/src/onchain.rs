@@ -979,7 +979,7 @@ impl Descriptor {
             let amount = amount.trim_end_matches('0').trim_end_matches('.');
             details.push(format!("sends {amount} native"));
         }
-        let heading = (d.show_write(chain, i, &values, lookup))
+        let heading = (d.show_write(chain, i, &values, lookup, false))
             .and_then(|display| display.title)
             .unwrap_or_else(|| title(package, called));
         Some(format!("{heading}\n{}", details.join("; ")))
@@ -1035,7 +1035,7 @@ impl Descriptor {
         } else if integers {
             details += "; integers in base units";
         }
-        let heading = (d.show_ix(i, accounts, decoded.as_ref(), lookup))
+        let heading = (d.show_ix(i, accounts, decoded.as_ref(), lookup, false))
             .and_then(|shown| shown.title)
             .unwrap_or_else(|| title(package, &write.name));
         Some(format!("{heading}\n{details}"))
@@ -1249,7 +1249,12 @@ impl Deployment {
 
     /// The display of a call on `chain` with these values: `title`
     /// rendered, the chips of every typed value but the call's own
-    /// `excluded` addresses.
+    /// `excluded` addresses. Without `chips` only the title (a signing
+    /// review's heading): no chip resolves a token, so none vouches for it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One rendering for writes, reads, instructions and accounts"
+    )]
     fn show(
         &self,
         chain: &str,
@@ -1258,13 +1263,14 @@ impl Deployment {
         outputs: Option<&Value>,
         excluded: &[&str],
         lookup: &dyn Lookup,
+        chips: bool,
     ) -> Display {
         let listed = self
             .tokens
             .get(chain)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        Call::new(
+        let call = Call::new(
             &view.fields,
             inputs,
             outputs,
@@ -1272,8 +1278,14 @@ impl Deployment {
             excluded,
             listed,
             lookup,
-        )
-        .display(view.title.as_ref())
+        );
+        match chips {
+            true => call.display(view.title.as_ref()),
+            false => Display {
+                title: view.title.as_ref().and_then(|t| t.render(&call)),
+                chips: Vec::new(),
+            },
+        }
     }
 
     /// The display of write `i` called on `chain` with decoded `values`;
@@ -1284,12 +1296,13 @@ impl Deployment {
         i: usize,
         values: &[DynSolValue],
         lookup: &dyn Lookup,
+        chips: bool,
     ) -> Option<Display> {
         let called = self.address.get(chain)?;
         let write = &self.writes[i];
         let view = self.write_view(write).ok()?;
         let inputs = named(values, &write.args);
-        Some(self.show(chain, &view, &inputs, None, &[called], lookup))
+        Some(self.show(chain, &view, &inputs, None, &[called], lookup, chips))
     }
 
     /// The display of an EVM call to it on `chain`: the write or read
@@ -1307,7 +1320,7 @@ impl Deployment {
     ) -> Option<Display> {
         if let Some(i) = self.write_at(calldata) {
             let values = decode(&self.writes[i].signature, &calldata[4..])?;
-            return self.show_write(chain, i, &values, lookup);
+            return self.show_write(chain, i, &values, lookup, true);
         }
         let called = self.address.get(chain)?;
         let selector = calldata.get(..4)?;
@@ -1332,6 +1345,7 @@ impl Deployment {
             outputs.as_ref(),
             &[called],
             lookup,
+            true,
         ))
     }
 
@@ -1343,6 +1357,7 @@ impl Deployment {
         accounts: &[String],
         decoded: Option<&Value>,
         lookup: &dyn Lookup,
+        chips: bool,
     ) -> Option<Display> {
         let mut inputs = serde_json::Map::new();
         for (name, key) in self.writes[i].accounts.iter().zip(accounts) {
@@ -1354,7 +1369,7 @@ impl Deployment {
         let (chain, program) = self.program()?;
         let view = self.write_view(&self.writes[i]).ok()?;
         let inputs = Value::Object(inputs);
-        Some(self.show(chain, &view, &inputs, None, &[program], lookup))
+        Some(self.show(chain, &view, &inputs, None, &[program], lookup, chips))
     }
 
     /// A Solana program's chain and address, as it is deployed: never a
@@ -1374,7 +1389,7 @@ impl Deployment {
         lookup: &dyn Lookup,
     ) -> Option<Display> {
         let (i, decoded) = self.instruction(data)?;
-        self.show_ix(i, accounts, decoded.as_ref(), lookup)
+        self.show_ix(i, accounts, decoded.as_ref(), lookup, true)
     }
 
     /// The display of the Solana account at `address`, of type `account`
@@ -1399,6 +1414,7 @@ impl Deployment {
             Some(fields),
             &[address, program],
             lookup,
+            true,
         ))
     }
 
