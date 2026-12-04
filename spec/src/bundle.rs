@@ -382,8 +382,7 @@ impl Bundle {
         let Some(descriptor) = &self.descriptor else {
             return Ok(());
         };
-        (descriptor.check_tokens(&self.id(publisher), registry))
-            .map_err(|e| ReleaseRejection::new(RejectionCode::ManifestInvalid, e))
+        (descriptor.check_tokens(&self.id(publisher), registry)).map_err(manifest_invalid)
     }
 
     /// `publisher`'s package id for this bundle, `<publisher>/<name>`.
