@@ -1,8 +1,14 @@
 # aomi-openapi
 
-Generates API clients and tool stubs for Aomi packages from OpenAPI specs. Install it with
-`cargo install aomi-openapi`. The `aomi build` command of the npm CLI is a
-different tool: it scaffolds, tests and publishes packages.
+Generates API clients and tool stubs for Aomi packages from OpenAPI specs. It is not on
+crates.io; install it from this repository at the revision Aomi's packages use:
+
+```sh
+cargo install --locked --git https://github.com/aomi-labs/aomi-sdk --rev 6bbd16f855dca1c257696fed220833951246138d aomi-openapi
+```
+
+The `aomi build` command of the npm CLI is a different tool: it scaffolds, tests and publishes
+packages.
 
 ```
 gen-specs ──▶ gen-client ──▶ gen-tool ──▶ curate ──▶ cargo build
@@ -36,8 +42,10 @@ shared crate otherwise; `--shared` forces the shared crate.
 
 A package's `Cargo.toml` takes `aomi-sdk` and `aomi-progenitor-client` from the workspace
 (`{ workspace = true }`) when the root `Cargo.toml` declares `aomi-sdk` in
-`[workspace.dependencies]`, and by version (`aomi-sdk = "8"`) otherwise, as in a project from
-`aomi build init`.
+`[workspace.dependencies]`, and otherwise pin both to the git revision of this repository
+that `aomi-openapi` was built from (`aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk",
+rev = "…" }`), as in a project from `aomi build init`: neither crate is on crates.io at
+version 8. The switch to registry versions is `SDK_ON_CRATES_IO` in `openapi/src/client/mod.rs`.
 
 ```
 packages/<name>/openapi.yaml       crates/clients/<name>/openapi.yaml    (1) spec

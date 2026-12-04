@@ -227,12 +227,13 @@ fn wire_manifests(
 
 /// How generated manifests name `aomi-sdk` and `aomi-progenitor-client`:
 /// from the root workspace when its `[workspace.dependencies]` has
-/// `aomi-sdk` (the packages repository), else by version (a project from
-/// `aomi build init`, whose packages are their own crates).
+/// `aomi-sdk` (the packages repository), else pinned to this repository (a
+/// project from `aomi build init`, whose packages are their own crates; see
+/// [`Source`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Deps {
     Workspace,
-    Versions,
+    Pinned,
 }
 
 impl Deps {
@@ -258,7 +259,7 @@ impl Deps {
         if declared {
             Self::Workspace
         } else {
-            Self::Versions
+            Self::Pinned
         }
     }
 
@@ -266,20 +267,79 @@ impl Deps {
     pub(crate) fn sdk(self) -> String {
         match self {
             Self::Workspace => "{ workspace = true }".into(),
-            Self::Versions => format!("\"{SDK_VERSION}\""),
+            Self::Pinned => Source::current().requirement(SDK_VERSION),
         }
     }
 
     fn progenitor(self) -> String {
         match self {
             Self::Workspace => "{ workspace = true }".into(),
-            Self::Versions => format!("\"{PROGENITOR_CLIENT_VERSION}\""),
+            Self::Pinned => Source::current().requirement(PROGENITOR_CLIENT_VERSION),
         }
     }
 }
 
+/// Where a generated manifest takes this repository's crates (`aomi-sdk`,
+/// `aomi-progenitor-client`) from. Neither is on crates.io at the version
+/// this tool targets (aomi-sdk stops at 7.0.0), so they are pinned to the git
+/// revision this binary was built from (`build.rs`). Set
+/// [`SDK_ON_CRATES_IO`] once they are published to write registry versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Registry,
+    Git { rev: &'static str },
+}
+
+/// `true` once aomi-sdk 8 and aomi-progenitor-client are on crates.io. The
+/// `aomi build tool add` scaffold has the same switch in
+/// `build-core/src/scaffold.rs`.
+const SDK_ON_CRATES_IO: bool = false;
+pub(crate) const SDK_GIT: &str = "https://github.com/aomi-labs/aomi-sdk";
+
+impl Source {
+    pub(crate) fn current() -> Self {
+        if SDK_ON_CRATES_IO {
+            Self::Registry
+        } else {
+            Self::Git {
+                rev: env!("AOMI_SDK_GIT_REV"),
+            }
+        }
+    }
+
+    /// The requirement as written after `name = ` in a manifest.
+    pub(crate) fn requirement(self, version: &str) -> String {
+        self.table(version, &[]).to_string()
+    }
+
+    /// The requirement as a TOML value, with `extra` keys (such as
+    /// `default-features`) after the source.
+    fn table(self, version: &str, extra: &[(&str, bool)]) -> toml_edit::Value {
+        if self == Self::Registry && extra.is_empty() {
+            return version.into();
+        }
+        let mut table = toml_edit::InlineTable::new();
+        match self {
+            Self::Registry => {
+                table.insert("version", version.into());
+            }
+            Self::Git { rev } => {
+                table.insert("git", SDK_GIT.into());
+                if !rev.is_empty() {
+                    table.insert("rev", rev.into());
+                }
+            }
+        }
+        for &(key, on) in extra {
+            table.insert(key, on.into());
+        }
+        table.fmt();
+        table.into()
+    }
+}
+
 /// Registry requirement for `aomi-sdk`: the major version of this crate.
-const SDK_VERSION: &str = env!("CARGO_PKG_VERSION_MAJOR");
+pub(crate) const SDK_VERSION: &str = env!("CARGO_PKG_VERSION_MAJOR");
 /// Registry requirement for `aomi-progenitor-client`; a test keeps it in step
 /// with `progenitor-client/Cargo.toml`.
 pub(crate) const PROGENITOR_CLIENT_VERSION: &str = "0.14";
@@ -295,14 +355,14 @@ fn ensure_workspace(text: &str, mode: Mode) -> Result<String> {
         .and_then(Item::as_table_mut)
         .ok_or_else(|| eyre::eyre!("Cargo.toml has no [workspace] table"))?;
     let deps = table_in(ws, "dependencies");
+    let source = Source::current();
     if !deps.contains_key("aomi-sdk") {
-        let mut sdk = toml_edit::InlineTable::new();
-        sdk.insert("version", SDK_VERSION.into());
-        sdk.insert("default-features", false.into());
+        let sdk = source.table(SDK_VERSION, &[("default-features", false)]);
         deps.insert("aomi-sdk", value(sdk));
     }
     if !deps.contains_key("aomi-progenitor-client") {
-        deps.insert("aomi-progenitor-client", value(PROGENITOR_CLIENT_VERSION));
+        let progenitor = source.table(PROGENITOR_CLIENT_VERSION, &[]);
+        deps.insert("aomi-progenitor-client", value(progenitor));
     }
     if mode == Mode::Shared {
         const GLOB: &str = "crates/clients/*";

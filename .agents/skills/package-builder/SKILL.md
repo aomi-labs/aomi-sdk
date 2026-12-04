@@ -11,6 +11,27 @@ IDL, and optional Rust tools in `src/` (built to a `wasm32-wasip2`
 component). No `src/` means a text-only package with no tools. A
 project root `aomi.toml` lists packages and agents under one publisher.
 
+## Setup
+
+- CLI: `npm install -g @aomi-labs/cli@2.0.1` (or `@next`). npm's `latest`
+  tag is still 0.2.0, which has no `aomi build`; check with `aomi --version`.
+- Rust packages: Rust 1.98 or newer and `rustup target add wasm32-wasip2`.
+- aomi-sdk 8 is not on crates.io (the newest there is 7.0.0), so
+  `aomi-sdk = "8"` does not resolve. Pin the revision Aomi's runtime and
+  packages use:
+  `aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "6bbd16f855dca1c257696fed220833951246138d" }`
+  (`features = ["evm"]` for typed EVM calls, `["svm"]` for Solana; the same
+  line with `features = ["testing"]` under `[dev-dependencies]`). A
+  `Cargo.toml` written by an older `aomi build tool add` says
+  `aomi-sdk = "8"`: replace it.
+- Builder key: aomi.build → Keys → "Publish and promote", exported as
+  `AOMI_BUILDER_KEY` (or `--key-file`). The CLI talks to
+  `https://aomi.build`; for staging set
+  `AOMI_BUILD_URL=https://staging.aomi.build`. `aomi build whoami` shows
+  the identity the key belongs to.
+- The publisher is not chosen: it is your GitHub login, lowercased (or
+  `builder-<id>` when that is taken or reserved). Use it as `--publisher`.
+
 ## The loop
 
 Run from the project root. `--package <name>` names a package of the root
@@ -58,7 +79,21 @@ Run from the project root. `--package <name>` names a package of the root
    with a builder key (`AOMI_BUILDER_KEY` or `--key-file`). Then
    `aomi build releases <package|agent> <name>`,
    `aomi build promote <kind> <name> <number>` (rolling back is promoting
-   an earlier release; always an explicit number). Private packages: `aomi build codes create <package>`.
+   an earlier release; always an explicit number).
+8. A new package is live but unlisted, and unverified until Aomi reviews
+   it. To try it: `aomi build codes create <package>` (the code is shown
+   once), then the tester runs `aomi library activate`, which asks for the
+   code. Activation alone leaves an unverified package added but off: the
+   command offers to turn it on, or run `aomi library on <publisher>/<package>`
+   (`--yes` skips the confirmation). An Aomi operator then reviews
+   the release's capability envelope (network hosts, secret slots,
+   transaction families, signature domains, guards) and lists it. Later
+   releases with the same or a narrower envelope stay verified; a wider
+   one waits for review again, so keep the envelope stable.
+9. CI: call `aomi-labs/aomi/.github/workflows/publish-packages.yml@main`
+   with secret `AOMI_BUILDER_KEY` (inputs `root`, `promote`,
+   `cli-version`, `build-url`). Aomi never compiles your source: it
+   re-packs and checks the bundle you upload.
 
 ## Rules
 
