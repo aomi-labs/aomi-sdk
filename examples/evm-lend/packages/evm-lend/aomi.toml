@@ -3,7 +3,7 @@ name = "evm-lend"
 display_name = "Lend on Base"
 description = "Supply to or withdraw from Aave V3 on Base, and read a position."
 version = "1.0.0"
-# ^1.1: names, amounts and read titles below (aomi:package 1.1).
+# ^1.1: the contract name below (aomi:package 1.1).
 engine = "^1.1"
 # The package inherits its chain from the pool address below.
 tags = ["lending"]
@@ -11,6 +11,7 @@ skills = [{ id = "evm-lend", path = "skills/evm-lend.md", description = "Supply 
 
 # Aave V3's pool on Base. Its ABI is abi/pool.json (written by
 # `aomi build onchain add pool --chain base 0xA238…`).
+# `name` is what a person sees for the contract; the model words titles.
 [onchain.pool]
 name = "Aave pool"
 address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
@@ -22,18 +23,3 @@ approval_spender = true
 [onchain.pool.check]
 supply = { onBehalfOf = "$wallet" }
 withdraw = { to = "$wallet" }
-
-# What the person sees in the trace and on the review card. `{asset}` is
-# a token address, shown as its symbol; `{amount}` uses that token's
-# decimals (the binding below). Reads take titles too.
-[onchain.pool.title]
-supply = "Supply {amount} {asset}"
-withdraw = "Withdraw {amount} {asset}"
-getUserAccountData = "Check Aave position of {user}"
-
-[onchain.pool.amounts]
-amount = "asset"
-
-# The tool's row; `#[aomi(wallet)]` on its argument adds the wallet chip.
-[tools.position]
-title = "Check Aave position"

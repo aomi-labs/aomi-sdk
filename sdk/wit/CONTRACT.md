@@ -33,7 +33,7 @@ Current version: **`aomi:package@1.1.0`** (major 1). The host serves the version
 11. Images travel as bytes with a `data` outcome.
 12. `audience = direct` tools are never shown to the model. Channels call them.
 13. `aomi.toml` declares identity, **version** and **engine**, secret slots, network hosts and
-    pacing, capabilities, skills, guards and limits, and (1.1) the titles, names and tokens a
+    pacing, capabilities, skills, guards and limits, and (1.1) the names, interfaces and tokens a
     person sees (§17). Tools come from `describe`.
 14. Every call runs on a fresh pooled instance with an empty environment, discarded stdout and
     stderr, no files, no sockets, a 30 s wall clock and a 64 MiB memory cap.
@@ -190,8 +190,8 @@ Each package folder has `aomi.toml`; the project root lists `[[packages]] path` 
 | `[network] hosts`, `[[network.pace]]` | no | §6 |
 | `[capabilities] transactions` | no | `["evm"]`, `["svm"]` or both; needed for `prepared` |
 | `[[capabilities.signatures]]` | no | needed for `sign` |
-| `[tools.<name>]` | no | per-tool settings: `writes`; 1.1: `title`, `icon`, `group` (§17) |
-| `[onchain.<label>]` | no | contracts, programs, accounts and tokens the package calls or reads, with their checks; 1.1: `name`, `icon`, `token`, `account`, read titles, `amounts` (§17) |
+| `[tools.<name>]` | no | per-tool settings: `writes`; 1.1: `icon` (§17) |
+| `[onchain.<label>]` | no | contracts, programs and tokens the package calls or reads, with their checks; 1.1: `name`, `icon`, `interface`, `token` (§17) |
 | `[limits]` | no | §9 |
 
 ```toml
@@ -347,98 +347,26 @@ Nothing listed for 1.0.0.
 
 - **1.0.0** (2 Dec 2026): the first frozen version.
 - **1.1.0** (7 Dec 2026): `continuation.signed-transaction` for venue-broadcast continuations,
-  and `"broadcaster": "venue"` on prepared transaction legs that carry a `follow-up`. Titles,
-  names and tokens for display (§17): `[package] onchain`, `[onchain.<label>]` `name`, `icon`,
-  `token`, `account`, read titles and `amounts`, `[tools.<name>]` `title`, `icon`, `group`, and
-  the `x-aomi` schema keyword on tool fields; a manifest using any of them needs
-  `engine = "^1.1"`. Components built for 1.0 link unchanged.
+  and `"broadcaster": "venue"` on prepared transaction legs that carry a `follow-up`. Names,
+  interfaces and tokens (§17): `[package] onchain`, `[onchain.<label>]` `name`, `icon`,
+  `interface`, `token`, and `[tools.<name>] icon`; a manifest using any of them needs
+  `engine = "^1.1"`. Components built for 1.0 link unchanged. 1.0's write titles are gone: the
+  model words every title.
 
-## 17. Titles and chips
+## 17. Names, interfaces and tokens
 
-What a person sees for a call in the trace and on the review card comes from the package's
-declarations; the host renders them (`aomi_spec::display`) and adds its own templates for its
-built-in tools. Nothing is read from a chain to render: every value comes from the call itself.
-
-**Where titles are.** `[onchain.<label>.title] <function> = "…"` for a contract's writes and its
-reads (EVM view and pure functions; Solana: the account types the program's IDL declares), and
-`[tools.<name>] title = "…"` for a package tool. A title is a few words on one line that start
-with a letter or digit, without control, line or paragraph separator, direction or invisible
-characters, and at most **48
-wide**: its characters, each placeholder counted as 6 whatever its name (`Swap {amount_in}
-{token_in} for {result.amount_out} {token_out}` is 12 + 4 × 6 = 36). A write without one shows as
-the package and the function. A release whose engine a 1.0 host could run keeps 1.0's rule:
-write titles only, at most 48 characters as written, words before the first `{`, each
-placeholder an argument declared `address`, `pubkey` or `publicKey` itself (not through an alias
-of any name, an `option` or an account), by name or (unnamed)
-by any number spelling its position (`{0}`, `{00}`) (`{chain}` then names an argument called
-`chain`). A stored title that does not show as written (1.0 refused only line feeds) renders no
-heading.
-
-**Values.** A call's inputs by name (an unnamed EVM argument by position, a tuple or struct member
-as `<arg>.<member>`; Solana instructions also name their accounts), and a read's or tool's
-outputs as `result.<name>` (`result.0` for an unnamed one). `result.` always means an output: an
-input named `result` (and its members) is never named by a title or binding. A write, and a tool marked `writes =
-true` or returning a `prepared` or `sign` outcome, has no outputs. A name two values share (two
-ABI arguments, an argument and an account, two accounts of flattened groups) is never shown,
-and nor is anything below it, an array's elements included. A tool's field is its property by
-name, literally: brackets in a name are part of it, a number names a property and never an array's
-element, and a result declared an object is read only as one. A tool property with a dot in its
-name is no value. A Solana type resolves as the decoder resolves it: through `defined` references
-and `option`, at most 16 references in a row (an `option` is a wrapper and counts none); a
-reference the IDL does not have, or a longer chain (a type that refers to itself), anywhere a
-value of a listed instruction or account type can reach (struct members at any depth, enum
-payloads, option, vec and array elements), fails the check, titled or not, and the decoder
-alike (a 1.0 release, which never checked, only for its titled writes; any other instruction or
-account type that does not resolve shows untitled and hides nothing else). The encoder and decoder hold the same bounds: values nested at most 64 deep, at most
-65 536 array or vec elements of no width (an empty struct) in one value.
-
-| Placeholder | Shows |
-|---|---|
-| `{x}`, an address or public key | the person's wallet name, else a token the host vouches for (symbol), else a contract some package's `[onchain]` names, else a short address (`0x8335…2913`) |
-| `{x.name}` | a vouched token's full name (`USD Coin`); any other address as its short address |
-| `{x}`, an unsigned integer | only when bound to a token (below): whole tokens, cut to six decimals (`1.5`, `<0.000001`, `all` for the type's largest value) |
-| `{chain}` | the call's chain (`Base`); a tool needs exactly one `#[aomi(chain)]` field |
-| a tool's `#[aomi(token)]` field | an address as above; a symbol the host vouches for; any other symbol escaped, cut to 16 characters and quoted |
-| a tool's `#[aomi(chain)]`, `#[aomi(wallet)]` field | the chain's name; the wallet's name, else its short address |
-
-Any other type (`bool`, `string`, bytes, an unbound integer) cannot be a placeholder. A title
-renders only when every value it names resolves: text that is no address where an address goes,
-a chain the host does not know (its values are then no chips either), or base units of a token whose decimals it does not know leave
-the title to the host's fallback. An amount shows only when the call names its token on a
-known chain (a symbol the host does not know included): with its token value missing the whole
-title falls back, never `Pay 5`. A value that is `null` or text of only spaces is missing, and a
-placeholder that would show nothing leaves the title to the fallback.
-
-**Amounts.** `[onchain.<label>.amounts] <integer> = "<token address argument>"` (or
-`"result.<output>" = …` for a read, or `= "native"` for the chain's coin) binds an integer to a
-token's decimals in every write and read that has both. A binding that applies nowhere is
-refused. An array's elements are `<arg>[]` (`swaps[].fromAmount` for a member of
-each tuple; one array deep) and bind element by element: `"amounts[]" = "coins[]"` (an array of
-addresses), or `"amounts[]" = "tokens[]"` (the contract's `tokens` list, in order); a single
-integer binds to the listed token a single integer argument indexes, `dx = "tokens[i]"`. Two
-arrays of fixed length (`uint256[3]`, `[u64; 3]`, the list) pair only when equally long. Each
-non-zero element is a chip; a title never names an array's elements. When the call's arrays are
-not as long as each other at run time (or an index picks no listed token), each non-zero amount
-is still a chip, of no token. `tokens[..]` names the list only where no top-level value of the
-call (argument, account, output; any type, shown or not) is called `tokens`; there `tokens[]` is
-that value. The list's order is the package's claim about the contract: approving the release
-includes checking it against the pool's own token order. A tool binds with `#[aomi(amount = "<token field>")]` (whole tokens, such as `"0.46"`)
-or `#[aomi(amount_raw = "<token field>")]` (base units). A tool amount is a string or an integer:
-a JSON number loses digits. A token field's chain is the chain field it names, else the tool's one
-chain field, else the call's; a named chain field without a value shows nothing, never another
-chain. A tool with two chain fields names one for each token, and takes no `{chain}`, wallet field
-or `native` amount.
-
-**Contracts, accounts and tokens.**
+The model words every title a person sees: a trace row is its tool call's topic, a signing card
+the staged transaction's description. A package declares no title; it names its contracts and
+tokens, which the host shows beside them and falls back to (the contract's `name`, else the
+package's). A skill may guide the wording in prose.
 
 | Key on `[onchain.<label>]` | Meaning |
 |---|---|
-| `name` | the contract's name in titles and chips, at most 32 characters without braces or invisible characters (`"Aave pool"`) |
+| `name` | the contract's name a person sees, 1 to 32 characters on one line without surrounding spaces, control, separator, direction or invisible characters (`"Aave pool"`) |
 | `icon` | path of a monochrome SVG (icons, below); the package icon when unset |
-| `token = "aomi/tokens"` | a token Aomi's token registry package names; symbol, name, decimals and icon come from there |
-| `token = { symbol, name, decimals, icon?, underlying? }` | a token the package's protocol issues: symbol 1 to 16 ASCII letters, digits or `. _ + $ -`, name at most 40 characters, `decimals` one number or one per chain of `address` (at most 36), `underlying` the label of the token it is a receipt for |
-| `tokens = ["dai", "usdc", "usdt"]` | `[onchain]` labels, each deployed on every chain of `address`: the tokens `amounts` names as `tokens[]` or `tokens[<index>]` (a Curve pool's coins) |
-| `account = true` | Solana: a plain account the agent reads (a market, a state): an address, a name and an icon, no IDL, title or token |
+| `interface` | the ABI or IDL file when not `abi/<label>.json` (`idl/<label>.json` on Solana): a `.json` path in the package, which entries may share (`"abi/atoken.json"`) |
+| `token = "aomi/tokens"` | a token Aomi's token registry package names; symbol, name, decimals, icon and tags come from there |
+| `token = { symbol, name, decimals, icon?, underlying?, tags? }` | a token the package's protocol issues: symbol 1 to 16 ASCII letters, digits or `. _ + $ -`, name at most 40 characters as `name` above, `decimals` one number or one per chain of `address` (at most 36), `underlying` the label of the token it is a receipt for, `tags` any of `usd-stable`, `policy`, `wrapped`, `bridged` |
 
 Under 1.1 no two labels share an address on a chain. Whether a declared token shows as a ticker
 is the host's decision: a verified release's declarations, Aomi's registry first. The release
@@ -451,6 +379,14 @@ token's address unless its symbol, name and decimals there are the registry's, a
 whose symbol or name reads as a registry token's symbol or name, or the native coin's (case,
 `0`/O, `l`/`1`/I, `rn`/m and the like), on that chain. The registry's own release is not held
 against itself.
+
+**Signing review.** `Descriptor::review` (EVM) and `review_ix` (Solana) give the host the
+decoded call for the review card's details: the function with its named arguments, addresses as
+their labels or `wallet`, integers in base units, any native value; a Solana instruction whose
+arguments do not decode shows their raw bytes. A new release holds every Solana write's argument
+types to resolving as the decoder resolves them (through `defined` references and `option`, at
+most 16 references in a row; the encoder and decoder hold values to 64 deep and 65 536 elements
+of no width), whatever the engine; a stored 1.0 release, which never checked, still opens.
 
 **Icons.** Every icon of a 1.1 release (package, contract, token, tool) is a square monochrome SVG
 (§8) of static shapes only: `svg g defs symbol use path rect circle ellipse line polyline polygon
@@ -465,37 +401,10 @@ release's package icon keeps §8's rule.
 schema, read as if written in `aomi.toml`; a label in both is refused. The file is a bundle
 member; the release row's manifest holds the merged sections.
 
-**Tools.** `[tools.<name>]` takes `title`, `icon` (a monochrome SVG path) and `group` (the
-argument that alone may differ between calls the host folds into one row). A tool's fields
-carry their display type in the schema keyword `x-aomi`: `"chain"`, `"wallet"`, `"token"`,
-`{"token": "<chain field>"}`, `{"amount": "<token field>"}` or `{"amount_raw": "<token field>"}`,
-on top-level fields only. The SDK writes them from `#[aomi(..)]` attributes under
-`#[aomi_sdk::fields]`; `Tool::result_schema` puts the `data` value's schema under the root's
-`x-aomi.result`, which `{result.<field>}` names. The release check refuses a malformed `x-aomi`,
-a field it names that is missing or of the wrong type, and a title or group that names what the
-tool does not have. The host strips `x-aomi` from schema nodes before a model sees the schema.
-Tool titles and annotations are outside the release envelope: the host checks that a token a
-tool title names is one the call touches before it trusts the title. The check
-(`aomi_spec::display::ToolView::of`) resolves a tool's fields and title once; the host keeps
-that view and renders each call with it.
+**1.1 keys.** Any key above (`[package] onchain`; `name`, `icon`, `interface` or `token` on
+`[onchain]`; `icon` on `[tools]`) needs an engine no 1.0 host could run: `^1.1`, not `^1.0` or
+`^1.0.1`.
 
-**Chips.** From every typed value of the call: amounts with their token and their exact quantity
-where known (`units` in base units, `whole` in whole tokens; equal amounts are one chip, `count`
-how many values hold it), then amounts of no token (`unbound`: the token value is no address or
-symbol the host knows, an index picks no listed token, or arrays differ in length; the amount as
-the call holds it, the chain its token's as for any amount, whether the token resolves or not,
-and none when that chain is missing or unknown), then tokens the host vouches for,
-contracts some package names and the person's wallets, each once. Every non-zero amount bound to
-a token is a chip. Of addresses only resolved values are: never the called contract, the Solana
-account read or its program, an unknown address, an unknown symbol or an unnamed wallet.
-Solana keys compare exactly, EVM addresses in any case (chips carry them in lower case). The
-host adds the chain.
-
-**1.1 keys.** Any key above (`[package] onchain`; `name`, `icon`, `token`, `account`, `amounts`
-on `[onchain]`, even `account = false` or `amounts = {}`; `tokens`; a read's title; a 1.1 placeholder in a
-write title; `title`, `icon` or `group` on `[tools]`; `x-aomi` in a tool's schema) needs an engine
-no 1.0 host could run: `^1.1`, not `^1.0` or `^1.0.1`.
-
-**Coverage.** `aomi build check` lists in `untitled` every model tool without a title, every
-`[onchain]` write without one, and every read (Solana: account type) a skill names as a word
-without one; `aomi build doctor` warns about the last two.
+**1.0 titles.** 1.0 had `[onchain.<label>.title]` for writes. A package whose engine a 1.0 host
+could run may still carry them, and a stored 1.0 release (its `descriptor.json` with each
+write's `title`) still opens; nothing reads them. Under 1.1 they are refused.

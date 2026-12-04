@@ -330,26 +330,13 @@
     },
     "Contract": {
       "additionalProperties": false,
-      "description": "One `[onchain.<label>]`: a contract with `abi/<label>.json` or a program\nwith `idl/<label>.json`. An entry that is only an address, such as a token\nanother entry's `approval_spender` names, needs no interface file.",
+      "description": "One `[onchain.<label>]`: a contract with `abi/<label>.json` or a program\nwith `idl/<label>.json` (or the `interface` file it names). An entry that\nis only an address, such as a token another entry's `approval_spender`\nnames, needs no interface file.",
       "properties": {
-        "account": {
-          "default": false,
-          "description": "Solana: a plain account the agent reads, such as a market; no IDL.",
-          "type": "boolean"
-        },
         "address": {
           "additionalProperties": {
             "type": "string"
           },
           "description": "The deployment on each chain, by chain name.",
-          "type": "object"
-        },
-        "amounts": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {},
-          "description": "Integer arguments shown as amounts: each, or a read's\n`result.<output>`, to the token argument whose decimals it uses, or\n`native`. A binding applies to each write and read that has both.",
           "type": "object"
         },
         "approval_spender": {
@@ -379,8 +366,15 @@
             "null"
           ]
         },
+        "interface": {
+          "description": "The interface file, when not `abi/<label>.json` (`idl/<label>.json`\non Solana): a `.json` path in the package, which entries may share,\nsuch as `\"abi/atoken.json\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
-          "description": "The contract's name in titles and chips, at most 32 characters, such\nas `\"Aave pool\"`.",
+          "description": "The contract's name a person sees, at most 32 characters, such as\n`\"Aave pool\"`.",
           "type": [
             "string",
             "null"
@@ -394,14 +388,6 @@
           },
           "type": "array"
         },
-        "title": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "default": {},
-          "description": "The title a person sees for a write or a read (Solana: an account\ntype the program owns), a few words such as `\"Supply {amount}\n{asset}\"` (CONTRACT.md §17). Unset, a write's title is the package\nand the function.",
-          "type": "object"
-        },
         "token": {
           "anyOf": [
             {
@@ -412,14 +398,6 @@
             }
           ],
           "description": "The entry is a token: `\"aomi/tokens\"`, whose release names it, or\nits own facts when the package's protocol issues it."
-        },
-        "tokens": {
-          "default": [],
-          "description": "The tokens an array argument's elements are amounts of, in order\n(`[\"dai\", \"usdc\", \"usdt\"]`, a Curve pool's coins): `[onchain]` labels\ndeployed on each chain of `address`. `amounts` names them as\n`\"tokens[]\"` (element by element) or `\"tokens[<index argument>]\"`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
         },
         "verify": {
           "description": "A builtin evaluator for calls `check` cannot cover:\n`builtin/evm/<protocol>` or `builtin/svm/<protocol>`.",
@@ -600,6 +578,13 @@
         "symbol": {
           "description": "The ticker, at most 16 characters without spaces: `aUSDC`.",
           "type": "string"
+        },
+        "tags": {
+          "description": "What kind of token it is, any of `usd-stable`, `policy`, `wrapped`\nand `bridged`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "underlying": {
           "description": "The `[onchain]` label of the token it is a receipt for (aUSDC:\n`usdc`).",
@@ -1037,16 +1022,8 @@
       "additionalProperties": false,
       "description": "What `describe()` does not say about a tool.",
       "properties": {
-        "group": {
-          "description": "The argument that alone may differ between calls the host folds\ninto one row.",
-          "type": "string"
-        },
         "icon": {
           "description": "Path of a monochrome SVG for the tool's rows; the package icon when\nunset.",
-          "type": "string"
-        },
-        "title": {
-          "description": "The title a person sees for a call, a few words such as `\"Swap\n{amount_in} {token_in} for {token_out}\"` (CONTRACT.md §17). Display\nonly: the sandbox ignores it.",
           "type": "string"
         },
         "writes": {

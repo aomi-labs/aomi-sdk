@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// `cd sdk/wit && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum`
-const WIT_DIGEST: &str = "f8afe55472fa22b6e47b6fd3b39038941139fd13ca766c648c17d84691992641";
+const WIT_DIGEST: &str = "e82184b758206940f9b40ea16e78426547869ede45b9ccf1976b56f268d82066";
 
 fn files(dir: &Path, rel: &str, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {

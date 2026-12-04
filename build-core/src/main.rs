@@ -39,9 +39,7 @@ enum Command {
     /// packed first, or a bundle file, such as an existing release. Its
     /// guard ids name the publisher `local`. A folder keeps the release in
     /// `.aomi-release.json`, which a backend's `--packages-dir` runs it from.
-    /// `untitled` lists the tools, writes and skill-named reads without a
-    /// title; `coverage` is the same as one line to print (`all titled` or
-    /// `no title: ...`). A package with `[onchain]` token entries needs
+    /// A package with `[onchain]` token entries needs
     /// `--tokens`: they are held against that `aomi/tokens` folder or bundle,
     /// as publish holds them against the live registry (and the SDK's native
     /// coins). `aomi build` fetches the registry from the Build API.
@@ -219,12 +217,7 @@ impl Command {
                         .map_err(|e| Refusal::new("io", e.to_string()))?;
                     prepare(&path, &json)?;
                 }
-                // What a person would see untitled: warnings, not refusals.
-                let untitled = bundle.untitled(&checked.release.tools);
-                let coverage = coverage(&untitled);
-                Ok(
-                    json!({ "release": checked.release, "untitled": untitled, "coverage": coverage }),
-                )
+                Ok(json!({ "release": checked.release }))
             }
             Self::Test {
                 folder,
@@ -325,8 +318,7 @@ pub(crate) fn is_crate(folder: &Path) -> bool {
 
 /// Packs the package at `folder` with its component: `wasm`, else
 /// `folder/package.wasm`. A Rust package (a crate `Cargo.toml`) with neither
-/// is refused: packed text-only, it would list none of its tools, and
-/// `check` would read every one of them titled.
+/// is refused: packed text-only, it would list none of its tools.
 pub(crate) fn pack(folder: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
     if wasm.is_none() && is_crate(folder) && !folder.join("package.wasm").exists() {
         return Err(Refusal::new(
@@ -376,14 +368,6 @@ pub(crate) fn token_registry(
             ))
         }
         None => Ok(TokenRegistry::default()),
-    }
-}
-
-/// `check`'s `untitled` as one line for a person: `doctor`'s wording.
-fn coverage(untitled: &[String]) -> String {
-    match untitled {
-        [] => "all titled".to_owned(),
-        _ => format!("no title: {}", untitled.join(", ")),
     }
 }
 

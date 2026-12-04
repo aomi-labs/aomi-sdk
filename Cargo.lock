@@ -768,7 +768,6 @@ dependencies = [
  "anyhow",
  "aomi-idl",
  "aomi-sandbox",
- "aomi-sdk",
  "bs58",
  "hex",
  "roxmltree",

@@ -145,82 +145,6 @@ enum ChildSchemas {
     None,
 }
 
-/// The keyword a tool's display types are under (CONTRACT.md §17).
-const X_AOMI: &str = "x-aomi";
-
-/// The path of the first schema node in `schema`, itself (at `path`)
-/// included, that carries `x-aomi`; only schema nodes are searched, never
-/// property names, examples or defaults. The release check's (display and
-/// bundle).
-#[cfg(feature = "release")]
-pub(crate) fn annotated(schema: &Value, path: &str) -> Option<String> {
-    let object = schema.as_object()?;
-    if object.contains_key(X_AOMI) {
-        return Some(path.to_owned());
-    }
-    object.iter().find_map(|(key, value)| {
-        let at = match path {
-            "" => key.clone(),
-            path => format!("{path}.{key}"),
-        };
-        match any_schema_kind(key) {
-            ChildSchemas::Map => (value.as_object()?.iter())
-                .find_map(|(name, child)| annotated(child, &format!("{at}.{name}"))),
-            ChildSchemas::Direct | ChildSchemas::List => match value {
-                Value::Array(items) => items.iter().find_map(|child| annotated(child, &at)),
-                child => annotated(child, &at),
-            },
-            ChildSchemas::None => None,
-        }
-    })
-}
-
-/// Removes `x-aomi` from every schema node of `schema`, never from a
-/// property name, an example or a default: the host's display types, not
-/// the model's.
-fn strip_annotations(schema: &mut Value) {
-    let Value::Object(object) = schema else {
-        return;
-    };
-    object.remove(X_AOMI);
-    for (key, value) in object.iter_mut() {
-        match any_schema_kind(key) {
-            ChildSchemas::Map => {
-                if let Value::Object(map) = value {
-                    map.values_mut().for_each(strip_annotations);
-                }
-            }
-            ChildSchemas::Direct | ChildSchemas::List => match value {
-                Value::Array(items) => items.iter_mut().for_each(strip_annotations),
-                child => strip_annotations(child),
-            },
-            ChildSchemas::None => {}
-        }
-    }
-}
-
-/// Where a key's value holds schemas, in every JSON Schema position (a
-/// `Direct` or `List` value may be either form): what finding and removing
-/// `x-aomi` walk. The provider repair and validation keep to
-/// [`child_schema_kind`].
-fn any_schema_kind(key: &str) -> ChildSchemas {
-    match key {
-        "patternProperties" | "dependentSchemas" | "dependencies" => ChildSchemas::Map,
-        "not"
-        | "if"
-        | "then"
-        | "else"
-        | "contains"
-        | "propertyNames"
-        | "additionalItems"
-        | "unevaluatedItems"
-        | "unevaluatedProperties"
-        | "contentSchema" => ChildSchemas::Direct,
-        "prefixItems" => ChildSchemas::List,
-        key => child_schema_kind(key),
-    }
-}
-
 fn child_schema_kind(key: &str) -> ChildSchemas {
     match key {
         "properties" | "$defs" | "definitions" => ChildSchemas::Map,
@@ -328,6 +252,7 @@ fn repair_schema_nodes(schema: &mut Value, is_root: bool) {
     let Value::Object(object) = schema else {
         return;
     };
+
     if is_root && !object.contains_key("type") {
         object.insert("type".to_string(), Value::String("object".to_string()));
     }
@@ -384,7 +309,6 @@ pub fn normalize_tool_schema(mut schema: Value) -> Value {
     // OpenAI Responses rejects top-level `oneOf` / `anyOf` / `allOf` on custom
     // tool input schemas. Keep the hint in the description and rely on the
     // tool's own deserializer/runtime checks for the actual validation.
-    strip_annotations(&mut schema);
     strip_top_level_schema_combinators(&mut schema);
     strip_unsupported_provider_schema_keywords(&mut schema, true);
     repair_schema_nodes(&mut schema, true);
@@ -546,80 +470,6 @@ fn check_object_nodes(object: &serde_json::Map<String, Value>, path: &str) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn display_types_leave_schema_nodes_only() {
-        let schema = json!({
-            "type": "object",
-            "x-aomi": { "result": { "type": "object", "properties": {} } },
-            "properties": {
-                "x-aomi": { "type": "string" },
-                "token": { "type": "string", "x-aomi": "token", "examples": [{ "x-aomi": 1 }] }
-            }
-        });
-        #[cfg(feature = "release")]
-        assert_eq!(annotated(&schema, ""), Some(String::new()));
-        #[cfg(feature = "release")]
-        assert_eq!(
-            annotated(&schema["properties"]["token"], "token"),
-            Some("token".into())
-        );
-        let provider = normalize_tool_schema(schema);
-        assert!(provider["properties"]["x-aomi"].is_object());
-        assert!(provider.get("x-aomi").is_none());
-        assert!(provider["properties"]["token"].get("x-aomi").is_none());
-        assert_eq!(provider["properties"]["token"]["examples"][0]["x-aomi"], 1);
-        // Example data is no schema node.
-        #[cfg(feature = "release")]
-        assert_eq!(
-            annotated(
-                &json!({ "type": "string", "examples": [{ "x-aomi": 1 }] }),
-                ""
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn display_types_are_found_and_removed_in_every_schema_position() {
-        for (keyword, child) in [
-            (
-                "patternProperties",
-                json!({ "^a": { "type": "string", "x-aomi": "token" } }),
-            ),
-            ("not", json!({ "type": "string", "x-aomi": "token" })),
-            ("if", json!({ "type": "string", "x-aomi": "token" })),
-            (
-                "prefixItems",
-                json!([{ "type": "string", "x-aomi": "token" }]),
-            ),
-            ("items", json!([{ "type": "string", "x-aomi": "token" }])),
-            (
-                "dependentSchemas",
-                json!({ "a": { "type": "object", "x-aomi": "token" } }),
-            ),
-            (
-                "propertyNames",
-                json!({ "type": "string", "x-aomi": "token" }),
-            ),
-            ("contains", json!({ "type": "string", "x-aomi": "token" })),
-        ] {
-            let schema = json!({
-                "type": "object",
-                "properties": { "a": { "type": "array", keyword: child } }
-            });
-            #[cfg(feature = "release")]
-            assert!(
-                annotated(&schema, "").is_some_and(|at| at.contains(keyword)),
-                "{keyword}"
-            );
-            let provider = normalize_tool_schema(schema);
-            assert!(
-                !provider.to_string().contains("x-aomi"),
-                "{keyword}: {provider}"
-            );
-        }
-    }
 
     #[test]
     fn the_wallet_arg_is_added_once_and_never_over_a_tool_s_own() {

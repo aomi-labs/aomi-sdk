@@ -61,8 +61,7 @@ code. See the two examples:
 
 | Item | What it does |
 |---|---|
-| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `async fn run(args, &Ctx)`, `result_schema()` (the `data` value's schema, for `{result.<field>}` titles: `aomi_sdk::result_schema::<Out>()`) |
-| `#[aomi_sdk::fields]` | above `#[derive(JsonSchema)]` on an args or result struct: `#[aomi(chain)]`, `#[aomi(token = "<chain field>")]`, `#[aomi(amount = "<token field>")]` (whole tokens; `amount_raw` for base units), `#[aomi(wallet)]` type fields for titles and chips (the schema's `x-aomi`) |
+| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `async fn run(args, &Ctx)` |
 | `package!(A, B, …)` | exports `describe` and `call-tool`; dispatches by short name and runs the tool to completion |
 | `Ctx` | call id, thread id, account id, agent id, wallets, chains, `public`; `ctx.wallet(Family::Evm)`, `ctx.continuation::<T>()` |
 | `Outcome::data(json).image(Image::png(bytes).caption(..))` | JSON for the model, up to two images |
@@ -78,30 +77,22 @@ code. See the two examples:
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
 
-## Titles and chips
+## Names and tokens
 
-What a person sees for a call comes from `aomi.toml` (`sdk/wit/CONTRACT.md` §17; `engine =
-"^1.1"`): `[tools.<name>] title` for a tool, `[onchain.<label>.title]` for a contract's writes
-and reads, with placeholders typed by the tool's fields or the interface:
+The model words every title a person sees. `aomi.toml` names the package's contracts and tokens
+(`sdk/wit/CONTRACT.md` §17; `engine = "^1.1"`), which the host shows beside them:
 
 ```toml
-[tools.swap_prepare]
-title = "Swap {amount_in} {token_in} for {token_out}"
-```
+[onchain.pool]
+name = "Aave pool"
+address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
+write = ["supply"]
 
-```rust
-#[aomi_sdk::fields]
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-pub struct SwapArgs {
-    #[aomi(chain)] chain_id: u64,
-    #[aomi(token = "chain_id")] token_in: String,
-    #[aomi(token = "chain_id")] token_out: String,
-    #[aomi(amount = "token_in")] amount_in: String,   // whole tokens, "0.46"
-}
+[onchain.ausdc]
+address = { base = "0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB" }
+interface = "abi/atoken.json"   # shared with other aTokens
+token = { symbol = "aUSDC", name = "Aave USDC", decimals = 6, tags = ["usd-stable"] }
 ```
-
-The host renders `Swap 0.46 USDT for USDC` with an amount chip; `aomi build check` lists every
-tool, write and skill-named read without a title.
 
 ## Host imports and outcomes
 

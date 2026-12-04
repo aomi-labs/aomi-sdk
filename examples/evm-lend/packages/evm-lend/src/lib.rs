@@ -14,12 +14,9 @@ aomi_sdk::onchain!();
 /// Base's EVM chain id: `chain::evm` takes the number.
 const BASE: u64 = 8453;
 
-// `#[aomi(..)]` types a field for titles and chips (`x-aomi` in the schema).
-#[aomi_sdk::fields]
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct PositionArgs {
     /// The wallet to read. The connected EVM wallet when omitted.
-    #[aomi(wallet)]
     wallet: Option<String>,
 }
 
