@@ -1326,26 +1326,29 @@ fn check_and_test_need_the_registry_for_token_entries() {
 #[test]
 fn a_rust_package_is_never_checked_without_its_component() {
     let package = folder(&hello());
-    std::fs::write(
-        package.path().join("Cargo.toml"),
-        "[package]\nname = \"hello-reader\"\n",
-    )
-    .unwrap();
     let out = package.path().join("out.tar");
-    for args in [
-        vec!["check", path(package.path())],
-        vec!["pack", path(package.path()), "--out", path(&out)],
-        vec!["test", path(package.path())],
-    ] {
-        let (refused, ok) = core(&args);
-        assert!(!ok, "{args:?}: {refused}");
-        assert_eq!(
-            refused["error"]["code"], "component_missing",
-            "{args:?}: {refused}"
-        );
-        let message = refused["error"]["message"].as_str().unwrap();
-        for says in ["Cargo.toml", "--wasm", "aomi build pack"] {
-            assert!(message.contains(says), "{says}: {message}");
+    // Cargo reads the legacy `[project]` header as `[package]`.
+    for header in ["package", "project"] {
+        std::fs::write(
+            package.path().join("Cargo.toml"),
+            format!("[{header}]\nname = \"hello-reader\"\n"),
+        )
+        .unwrap();
+        for args in [
+            vec!["check", path(package.path())],
+            vec!["pack", path(package.path()), "--out", path(&out)],
+            vec!["test", path(package.path())],
+        ] {
+            let (refused, ok) = core(&args);
+            assert!(!ok, "{args:?}: {refused}");
+            assert_eq!(
+                refused["error"]["code"], "component_missing",
+                "{args:?}: {refused}"
+            );
+            let message = refused["error"]["message"].as_str().unwrap();
+            for says in ["Cargo.toml", "--wasm", "aomi build pack"] {
+                assert!(message.contains(says), "{says}: {message}");
+            }
         }
     }
     let wasm = Path::new(FIXTURES).join("hello_reader.wasm");

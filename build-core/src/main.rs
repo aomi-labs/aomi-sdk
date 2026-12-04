@@ -312,12 +312,15 @@ fn open(path: &Path, wasm: Option<&Path>) -> Result<Bundle, Refusal> {
 }
 
 /// Whether `folder` holds a Rust crate: a `Cargo.toml` with a `[package]`
-/// table. A virtual workspace manifest defines no crate.
+/// table, or Cargo's legacy `[project]` alias for it. A virtual workspace
+/// manifest defines no crate.
 pub(crate) fn is_crate(folder: &Path) -> bool {
     std::fs::read_to_string(folder.join("Cargo.toml"))
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
-        .is_some_and(|manifest| manifest.contains_key("package"))
+        .is_some_and(|manifest| {
+            manifest.contains_key("package") || manifest.contains_key("project")
+        })
 }
 
 /// Packs the package at `folder` with its component: `wasm`, else
