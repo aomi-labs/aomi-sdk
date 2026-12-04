@@ -2,9 +2,7 @@
 //! each beside its interface file (D3), and the one `descriptor.json` they
 //! compile to at pack time. Everything downstream reads the descriptor.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use crate::guards::package::{Spender, TableAction, TokenStandard};
 use crate::guards::svm::SvmAction;
@@ -421,63 +419,6 @@ pub struct Deployment {
     /// resolved. For display only, so `descriptor.json` leaves them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<Value>,
-    /// What the display reads of the fields above, resolved once. Never
-    /// stored.
-    #[serde(skip)]
-    resolved: Resolved,
-}
-
-/// What the display reads of a deployment: each write's, read's and
-/// account type's values with their `amounts` bound, and its title
-/// compiled as stored. Resolved once, at the release check (a stored
-/// deployment: at its first display), and reused by every render while
-/// the deployment still reads as it was resolved.
-#[derive(Clone, Debug, Default)]
-struct Resolved(OnceLock<Shown>);
-
-/// Built from the deployment, so two deployments alike resolve alike.
-impl PartialEq for Resolved {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-impl Eq for Resolved {}
-
-/// Each view with what it was resolved from, found by its function's
-/// identity, never by position: a caller may reorder, drop or edit the
-/// public vectors of the deployment it owns.
-#[derive(Clone, Debug)]
-struct Shown {
-    /// What every view below was resolved against.
-    basis: Basis,
-    /// By selector (discriminator) and name.
-    writes: Vec<Entry<Write>>,
-    /// By canonical signature: its arguments, outputs and title.
-    reads: Vec<Entry<ReadSource>>,
-    /// By name: its type and title.
-    accounts: Vec<Entry<(Value, Option<String>)>>,
-}
-
-/// A read as its view reads it: signature, arguments, outputs, title.
-type ReadSource = (String, Vec<Value>, Vec<Value>, Option<String>);
-
-/// The deployment-wide fields every view reads.
-#[derive(Clone, Debug)]
-struct Basis {
-    family: Family,
-    types: Vec<Value>,
-    amounts: BTreeMap<String, String>,
-    listed: usize,
-}
-
-/// One view and the entry it was resolved from. Each entry resolves on
-/// its own, so a broken one (a stored release packed before pack checked
-/// every type) hides no other.
-#[derive(Clone, Debug)]
-struct Entry<S> {
-    source: S,
-    view: Result<View, String>,
 }
 
 /// One write's, read's or account type's values and title.
@@ -494,20 +435,6 @@ impl View {
             title: title.and_then(|t| Template::stored(t, &fields)),
             fields,
         }
-    }
-}
-
-/// `entry`'s view while its source is `current`'s; else `fresh`.
-fn cached<'a, S>(
-    entry: Option<&'a Entry<S>>,
-    current: impl FnOnce(&S) -> bool,
-    fresh: impl FnOnce() -> Result<View, String>,
-) -> Result<Cow<'a, View>, String> {
-    match entry {
-        Some(entry) if current(&entry.source) => (entry.view.as_ref())
-            .map(Cow::Borrowed)
-            .map_err(Clone::clone),
-        _ => fresh().map(Cow::Owned),
     }
 }
 
@@ -698,9 +625,7 @@ impl Descriptor {
     /// so signing review can read every instruction's arguments.
     pub(crate) fn check_new(&self) -> Result<(), String> {
         for (label, d) in &self.contracts {
-            (d.check_types(true))
-                .and_then(|()| d.check_resolves(true))
-                .map_err(|e| format!("[onchain.{label}] {e}"))?;
+            (d.check_resolves(true)).map_err(|e| format!("[onchain.{label}] {e}"))?;
         }
         Ok(())
     }
@@ -1090,7 +1015,7 @@ impl Descriptor {
             let amount = amount.trim_end_matches('0').trim_end_matches('.');
             details.push(format!("sends {amount} native"));
         }
-        let heading = (d.show_write(chain, i, &values, lookup, false))
+        let heading = (d.show_write(chain, i, &values, lookup))
             .and_then(|display| display.title)
             .unwrap_or_else(|| title(package, called));
         Some(format!("{heading}\n{}", details.join("; ")))
@@ -1146,7 +1071,7 @@ impl Descriptor {
         } else if integers {
             details += "; integers in base units";
         }
-        let heading = (d.show_ix(i, accounts, decoded.as_ref(), lookup, false))
+        let heading = (d.show_ix(i, accounts, decoded.as_ref(), lookup))
             .and_then(|shown| shown.title)
             .unwrap_or_else(|| title(package, &write.name));
         Some(format!("{heading}\n{details}"))
@@ -1253,59 +1178,6 @@ impl Deployment {
         Some((i, decoded))
     }
 
-    /// The fields every view reads besides its own entry's.
-    fn basis(&self) -> Basis {
-        Basis {
-            family: self.family,
-            types: self.types.clone(),
-            amounts: self.amounts.clone(),
-            listed: self.listed(),
-        }
-    }
-
-    /// What the display reads of it, resolved once ([`Resolved`]); `None`
-    /// when a deployment-wide field changed since, so each view resolves
-    /// afresh.
-    fn shown(&self) -> Option<&Shown> {
-        let shown = self.resolved.0.get_or_init(|| Shown {
-            basis: self.basis(),
-            writes: (self.writes.iter())
-                .map(|w| Entry {
-                    source: w.clone(),
-                    view: self.fresh_write(w),
-                })
-                .collect(),
-            reads: (0..self.reads.len())
-                .map(|i| {
-                    let (read, args, outputs, title) = self.read_source(i);
-                    Entry {
-                        view: Ok(self.fresh_read(args, outputs, title)),
-                        source: (
-                            read.clone(),
-                            args.to_vec(),
-                            outputs.to_vec(),
-                            title.cloned(),
-                        ),
-                    }
-                })
-                .collect(),
-            accounts: (self.accounts.iter())
-                .map(|account| {
-                    let title = self.account_title(account);
-                    Entry {
-                        view: self.fresh_account(account, title),
-                        source: (account.clone(), title.cloned()),
-                    }
-                })
-                .collect(),
-        });
-        let current = shown.basis.family == self.family
-            && shown.basis.listed == self.listed()
-            && shown.basis.amounts == self.amounts
-            && shown.basis.types == self.types;
-        current.then_some(shown)
-    }
-
     /// The writes a check holds to resolving: with `all` every one, else
     /// (reopening a stored 1.0 release, which never checked) the titled
     /// ones.
@@ -1313,100 +1185,50 @@ impl Deployment {
         (self.writes.iter()).filter(move |w| all || w.title.is_some())
     }
 
-    /// The account types a check holds to resolving: with `all` every one,
-    /// else none (1.0 has no account titles).
-    fn checked_accounts(&self, all: bool) -> impl Iterator<Item = &Value> {
-        self.accounts.iter().filter(move |_| all)
-    }
-
-    /// Every reference a checked instruction's or account type's value can
-    /// reach resolves, titled or not, as the decoder and display read it.
-    fn check_types(&self, all: bool) -> Result<(), String> {
-        if self.family != Family::Svm {
-            return Ok(());
-        }
+    /// Every checked write and account type (with `all` every account
+    /// type, else none: 1.0 has no account titles) resolves to a view, and
+    /// every reference its values can reach resolves, titled or not, as the
+    /// decoder and display read it.
+    fn check_resolves(&self, all: bool) -> Result<(), String> {
+        let svm = self.family == Family::Svm;
         for write in self.checked(all) {
-            for arg in &write.args {
+            for arg in write.args.iter().filter(|_| svm) {
                 aomi_idl::check_type(&self.types, &arg["type"])
                     .map_err(|e| format!("write {}: {}: {e}", write.name, arg["name"]))?;
             }
-        }
-        for account in self.checked_accounts(all) {
-            aomi_idl::check_type(&self.types, &account["type"])
-                .map_err(|e| format!("account {}: {e}", account["name"]))?;
-        }
-        Ok(())
-    }
-
-    /// Every checked write and account type resolves to a view.
-    fn check_resolves(&self, all: bool) -> Result<(), String> {
-        for write in self.checked(all) {
             self.write_view(write)?;
         }
-        for account in self.checked_accounts(all) {
+        for account in self.accounts.iter().filter(|_| all) {
+            aomi_idl::check_type(&self.types, &account["type"])
+                .map_err(|e| format!("account {}: {e}", account["name"]))?;
             self.account_view(account)?;
         }
         Ok(())
     }
 
-    /// The view of `write`: resolved once when it reads as it did then.
-    fn write_view(&self, write: &Write) -> Result<Cow<'_, View>, String> {
-        let entry = self.shown().and_then(|shown| {
-            (shown.writes.iter())
-                .find(|e| e.source.selector == write.selector && e.source.name == write.name)
-        });
-        cached(entry, |source| source == write, || self.fresh_write(write))
-    }
-
-    /// The view of read `i`, by its signature.
-    fn read_view(&self, i: usize) -> Cow<'_, View> {
-        let (read, args, outputs, title) = self.read_source(i);
-        let entry =
-            (self.shown()).and_then(|shown| shown.reads.iter().find(|e| e.source.0 == *read));
-        let current = |(_, a, o, t): &ReadSource| a == args && o == outputs && t.as_ref() == title;
-        let fresh = || self.fresh_read(args, outputs, title);
-        cached(entry, current, || Ok(fresh())).unwrap_or_else(|_| Cow::Owned(fresh()))
-    }
-
-    /// The view of `account`, an entry of `accounts`, by its name.
-    fn account_view(&self, account: &Value) -> Result<Cow<'_, View>, String> {
-        let title = self.account_title(account);
-        let entry = self.shown().and_then(|shown| {
-            (shown.accounts.iter()).find(|e| e.source.0["name"] == account["name"])
-        });
-        let current = |(a, t): &(Value, Option<String>)| a == account && t.as_ref() == title;
-        cached(entry, current, || self.fresh_account(account, title))
-    }
-
-    fn fresh_write(&self, write: &Write) -> Result<View, String> {
+    /// The values and title of `write`.
+    fn write_view(&self, write: &Write) -> Result<View, String> {
         let fields = self
             .write_fields(write)
             .map_err(|e| format!("write {}: {e}", write.name))?;
         Ok(View::new(fields, write.title.as_ref()))
     }
 
-    /// Read `i` as its view reads it: signature, arguments, outputs, title.
-    fn read_source(&self, i: usize) -> (&String, &[Value], &[Value], Option<&String>) {
+    /// The values and title of read `i`.
+    fn read_view(&self, i: usize) -> View {
         let read = &self.reads[i];
         let args = self.read_args.get(i).map(Vec::as_slice).unwrap_or_default();
         let outputs = (self.read_outputs.get(i))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        (read, args, outputs, self.read_titles.get(read))
-    }
-
-    fn fresh_read(&self, args: &[Value], outputs: &[Value], title: Option<&String>) -> View {
         let mut fields = evm_fields(args, Some(outputs));
         self.bind(&mut fields);
-        View::new(fields, title)
+        View::new(fields, self.read_titles.get(read))
     }
 
-    /// The read title of `account`, an entry of `accounts`.
-    fn account_title(&self, account: &Value) -> Option<&String> {
-        (account["name"].as_str()).and_then(|n| self.read_titles.get(n))
-    }
-
-    fn fresh_account(&self, account: &Value, title: Option<&String>) -> Result<View, String> {
+    /// The values and title of `account`, an entry of `accounts`.
+    fn account_view(&self, account: &Value) -> Result<View, String> {
+        let title = (account["name"].as_str()).and_then(|n| self.read_titles.get(n));
         Ok(View::new(self.account_fields(account)?, title))
     }
 
@@ -1463,11 +1285,7 @@ impl Deployment {
 
     /// The display of a call on `chain` with these values: `title`
     /// rendered, the chips of every typed value but the call's own
-    /// `excluded` addresses (only the title without `chips`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "One rendering for writes, reads, instructions and accounts"
-    )]
+    /// `excluded` addresses.
     fn show(
         &self,
         chain: &str,
@@ -1476,14 +1294,13 @@ impl Deployment {
         outputs: Option<&Value>,
         excluded: &[&str],
         lookup: &dyn Lookup,
-        chips: bool,
     ) -> Display {
         let listed = self
             .tokens
             .get(chain)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let call = Call::new(
+        Call::new(
             &view.fields,
             inputs,
             outputs,
@@ -1491,14 +1308,8 @@ impl Deployment {
             excluded,
             listed,
             lookup,
-        );
-        match chips {
-            true => call.display(view.title.as_ref()),
-            false => Display {
-                title: call.title(view.title.as_ref()),
-                chips: Vec::new(),
-            },
-        }
+        )
+        .display(view.title.as_ref())
     }
 
     /// The display of write `i` called on `chain` with decoded `values`;
@@ -1509,13 +1320,12 @@ impl Deployment {
         i: usize,
         values: &[DynSolValue],
         lookup: &dyn Lookup,
-        chips: bool,
     ) -> Option<Display> {
         let called = self.address.get(chain)?;
         let write = &self.writes[i];
         let view = self.write_view(write).ok()?;
         let inputs = named(values, &write.args);
-        Some(self.show(chain, &view, &inputs, None, &[called], lookup, chips))
+        Some(self.show(chain, &view, &inputs, None, &[called], lookup))
     }
 
     /// The display of an EVM call to it on `chain`: the write or read
@@ -1533,7 +1343,7 @@ impl Deployment {
     ) -> Option<Display> {
         if let Some(i) = self.write_at(calldata) {
             let values = decode(&self.writes[i].signature, &calldata[4..])?;
-            return self.show_write(chain, i, &values, lookup, true);
+            return self.show_write(chain, i, &values, lookup);
         }
         let called = self.address.get(chain)?;
         let selector = calldata.get(..4)?;
@@ -1558,7 +1368,6 @@ impl Deployment {
             outputs.as_ref(),
             &[called],
             lookup,
-            true,
         ))
     }
 
@@ -1570,7 +1379,6 @@ impl Deployment {
         accounts: &[String],
         decoded: Option<&Value>,
         lookup: &dyn Lookup,
-        chips: bool,
     ) -> Option<Display> {
         let mut inputs = serde_json::Map::new();
         for (name, key) in self.writes[i].accounts.iter().zip(accounts) {
@@ -1582,7 +1390,7 @@ impl Deployment {
         let (chain, program) = self.program()?;
         let view = self.write_view(&self.writes[i]).ok()?;
         let inputs = Value::Object(inputs);
-        Some(self.show(chain, &view, &inputs, None, &[program], lookup, chips))
+        Some(self.show(chain, &view, &inputs, None, &[program], lookup))
     }
 
     /// A Solana program's chain and address, as it is deployed: never a
@@ -1602,7 +1410,7 @@ impl Deployment {
         lookup: &dyn Lookup,
     ) -> Option<Display> {
         let (i, decoded) = self.instruction(data)?;
-        self.show_ix(i, accounts, decoded.as_ref(), lookup, true)
+        self.show_ix(i, accounts, decoded.as_ref(), lookup)
     }
 
     /// The display of the Solana account at `address`, of type `account`
@@ -1627,7 +1435,6 @@ impl Deployment {
             Some(fields),
             &[address, program],
             lookup,
-            true,
         ))
     }
 
@@ -1870,7 +1677,6 @@ impl Deployment {
             amounts: contract.amounts.clone(),
             tokens: BTreeMap::new(),
             read_titles: BTreeMap::new(),
-            resolved: Resolved::default(),
         };
         for chain in contract.address.keys() {
             let mut list = Vec::new();
@@ -1914,12 +1720,10 @@ impl Deployment {
         // checked: reopening a stored 1.0 release holds only its titled
         // writes to it, so it keeps opening past an instruction it never
         // shows. A new release holds every one ([`Descriptor::check_new`]).
-        let all = grammar == Grammar::V1_1;
-        deployment.check_types(all)?;
+        deployment.check_resolves(grammar == Grammar::V1_1)?;
         if !contract.title.is_empty() || !contract.amounts.is_empty() {
             deployment.compile_titles(&contract.title, &path, grammar)?;
         }
-        deployment.check_resolves(all)?;
         Ok(deployment)
     }
 
@@ -2015,7 +1819,6 @@ impl Deployment {
                 return Err(format!("title {name}: another title names the same read"));
             }
         }
-        // The titles are all sorted: resolve what the display reads, once.
         let mut unbound: Vec<(&String, &String)> = self.amounts.iter().collect();
         let mut check = |name: &str, view: &View, title: Option<&String>| {
             if let Some(title) = title {
@@ -2039,7 +1842,7 @@ impl Deployment {
         for (i, read) in self.reads.iter().enumerate() {
             check(name(read), &self.read_view(i), self.read_titles.get(read))?;
         }
-        for account in self.checked_accounts(all) {
+        for account in self.accounts.iter().filter(|_| all) {
             let view = self.account_view(account)?;
             let account = account["name"].as_str().unwrap_or_default();
             check(account, &view, self.read_titles.get(account))?;
@@ -2770,104 +2573,5 @@ mod tests {
             let error = compile(contract).unwrap_err();
             assert!(error.contains("Aomi's catalogue has this token"), "{error}");
         }
-    }
-
-    use crate::display::Token;
-
-    struct Host;
-
-    impl Lookup for Host {
-        fn chain_name(&self, _: &str) -> Option<String> {
-            Some("Base".into())
-        }
-        fn wallet(&self, _: &str, _: &str) -> Option<String> {
-            None
-        }
-        fn token(&self, _: &str, _: &str) -> Option<Token> {
-            Some(Token {
-                symbol: "USDC".into(),
-                name: "USD Coin".into(),
-                decimals: 6,
-                icon: None,
-            })
-        }
-        fn token_by_symbol(&self, _: &str, _: &str) -> Option<(String, Token)> {
-            None
-        }
-        fn native(&self, _: &str) -> Option<Token> {
-            None
-        }
-        fn contract(&self, _: &str, _: &str) -> Option<String> {
-            None
-        }
-        fn decimals(&self, _: &str, _: &str) -> Option<u8> {
-            None
-        }
-    }
-
-    /// RV-SDK4 C5: the check resolves the bindings and titles once, and
-    /// every render reads them; a stored deployment resolves at its first
-    /// display, then reuses that.
-    #[test]
-    fn display_reads_what_the_check_resolved() {
-        let abi = r#"[{ "type": "function", "name": "pay", "stateMutability": "nonpayable", "outputs": [],
-            "inputs": [{ "name": "token", "type": "address" }, { "name": "amount", "type": "uint256" }] }]"#;
-        let contract: Contract = serde_json::from_value(serde_json::json!({
-            "address": { "base": "0x3333333333333333333333333333333333333333" },
-            "write": ["pay"],
-            "title": { "pay": "Pay {amount} {token}" },
-            "amounts": { "amount": "token" },
-        }))
-        .unwrap();
-        let onchain = BTreeMap::from([("pool".to_owned(), contract.clone())]);
-        let members = BTreeMap::from([("abi/pool.json".to_owned(), abi.as_bytes().to_vec())]);
-        let chains = ["base".to_owned()];
-        let checked = Deployment::compile(
-            "pool",
-            &contract,
-            &onchain,
-            &chains,
-            &members,
-            Grammar::V1_1,
-        )
-        .unwrap();
-        let data = {
-            let pay = Function::parse("pay(address,uint256)").unwrap();
-            let token = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
-                .parse()
-                .unwrap();
-            let values = [
-                DynSolValue::Address(token),
-                DynSolValue::Uint(U256::from(1_500_000u32), 256),
-            ];
-            let mut data = pay.selector().to_vec();
-            data.extend(DynSolValue::Tuple(values.to_vec()).abi_encode_params());
-            data
-        };
-        assert!(checked.resolved.0.get().is_some(), "resolved at the check");
-        let stored: Deployment =
-            serde_json::from_value(serde_json::to_value(&checked).unwrap()).unwrap();
-        assert!(stored.resolved.0.get().is_none(), "never stored");
-        for d in [&checked, &stored] {
-            let first = d.display_call("base", &data, None, &Host).unwrap();
-            assert_eq!(first.title.as_deref(), Some("Pay 1.5 USDC"));
-            let resolved = std::ptr::from_ref(d.resolved.0.get().unwrap());
-            let view = d.write_view(&d.writes[0]).unwrap();
-            assert!(matches!(view, Cow::Borrowed(_)), "the resolved view");
-            assert!(matches!(
-                view.fields.slot("amount").and_then(|s| s.role.as_ref()),
-                Some(Role::Amount { .. })
-            ));
-            d.display_call("base", &data, None, &Host).unwrap();
-            assert!(std::ptr::eq(d.shown().unwrap(), resolved), "resolved once");
-        }
-        // A deployment-wide field changed since: every view resolves afresh.
-        let mut changed = checked.clone();
-        changed.amounts.clear();
-        assert!(changed.shown().is_none());
-        let view = changed.write_view(&changed.writes[0]).unwrap();
-        assert!(matches!(view, Cow::Owned(_)));
-        assert!(view.fields.slot("amount").unwrap().role.is_none());
-        assert_eq!(checked, stored);
     }
 }

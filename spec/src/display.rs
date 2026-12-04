@@ -884,9 +884,8 @@ struct Amount {
     /// chain field its token field names, else the tool's one, else the
     /// call's; `None` when that chain is missing or unknown.
     chain: Option<String>,
-    /// Its token, when the call settles it on `chain`: the native coin (no
-    /// address) or the token at an address, with what the host vouches for.
-    token: Option<(Option<String>, Option<Token>)>,
+    /// Its token, when the call settles it on `chain`.
+    token: Option<Denomination>,
     /// The call names its token on a known chain (a symbol the host may
     /// not know included): only then may a title show it.
     named: bool,
@@ -958,15 +957,10 @@ impl<'a> Call<'a> {
         }
     }
 
-    /// The title, when `template` renders.
-    pub(crate) fn title(&self, template: Option<&Template>) -> Option<String> {
-        template?.render(self)
-    }
-
     /// The title and chips, `template` when there is one.
     pub(crate) fn display(&self, template: Option<&Template>) -> Display {
         Display {
-            title: self.title(template),
+            title: template.and_then(|t| t.render(self)),
             chips: self.chips(),
         }
     }
@@ -996,16 +990,12 @@ impl<'a> Call<'a> {
 
     /// The value at `key` (at `element`) as text: a string, or a JSON
     /// integer that survived parsing exactly.
-    fn text_at(&self, key: &Key, element: Option<usize>) -> Option<String> {
+    fn text(&self, key: &Key, element: Option<usize>) -> Option<String> {
         match self.value(key, element)? {
             Value::String(text) => Some(text.clone()),
             Value::Number(n) => n.as_u64().map(|n| n.to_string()),
             _ => None,
         }
-    }
-
-    fn text(&self, key: &Key) -> Option<String> {
-        self.text_at(key, None)
     }
 
     /// The chain a tool's chain field `field` names; without one, the
@@ -1014,11 +1004,11 @@ impl<'a> Call<'a> {
     /// never another chain in its place.
     fn chain_of(&self, field: Option<&Key>) -> Option<String> {
         let chain = match field {
-            Some(field) => self.text(field)?,
+            Some(field) => self.text(field, None)?,
             None if !self.fields.tool || self.fields.chain_slots().next().is_none() => {
                 self.chain.to_owned()
             }
-            None => self.text(&self.fields.chain_slot()?.key)?,
+            None => self.text(&self.fields.chain_slot()?.key, None)?,
         };
         self.lookup.chain_name(&chain).map(|_| chain)
     }
@@ -1064,7 +1054,7 @@ impl<'a> Call<'a> {
     /// Slot `i` as title text.
     fn show(&self, i: usize, full: bool) -> Option<String> {
         let slot = &self.fields.slots[i];
-        let text = || self.text(&slot.key);
+        let text = || self.text(&slot.key, None);
         match slot.role.as_ref()? {
             Role::Address => self.name_of(&self.chain_at(slot)?, &text()?, full),
             Role::Token { .. } => {
@@ -1151,7 +1141,7 @@ impl<'a> Call<'a> {
         raw: bool,
         element: Option<usize>,
     ) -> Option<Amount> {
-        let text = self.text_at(&slot.key, element)?;
+        let text = self.text(&slot.key, element)?;
         enum Quantity<'t> {
             Units(U256),
             Whole(&'t str, &'t str),
@@ -1174,7 +1164,7 @@ impl<'a> Call<'a> {
             return None;
         }
         let chain = of.chain.as_deref().filter(|_| paired);
-        let value = (of.target.filter(|_| paired)).and_then(|t| self.text_at(&t.key, element));
+        let value = (of.target.filter(|_| paired)).and_then(|t| self.text(&t.key, element));
         let token =
             chain.and_then(|chain| self.denomination(of.denom, value.as_deref(), chain, element));
         let named = token.is_some() || (chain.is_some() && value.is_some());
@@ -1231,7 +1221,7 @@ impl<'a> Call<'a> {
         match denom {
             Denom::Native => Some((None, self.lookup.native(chain))),
             Denom::Listed => listed(element?),
-            Denom::ListedAt(index) => listed(self.text(index)?.parse().ok()?),
+            Denom::ListedAt(index) => listed(self.text(index, None)?.parse().ok()?),
             Denom::Value(_) => {
                 let value = value?;
                 if looks_like_address(value) {
@@ -1275,7 +1265,7 @@ impl<'a> Call<'a> {
     /// The chip of the value at `slot`, other than an amount.
     fn chip(&self, slot: &Slot) -> Option<Chip> {
         let chain = self.chain_at(slot)?;
-        let text = self.text(&slot.key)?;
+        let text = self.text(&slot.key, None)?;
         match slot.role.as_ref()? {
             Role::Address => self.address_chip(chain, &text),
             Role::Token { .. } if looks_like_address(&text) => self.address_chip(chain, &text),
