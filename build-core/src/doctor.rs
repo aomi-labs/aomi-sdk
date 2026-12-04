@@ -113,7 +113,7 @@ impl Doctor {
     /// The bundle checks without building the component, and whether
     /// `generated/` still matches the `[onchain]` sections.
     fn package(&mut self, folder: &Path, subject: &str) {
-        self.code |= folder.join("Cargo.toml").is_file();
+        self.code |= crate::is_crate(folder);
         match crate::pack_unbuilt(folder) {
             Err(e) => self.error(subject, e.to_string()),
             Ok(bundle) => {

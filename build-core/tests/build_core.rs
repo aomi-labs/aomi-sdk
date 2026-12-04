@@ -1362,6 +1362,28 @@ fn a_rust_package_is_never_checked_without_its_component() {
     );
 }
 
+/// RV-SDK10 2: a virtual workspace `Cargo.toml` (no `[package]`) beside a
+/// text-only package defines no crate, so `check`, `pack` and `test` read
+/// the folder as text-only rather than asking for a component.
+#[test]
+fn a_virtual_workspace_manifest_is_not_a_rust_package() {
+    let package = folder(&hello());
+    std::fs::write(
+        package.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n",
+    )
+    .unwrap();
+    let out = package.path().join("out.tar");
+    for args in [
+        vec!["check", path(package.path())],
+        vec!["pack", path(package.path()), "--out", path(&out)],
+        vec!["test", path(package.path())],
+    ] {
+        let (report, ok) = core(&args);
+        assert!(ok, "{args:?}: {report}");
+    }
+}
+
 /// RV-SDK-DOCS 1: a `--tokens` registry with no owned token deployments
 /// (a wrong path, an ordinary package) would leave every name unchecked.
 #[test]
