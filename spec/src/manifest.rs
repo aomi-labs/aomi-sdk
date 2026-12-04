@@ -11,7 +11,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::display::{Grammar, ToolDisplay};
 use crate::guards::Catalogue;
 use crate::icon::{Icon, check_icon};
 use crate::onchain::{Contract, DESCRIPTOR, Descriptor, TokenEntry};
@@ -253,6 +252,20 @@ impl PackageManifest {
                 "[onchain.{label}] the label must be [a-z0-9-] and not wallet"
             )));
         }
+        // Checked before packing reads any file.
+        for (label, path) in onchain
+            .iter()
+            .filter_map(|(l, c)| Some((l, c.interface.as_ref()?)))
+        {
+            let path_ok = check_path(path).is_ok()
+                && path.ends_with(".json")
+                && ![DESCRIPTOR, PROVENANCE].contains(&path.as_str());
+            if !path_ok {
+                return Err(self::invalid(format!(
+                    "[onchain.{label}] interface {path:?} is a .json file in the package, such as \"abi/{label}.json\""
+                )));
+            }
+        }
         let mut json = serde_json::to_value(&value).map_err(|e| self::invalid(e.to_string()))?;
         // D19: without `chains`, a package's chains are its `[onchain]`
         // address keys, in the release row's manifest too.
@@ -302,17 +315,20 @@ impl PackageManifest {
 
     /// The declared members the bundle may lack: `provenance.json` (a
     /// release stored before versioning has none; the release check
-    /// requires it) and the interfaces of entries that are only an address,
-    /// unless an asset.
+    /// requires it) and the default interfaces of entries that are only an
+    /// address, unless another entry or an asset needs the file.
     pub(crate) fn optional(&self) -> BTreeSet<String> {
-        let mut optional: BTreeSet<String> = (self.onchain.iter())
-            .filter(|(_, contract)| contract.address_only())
+        let (address_only, needed): (Vec<_>, Vec<_>) = (self.onchain.iter())
+            .partition(|(_, contract)| contract.address_only() && contract.interface.is_none());
+        let needed: BTreeSet<String> = (needed.into_iter())
             .filter_map(|(label, contract)| contract.interface(label))
+            .chain(self.assets().map(str::to_owned))
+            .collect();
+        let mut optional: BTreeSet<String> = (address_only.into_iter())
+            .filter_map(|(label, contract)| contract.interface(label))
+            .filter(|path| !needed.contains(path))
             .collect();
         optional.insert(PROVENANCE.to_owned());
-        for path in self.assets() {
-            optional.remove(path);
-        }
         optional
     }
 
@@ -327,7 +343,7 @@ impl PackageManifest {
         }
         self.check_features()?;
         let chains = self.chains.as_deref().unwrap_or_default();
-        Descriptor::compile(&self.onchain, chains, members, self.grammar())
+        Descriptor::compile(&self.onchain, chains, members, self.admits_1_0())
             .map(Some)
             .map_err(invalid)
     }
@@ -365,78 +381,50 @@ impl PackageManifest {
             )
     }
 
-    /// `[tools.<short>]` title, icon, group and `writes = true`.
-    pub fn tool_display(&self, short: &str) -> ToolDisplay {
-        let tool = self.config.tools.get(short);
-        ToolDisplay {
-            title: tool.and_then(|t| t.title.clone()),
-            icon: tool.and_then(|t| t.icon.clone()),
-            group: tool.and_then(|t| t.group.clone()),
-            writes: tool.is_some_and(|t| t.writes == Some(true)),
-        }
-    }
-
-    /// The title grammar of `engine`: 1.0's while a 1.0 host could run the
-    /// release.
-    pub(crate) fn grammar(&self) -> Grammar {
-        match crate::version::admits_below(&self.engine, &semver::Version::new(1, 1, 0)) {
-            true => Grammar::V1_0,
-            false => Grammar::V1_1,
-        }
+    /// Whether a 1.0 host could run the release: `engine` admits a version
+    /// below 1.1.
+    pub(crate) fn admits_1_0(&self) -> bool {
+        crate::version::admits_below(&self.engine, &semver::Version::new(1, 1, 0))
     }
 
     /// The first key `aomi:package` 1.0 does not have, as written
-    /// (CONTRACT.md §17): even `account = false` or `amounts = {}`.
-    fn display_key(&self) -> Option<String> {
+    /// (CONTRACT.md §17).
+    fn key_1_1(&self) -> Option<String> {
         if self.onchain_file.is_some() {
             return Some("[package] onchain".into());
         }
         let sections = |key: &str| self.json[key].as_object().into_iter().flatten();
         for (label, section) in sections("onchain") {
-            let key = ["name", "icon", "token", "account", "amounts", "tokens"]
+            let key = ["name", "icon", "token", "interface"]
                 .into_iter()
                 .find(|key| section.get(key).is_some());
             if let Some(key) = key {
                 return Some(format!("[onchain.{label}] {key}"));
             }
         }
-        for (label, c) in &self.onchain {
-            if let Some(read) = c.title.keys().find(|t| !c.write.contains(t)) {
-                return Some(format!("[onchain.{label}] title of a read, {read}"));
-            }
-        }
-        for (name, section) in sections("tools") {
-            if let Some(key) = ["title", "icon", "group"]
-                .into_iter()
-                .find(|key| section.get(key).is_some())
-            {
-                return Some(format!("[tools.{name}] {key}"));
-            }
-        }
-        None
+        (sections("tools"))
+            .find(|(_, section)| section.get("icon").is_some())
+            .map(|(name, _)| format!("[tools.{name}] icon"))
     }
 
-    /// No 1.1 key under an engine a 1.0 host could run.
+    /// No 1.1 key under an engine a 1.0 host could run, and no 1.0 title
+    /// under one it could not: the model words every title.
     fn check_features(&self) -> Result<(), ReleaseRejection> {
-        match self
-            .display_key()
-            .filter(|_| self.grammar() == Grammar::V1_0)
-        {
-            Some(key) => Err(self.needs_1_1(&key)),
-            None => Ok(()),
+        if let Some(key) = self.key_1_1().filter(|_| self.admits_1_0()) {
+            return Err(ReleaseRejection::new(
+                RejectionCode::EngineInvalid,
+                format!(
+                    "{key} needs aomi:package 1.1, and engine {} admits 1.0: write engine = \"^1.1\"",
+                    self.engine_text
+                ),
+            ));
         }
-    }
-
-    /// The refusal of a 1.1 feature, `key`, under an engine a 1.0 host
-    /// could run.
-    pub(crate) fn needs_1_1(&self, key: &str) -> ReleaseRejection {
-        ReleaseRejection::new(
-            RejectionCode::EngineInvalid,
-            format!(
-                "{key} needs aomi:package 1.1, and engine {} admits 1.0: write engine = \"^1.1\"",
-                self.engine_text
-            ),
-        )
+        match self.onchain.iter().find(|(_, c)| !c.title.is_empty()) {
+            Some((label, _)) if !self.admits_1_0() => Err(invalid(format!(
+                "[onchain.{label}] title: the model words titles; remove it"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// What a release packed or published now must say: `engine`, not an
@@ -529,9 +517,9 @@ impl PackageManifest {
         {
             return Err(invalid(format!("{path} is not in the bundle")));
         }
-        let library = match self.grammar() {
-            Grammar::V1_0 => Icon::Library,
-            Grammar::V1_1 => Icon::Mark,
+        let library = match self.admits_1_0() {
+            true => Icon::Library,
+            false => Icon::Mark,
         };
         let package = self.icon.as_deref().map(|icon| (icon, library));
         for (icon, role) in package.into_iter().chain(self.icons()) {
@@ -772,17 +760,9 @@ impl StoredManifest<'_> {
         self.0["limits"].as_object().cloned().unwrap_or_default()
     }
 
-    /// `[tools.<short>]` title, icon, group and `writes = true`, each that
-    /// reads.
-    pub fn tool_display(&self, short: &str) -> ToolDisplay {
-        let tool = &self.0["tools"][short];
-        let text = |key: &str| tool[key].as_str().map(str::to_owned);
-        ToolDisplay {
-            title: text("title"),
-            icon: text("icon"),
-            group: text("group"),
-            writes: tool["writes"] == true,
-        }
+    /// `[tools.<short>] icon`: the path of its rows' icon in the bundle.
+    pub fn tool_icon(&self, short: &str) -> Option<String> {
+        self.0["tools"][short]["icon"].as_str().map(str::to_owned)
     }
 
     /// Whether tool `short` (its short name) writes: its `[tools.<short>]

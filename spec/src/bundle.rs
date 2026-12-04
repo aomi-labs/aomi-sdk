@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::display::Grammar;
 use crate::manifest::{COMPONENT, MANIFEST};
 use crate::onchain::{DESCRIPTOR, Descriptor, TokenEntry, TokenRegistry};
 use crate::provenance::{BuiltBy, PROVENANCE, Provenance};
@@ -352,25 +351,6 @@ impl Bundle {
         }
     }
 
-    /// What a person would see untitled (CONTRACT.md §17): each model tool
-    /// of `tools` (the release's) without `[tools.<name>] title`, each
-    /// `[onchain]` write without a title, and each read or Solana account
-    /// type a skill names without one.
-    pub fn untitled(&self, tools: &[Tool]) -> Vec<String> {
-        let mut untitled: Vec<String> = (tools.iter())
-            .filter(|t| t.audience == ToolAudience::Model)
-            .filter(|t| self.manifest.tool_display(&t.name).title.is_none())
-            .map(|t| format!("[tools.{}] title", t.name))
-            .collect();
-        if let Some(descriptor) = &self.descriptor {
-            let skills: Vec<_> = (self.manifest.skills.iter())
-                .map(|skill| String::from_utf8_lossy(&self.members[&skill.path]))
-                .collect();
-            untitled.extend(descriptor.untitled(&skills.join("\n")));
-        }
-        untitled
-    }
-
     /// Its `[onchain]` token entries against `registry`, the live verified
     /// release of `aomi/tokens` with the SDK's native coins (CONTRACT.md
     /// §17): part of the release check.
@@ -569,22 +549,6 @@ impl Bundle {
                 RejectionCode::ToolsInvalid,
                 format!("[tools.{name}] names no tool the component describes"),
             ));
-        }
-        for tool in &tools {
-            if self.manifest.grammar() == Grammar::V1_0
-                && crate::tool_schema::annotated(&tool.schema, "").is_some()
-            {
-                return Err(self
-                    .manifest
-                    .needs_1_1(&format!("tool {}: x-aomi", tool.name)));
-            }
-            crate::display::ToolView::of(&tool.schema, &self.manifest.tool_display(&tool.name))
-                .map_err(|e| {
-                    ReleaseRejection::new(
-                        RejectionCode::ToolsInvalid,
-                        format!("tool {}: {e}", tool.name),
-                    )
-                })?;
         }
         let guards = self.guards(publisher)?;
         let envelope = self.bound_envelope(guards.as_ref());

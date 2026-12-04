@@ -74,7 +74,7 @@ pub mod log {
 }
 pub use ctx::Continuation;
 pub use outcome::Outcome;
-pub use tool::{Tool, result_schema};
+pub use tool::Tool;
 pub use types::{Chain, Erc191Domain, SignRequest, SvmMessageDomain, Wallet, WalletKind};
 
 // The contract's types under the names packages use. Each is the WIT record
@@ -111,7 +111,7 @@ pub mod alloy {
     pub use alloy_sol_types as sol_types;
 }
 
-pub use aomi_sdk_macros::{fields, onchain};
+pub use aomi_sdk_macros::onchain;
 
 /// The `aomi:package` major this SDK implements; `describe()` reports it
 /// as the manifest's `contract`. `[package] engine` in `aomi.toml` is the

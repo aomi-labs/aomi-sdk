@@ -3,63 +3,38 @@
 ## 8.1.0
 
 `aomi-sdk`, `aomi-sdk-macros`, `aomi-spec`, `aomi-sandbox` and `aomi-build-core`. The contract is
-`aomi:package@1.1.0` (`sdk/wit/CONTRACT.md` §16, §17): titles, names and tokens for display. No
-WIT function changed; components built for 1.0 link unchanged, and a manifest that uses a 1.1
-key needs `engine = "^1.1"`.
+`aomi:package@1.1.0` (`sdk/wit/CONTRACT.md` §16, §17): names, interfaces and tokens. No WIT
+function changed; components built for 1.0 link unchanged, and a manifest that uses a 1.1 key
+needs `engine = "^1.1"`. The model words every title; packages declare none.
 
 ### Added
 
 - `[onchain.<label>]`: `name` (at most 32 characters), `icon` (a monochrome SVG, checked as the
-  package icon), `token` (`"aomi/tokens"` for a token Aomi's registry names, or `{ symbol, name,
-  decimals, icon?, underlying? }` for the package's own; decimals one number or per chain),
-  `account = true` (a plain Solana account), titles for reads (EVM view and pure functions,
-  Solana account types) and `[onchain.<label>.amounts]` (an integer argument, or a read's
-  `result.<output>`, bound to a token argument's decimals or `native`).
-- Title placeholders: `{arg}` (inputs by interface name, tuple members as `{arg.member}`, Solana
-  accounts too), `{arg.name}` (a token's full name), `{result.<output>}` / `{result.0}` (reads
-  and data tools only), `{chain}`. The build refuses a placeholder that names nothing or a name
-  two values share, an integer bound to no token, any other type, an output on a write or a
-  `writes = true` tool, invisible or control characters, and a title wider than 48 (characters,
-  each placeholder counted as 6). A release a 1.0 host could run keeps 1.0's title rule.
+  package icon), `interface` (a shared or renamed `.json` ABI or IDL in the package; default
+  `abi/<label>.json`, `idl/<label>.json` on Solana) and `token` (`"aomi/tokens"` for a token
+  Aomi's registry names, or `{ symbol, name, decimals, icon?, underlying?, tags? }` for the
+  package's own; decimals one number or per chain; `tags` from `aomi_spec::TOKEN_TAGS`:
+  `usd-stable`, `policy`, `wrapped`, `bridged`).
 - `[package] onchain = "onchain.toml"`: more `[onchain]` sections in a file of the same schema,
   merged; a label in both is refused. The release row's manifest holds the merged sections.
-- `[tools.<name>]`: `title`, `icon`, `group`. Tool fields carry `x-aomi` (`"chain"`, `"wallet"`,
-  `"token"`, `{"token": ..}`, `{"amount": ..}`, `{"amount_raw": ..}`), written by
-  `#[aomi_sdk::fields]` with `#[aomi(chain)]`, `#[aomi(token = "..")]`, `#[aomi(amount = "..")]`,
-  `#[aomi(amount_raw = "..")]`, `#[aomi(wallet)]`; `Tool::result_schema` (with
-  `aomi_sdk::result_schema::<T>()`) puts the result's schema under the root's `x-aomi.result`.
-  The release check refuses a malformed annotation, title or group; the provider schema drops
-  `x-aomi`.
-- `aomi_spec::display`: the template language and the one rendering the host uses.
-  `Deployment::display_call` (EVM calldata and return data), `display_ix` (a Solana
-  instruction), `display_account` (a decoded Solana account at an address) and
-  `display::ToolView` (checked and resolved once by `ToolView::of`; `display` with the call's
-  `ToolOutcome`) return the title and typed chips
-  (amount with exact `units`, vouched token, named contract, the person's wallet; never the call's
-  own contract or account, nor anything unresolved) through the host's `display::Lookup`. A title
-  renders only when every value resolves. Amounts are exact at any decimals.
+- `[tools.<name>] icon`.
 - Token checks: `TokenRegistry::of(<aomi/tokens descriptor>)`, `Descriptor::check_tokens`,
   `Bundle::check_tokens`; `Bundle::check` takes the registry (`aomi-build-core check --tokens`).
   Under 1.1 no two `[onchain]` labels share an address.
 - Icons: every 1.1 icon is static SVG shapes (an element and attribute allowlist); token icons
   at most 8 KB. The envelope's `onchain.icons` binds each contract and token icon's sha256.
-- Coverage: `aomi-build-core check` prints `untitled` beside the release (model tools, `[onchain]`
-  writes and skill-named reads without a title); `doctor` warns about the writes and reads.
-  `Bundle::untitled`, `Descriptor::untitled`.
+- A new release holds every Solana write's argument types to resolving, whatever the engine.
 
 ### Changed
 
 - `aomi_sandbox::SERVED = ["1.1.0"]`; the WIT package is `aomi:package@1.1.0`.
-- A 1.1 key needs an engine no 1.0 host could run (`^1.0.1` is refused too); detected by key
-  presence (`account = false`, `amounts = {}`), 1.1 placeholders and `x-aomi` in a tool schema.
-- `normalize_tool_schema` removes `x-aomi` from schema nodes only (a property named `x-aomi`
-  stays).
-- `Descriptor::review` and `review_ix` take a `display::Lookup` instead of a symbol function; the
-  heading is the rendered title (an unvouched token shows as its short address, not the words
-  before the placeholder).
-- `descriptor.json` carries `name`, `icon`, `token`, `account`, `amounts` and `read_titles` when
-  set; the release metadata's descriptor also keeps read outputs, Solana account types and each
-  instruction's account names.
+- A 1.1 key needs an engine no 1.0 host could run (`^1.0.1` is refused too).
+- `Descriptor::review(label, chain, data, value, wallet)` and `review_ix(label, accounts, data,
+  wallet)` return the decoded call only (no heading, no package name, no lookup); a Solana
+  instruction whose arguments do not decode shows their raw bytes.
+- 1.0's write titles (`[onchain.<label>.title]`) are read and ignored where a 1.0 host could run
+  the package, and in a stored 1.0 release's `descriptor.json`; under 1.1 they are refused.
+- `descriptor.json` carries `name`, `icon` and `token` when set.
 
 ## 8.0.0
 

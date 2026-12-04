@@ -3,7 +3,7 @@ name = "solana-stake"
 display_name = "Stake SOL"
 description = "Liquid staking on Solana with Marinade: SOL to mSOL and back."
 version = "1.0.0"
-# ^1.1: names, amounts and plain accounts below (aomi:package 1.1).
+# ^1.1: names and a registry token below (aomi:package 1.1).
 engine = "^1.1"
 # The chain name is explicit. The stage permission below takes its family.
 chains = ["solana"]
@@ -29,26 +29,12 @@ write = ["deposit", "liquid_unstake"]
 deposit = { transfer_from = "$wallet", mint_to = { token_owner = "$wallet" } }
 liquid_unstake = { get_msol_from = { token_owner = "$wallet" }, get_msol_from_authority = "$wallet", transfer_sol_to = "$wallet" }
 
-# Titles name IDL arguments and accounts; integers show as amounts of the
-# token (or the native coin) their binding names.
-[onchain.staking.title]
-deposit = "Stake {lamports} SOL"
-liquid_unstake = "Unstake {msol_amount} {msol_mint}"
-
-[onchain.staking.amounts]
-lamports = "native"
-msol_amount = "msol_mint"
-
-# Marinade's state account: a plain account the agent reads, shown by name.
+# Marinade's state account: an address with a name, no IDL.
 [onchain.state]
 name = "Marinade state"
 address = { solana = "8szGkuLTAux9XMgZ2vtY39jVSowEcpBfFfD8hXSEqdGC" }
-account = true
 
 # mSOL: Aomi's token registry names it.
 [onchain.msol]
 address = { solana = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So" }
 token = "aomi/tokens"
-
-[tools.stage_stake]
-title = "Check Marinade staking transaction"

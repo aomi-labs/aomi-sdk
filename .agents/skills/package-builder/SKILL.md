@@ -1,6 +1,6 @@
 ---
 name: package-builder
-description: Build, check and publish an Aomi package or agent with the `aomi build` commands. Use when asked to support a protocol or API in Aomi, scaffold a package, add a contract (ABI or IDL), add a tool, write [onchain] money checks, write titles, names and tokens for display, fix `aomi build doctor` findings, or publish, promote or roll back a release.
+description: Build, check and publish an Aomi package or agent with the `aomi build` commands. Use when asked to support a protocol or API in Aomi, scaffold a package, add a contract (ABI or IDL), add a tool, write [onchain] money checks, name contracts and tokens, fix `aomi build doctor` findings, or publish, promote or roll back a release.
 ---
 
 # package-builder
@@ -61,51 +61,27 @@ Run from the project root. `--package <name>` names a package of the root
    publish or when staged (the report lists them). Tool logic also runs
    natively under `cargo test` with `aomi_sdk::testing::run_fixtures!`.
    `aomi build pack --out <dir>` keeps the bundles.
-7. Titles (`sdk/wit/CONTRACT.md` §17; needs `engine = "^1.1"`): every
-   model tool, every `[onchain]` write and every read a skill names gets a
-   title a person sees in the trace. `aomi build pack --package <name> --out
-   dist`, then `aomi build check dist/<name>.tar --json` lists the gaps in
-   `untitled` (doctor warns about writes and reads); done when `untitled` is
-   `[]`.
-   - `[onchain.<label>.title] supply = "Supply {amount} {asset}"`, reads too
-     (`getReserveData = "Check {asset} reserve"`; Solana: account types). One
-     line starting with a letter or digit, at most 48 wide: characters, each
-     placeholder counted as 6 (`Swap {amount_in} {token_in} for {token_out}`
-     is 29).
-   - Placeholders name interface values: inputs by name (tuple members
-     `{params.loanToken}`, Solana accounts too), `{result.<output>}` on reads
-     and data tools only, `{x.name}` for a vouched token's full name,
-     `{chain}`. An address shows as wallet, vouched token, named contract or
-     short address; an integer only when `[onchain.<label>.amounts] amount =
-     "asset"` (or `"native"`) binds it to a token's decimals. Strings, bools,
-     unbound integers and names two arguments share are refused. Array
-     elements bind element by element: `"amounts[]" = "coins[]"`, or with
-     `tokens = ["dai", "usdc", "usdt"]` on the contract `"amounts[]" =
-     "tokens[]"` and `dx = "tokens[i]"` (Curve); `"swaps[].fromAmount" =
-     "swaps[].sendingAssetId"` (LI.FI). Each non-zero element is a chip (of no
-     token when the arrays differ in length at run time); fixed lengths must
-     match. `tokens[..]` is the list only when no argument, account or
-     output is called `tokens`; the list's order is checked at approval. A
-     title whose values do not resolve (an amount whose token value is missing or blank
-     included) is not shown, so don't count on it. Bind no amount whose
-     token's decimals do not give the quantity (Scaled UI Amount or
-     interest-bearing Token-2022 mints, multiplier share tokens, arbitrary
-     mints): title the token only.
-   - Name contracts (`name = "Aave pool"`, one label per address), mark plain
-     Solana accounts `account = true`, tokens `token = "aomi/tokens"` (shared
-     ones, from Aomi's `aomi/tokens` registry package; ask Aomi to add a
-     missing one; with token entries `aomi build check` reads the live
-     registry from Build with the builder key, or `--tokens <aomi/tokens folder>`) or `token = { symbol, name, decimals, icon }`
-     (the protocol's own; ASCII symbol, neither symbol nor name reading as a
-     registry ticker, name or native coin). Icons: monochrome static SVG
-     shapes (`mask`/`clip-path` only `url(#id)`), token icons at most 8 KB;
-     a faithful monochrome mark, never an invented glyph. Approval covers
-     contract and token entries and icon bytes. Long lists go in `[package] onchain =
-     "onchain.toml"` (same schema).
-   - Tools: `[tools.<name>] title`, typed by `#[aomi(chain|token = "x"|amount = "x"|wallet)]`
-     under `#[aomi_sdk::fields]`; `{result.<field>}` needs `Tool::result_schema`
-     and no `writes = true`. Amounts are strings (`"0.46"`) or integers, never
-     floats. With two chain fields, every token names its chain.
+7. Names and tokens (`sdk/wit/CONTRACT.md` §17; needs `engine = "^1.1"`).
+   Packages set no titles: the model words them (a tool call's topic, a
+   staged transaction's description). Wording advice for the model goes in
+   the skill, as prose.
+   - Name contracts (`name = "Aave pool"`, one label per address): the
+     host's fallback when a call has no title. Several entries may share one
+     interface file: `interface = "abi/atoken.json"` (default
+     `abi/<label>.json`, `idl/<label>.json` on Solana; a `.json` path inside
+     the package).
+   - Tokens: `token = "aomi/tokens"` (shared ones, from Aomi's `aomi/tokens`
+     registry package; ask Aomi to add a missing one; with token entries
+     `aomi build check` reads the live registry from Build with the builder
+     key, or `--tokens <aomi/tokens folder>`) or `token = { symbol, name,
+     decimals, icon, tags }` (the protocol's own; ASCII symbol, neither symbol
+     nor name reading as a registry ticker, name or native coin; `tags` any of
+     `usd-stable`, `policy`, `wrapped`, `bridged`).
+   - Icons: monochrome static SVG shapes (`mask`/`clip-path` only
+     `url(#id)`), token icons at most 8 KB; a faithful monochrome mark, never
+     an invented glyph. Approval covers contract and token entries and icon
+     bytes. Long lists go in `[package] onchain = "onchain.toml"` (same
+     schema).
 8. `aomi build publish [--package <name>] [--agent <name>] [--promote]`
    with a builder key (`AOMI_BUILDER_KEY` or `--key-file`). Then
    `aomi build releases <package|agent> <name>`,

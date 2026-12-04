@@ -12,7 +12,7 @@ themselves live in the packages repository.
   `aomi-build-core` binary behind `aomi build` (`test` runs fixture cases in the sandbox).
 - `sdk/wit`: the `aomi:package@1.1.0` contract. It is byte-identical to the host's copy and a
   test pins its digest; change it only together with the host.
-- `macros`: `aomi-sdk-macros`, the `onchain!()` macro and the `#[aomi_sdk::fields]` attribute.
+- `macros`: `aomi-sdk-macros`, the `onchain!()` macro.
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator behind
   `aomi-openapi gen-client` and the runtime its clients use; `progenitor-client/fixture`
   proves generated clients compile.

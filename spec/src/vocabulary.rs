@@ -66,6 +66,10 @@ pub const NATIVE_COINS: [(&str, &str, &str); 24] = [
     ("solana", "SOL", "Solana"),
 ];
 
+/// An own token's `tags`: a dollar stablecoin, a policy (permissioned)
+/// token, a wrapped native coin, a bridged copy of another chain's token.
+pub const TOKEN_TAGS: [&str; 4] = ["usd-stable", "policy", "wrapped", "bridged"];
+
 /// `[package] tags`: what a package is for, used by selectors and the
 /// Library filter.
 pub const TAGS: [&str; 13] = [
