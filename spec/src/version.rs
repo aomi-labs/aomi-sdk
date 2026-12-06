@@ -143,7 +143,7 @@ fn served_versions() -> impl Iterator<Item = Version> {
         .map(|v| Version::parse(v).expect("SERVED holds versions"))
 }
 
-/// [`SERVED`] as messages show it: `1.1.0` (or `1.2.0, 2.0.0`).
+/// [`SERVED`] as messages show it: `1.2.0` (or `1.2.0, 2.0.0`).
 pub fn served_text() -> String {
     SERVED.join(", ")
 }
@@ -424,7 +424,8 @@ mod tests {
     fn served_versions_are_the_hosts_majors_at_or_below_their_entry() {
         assert!(served(&Version::new(1, 0, 0)));
         assert!(served(&Version::new(1, 1, 0)));
-        assert!(!served(&Version::new(1, 2, 0)));
+        assert!(served(&Version::new(1, 2, 0)));
+        assert!(!served(&Version::new(1, 3, 0)));
         assert!(!served(&Version::new(2, 0, 0)));
         assert!(!served(&Version::new(0, 9, 0)));
         assert!(!served(&Version::parse("1.0.0-rc.1").unwrap()));
@@ -451,7 +452,7 @@ mod tests {
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "engine ^2.0: this host serves aomi:package 1.1.0"
+            "engine ^2.0: this host serves aomi:package 1.2.0"
         );
         // Text-only: only the engine itself.
         assert_eq!(check("^1.0", &[]), Ok(()));
@@ -461,12 +462,12 @@ mod tests {
         assert_eq!(check(">1.0.0, <2", &[]), Ok(()));
         assert!(check("<1.0.0", &[]).is_err());
         // A component built against a newer minor than this host links.
-        let newer = [Interface::parse("aomi:package/chain@1.2.0").unwrap()];
+        let newer = [Interface::parse("aomi:package/chain@1.3.0").unwrap()];
         let refused = check("^1.0", &newer).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "the component imports aomi:package/chain@1.2.0; this host serves aomi:package 1.1.0"
+            "the component imports aomi:package/chain@1.3.0; this host serves aomi:package 1.2.0"
         );
     }
 
@@ -478,7 +479,7 @@ mod tests {
         let refused = check_stored(Some("^2.0"), 1, &types).unwrap_err();
         assert_eq!(
             refused.message,
-            "engine ^2.0: this host serves aomi:package 1.1.0"
+            "engine ^2.0: this host serves aomi:package 1.2.0"
         );
         assert_eq!(
             check_stored(None, 2, &[]).unwrap_err().code,

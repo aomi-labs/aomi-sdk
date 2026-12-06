@@ -1,5 +1,23 @@
 {
   "$defs": {
+    "AddressTag": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
     "Continuation": {
       "additionalProperties": false,
       "description": "The call's `ctx.continuation`.",
@@ -45,6 +63,40 @@
         "commit_id",
         "state",
         "commit_state"
+      ],
+      "type": "object"
+    },
+    "CountTag": {
+      "additionalProperties": false,
+      "properties": {
+        "n": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "noun": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "noun"
+      ],
+      "type": "object"
+    },
+    "Detail": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "value"
       ],
       "type": "object"
     },
@@ -173,6 +225,49 @@
           "type": "object"
         }
       ]
+    },
+    "MarketTag": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "side": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Quoted": {
+      "additionalProperties": false,
+      "properties": {
+        "amount": {
+          "type": "string"
+        },
+        "reported": {
+          "type": "boolean"
+        },
+        "token": {
+          "$ref": "#/$defs/TokenRef"
+        }
+      },
+      "required": [
+        "token",
+        "amount"
+      ],
+      "type": "object"
     },
     "Reply": {
       "additionalProperties": false,
@@ -496,6 +591,43 @@
       ],
       "type": "object"
     },
+    "State": {
+      "enum": [
+        "pending",
+        "open",
+        "partial",
+        "filled",
+        "delivered",
+        "canceled",
+        "failed",
+        "sandbox"
+      ],
+      "type": "string"
+    },
+    "Summary": {
+      "additionalProperties": false,
+      "properties": {
+        "details": {
+          "items": {
+            "$ref": "#/$defs/Detail"
+          },
+          "type": "array"
+        },
+        "glyph": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/$defs/Tag"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "SvmRead": {
       "additionalProperties": false,
       "description": "A recorded `svm-read`: the case's agent chains include `cluster`.",
@@ -528,6 +660,142 @@
         "cluster",
         "method",
         "params"
+      ],
+      "type": "object"
+    },
+    "Tag": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "chain": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "chain"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "token": {
+              "$ref": "#/$defs/TokenRef"
+            }
+          },
+          "required": [
+            "token"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "quoted": {
+              "$ref": "#/$defs/Quoted"
+            }
+          },
+          "required": [
+            "quoted"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/TextTag"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "market": {
+              "$ref": "#/$defs/MarketTag"
+            }
+          },
+          "required": [
+            "market"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "$ref": "#/$defs/CountTag"
+            }
+          },
+          "required": [
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/AddressTag"
+            }
+          },
+          "required": [
+            "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "$ref": "#/$defs/State"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TextTag": {
+      "additionalProperties": false,
+      "properties": {
+        "glyph": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "TokenRef": {
+      "additionalProperties": false,
+      "properties": {
+        "chain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
       ],
       "type": "object"
     },
@@ -659,6 +927,17 @@
     "tool": {
       "description": "The short tool name.",
       "type": "string"
+    },
+    "trace": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Summary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The trace summary the call sets with its outcome (`aomi:package@1.2.0`), as the\nhost keeps it (8 tags, 16 details, strings cut to 256 bytes). Absent: none."
     },
     "unlisted": {
       "description": "Hosts taken off the package's allowlist for this case.",

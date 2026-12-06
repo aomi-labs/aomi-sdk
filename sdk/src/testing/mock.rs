@@ -176,9 +176,16 @@ impl Case {
         });
         let state = mock.state.borrow();
         let observed = state.observe(result);
+        // A refused call keeps no trace; on a package error the SDK never sets one.
+        let traced = match observed {
+            Observed::Refused { .. } => None,
+            _ => state.trace.as_ref(),
+        };
         fixture::verdict(
             &fixture.expect,
             &observed,
+            fixture.trace.as_ref(),
+            traced,
             &state.replies,
             &state.exchanges,
             state.records,
@@ -251,6 +258,7 @@ struct State {
     failure: Option<HostError>,
     revealed: Vec<String>,
     signed_tx: Option<String>,
+    trace: Option<aomi_sandbox::trace::Summary>,
 }
 
 impl Mock {
@@ -328,6 +336,7 @@ impl Mock {
                     .continuation
                     .as_ref()
                     .and_then(|c| c.signed_tx.clone()),
+                trace: None,
             }),
         }
     }
@@ -807,6 +816,73 @@ impl Host for Mock {
             )));
         }
         Ok(state.signed_tx.clone())
+    }
+
+    #[cfg(feature = "trace")]
+    fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary) {
+        let mut state = self.state.borrow_mut();
+        state.trace = Some(summary_json(summary).bounded(|text| state.redact(text)));
+    }
+}
+
+/// The summary in the form the sandbox returns and a fixture's `trace` is written in.
+#[cfg(feature = "trace")]
+fn summary_json(
+    s: &crate::bindings::aomi::package::trace::Summary,
+) -> aomi_sandbox::trace::Summary {
+    use crate::bindings::aomi::package::trace as wit;
+    use aomi_sandbox::trace::{
+        AddressTag, CountTag, Detail, MarketTag, Quoted, State, Summary, Tag, TextTag, TokenRef,
+    };
+    let token = |t: &wit::TokenRef| TokenRef {
+        chain: t.chain.clone(),
+        query: t.query.clone(),
+    };
+    let tag = |tag: &wit::Tag| match tag {
+        wit::Tag::Chain(chain) => Tag::Chain(chain.clone()),
+        wit::Tag::Token(t) => Tag::Token(token(t)),
+        wit::Tag::Quoted(q) => Tag::Quoted(Quoted {
+            token: token(&q.token),
+            amount: q.amount.clone(),
+            reported: q.reported,
+        }),
+        wit::Tag::Text(t) => Tag::Text(TextTag {
+            glyph: t.glyph.clone(),
+            text: t.text.clone(),
+        }),
+        wit::Tag::Market(m) => Tag::Market(MarketTag {
+            name: m.name.clone(),
+            side: m.side.clone(),
+            size: m.size.clone(),
+        }),
+        wit::Tag::Count(c) => Tag::Count(CountTag {
+            n: c.n,
+            noun: c.noun.clone(),
+        }),
+        wit::Tag::Address(a) => Tag::Address(AddressTag {
+            chain: a.chain.clone(),
+            address: a.address.clone(),
+        }),
+        wit::Tag::Status(state) => Tag::Status(match state {
+            wit::State::Pending => State::Pending,
+            wit::State::Open => State::Open,
+            wit::State::Partial => State::Partial,
+            wit::State::Filled => State::Filled,
+            wit::State::Delivered => State::Delivered,
+            wit::State::Canceled => State::Canceled,
+            wit::State::Failed => State::Failed,
+            wit::State::Sandbox => State::Sandbox,
+        }),
+    };
+    Summary {
+        glyph: s.glyph.clone(),
+        tags: s.tags.iter().map(tag).collect(),
+        details: (s.details.iter())
+            .map(|d| Detail {
+                label: d.label.clone(),
+                value: d.value.clone(),
+            })
+            .collect(),
     }
 }
 

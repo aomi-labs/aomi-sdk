@@ -4,7 +4,7 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@1.1.0`** (major 1). The host serves the versions in
+Current version: **`aomi:package@1.2.0`** (major 1). The host serves the versions in
 `aomi_sandbox::SERVED`.
 
 ## 1. The contract in fifteen lines
@@ -22,7 +22,8 @@ Current version: **`aomi:package@1.1.0`** (major 1). The host serves the version
 5. A signature continuation is stored with the exact signature request in the host's commit
    stage. The follow-up call gets the state and the signature in `ctx.continuation`.
 6. Host functions: `secrets` (has, hmac-sha256, reveal), `chain` (evm-read with an explicit
-   view, svm-read), `simulation.run` (stateless), `log.emit`, plus WASI HTTP, clocks and random.
+   view, svm-read), `simulation.run` (stateless), `log.emit`, (1.2) `trace.set`, plus WASI
+   HTTP, clocks and random.
 7. Chain reads are allowlisted read-only JSON-RPC methods, so the SDK's alloy provider is a
    pass-through transport.
 8. Secret values never enter the sandbox unless a builder slot says `reveal = true`. The host
@@ -126,6 +127,7 @@ One mechanism for `sign` outcomes and for transaction follow-ups.
 | `simulation.run` | { chain-id, from, prefix, calls ≤ 16, reads ≤ 16 } → { block, block-hash, calls, reads } | chain allowed; `from` an EVM wallet in scope; prefix as `staged`; isolated fork, no faucet, nothing kept | 4 runs |
 | `log.emit` | level, message | redacted; tagged with package, release and call | 64 lines × 1 KiB |
 | `continuation.signed-transaction` | — → `option<string>` | call has a resolved continuation; returns signed tx payload only for a venue-broadcast commit awaiting broadcast | — |
+| `trace.set` (1.2) | summary | redacted; the last one is kept, none on an error (§18) | 8 tags, 16 details, 256-byte strings |
 | `wasi:http` | standard | §6 | 16 requests, 8 MiB of replies |
 | clocks, random | standard WASI | real wall and monotonic clocks, host CSPRNG | — |
 
@@ -287,6 +289,7 @@ impl Tool for Quote {
 }
 // Outcome::data(..).image(Image::png(bytes)), Outcome::stage(summary).tx(StageTx::evm(..)).then(..),
 // Outcome::sign(summary, SignRequest::typed_data(..)).then(tool, note, &state).
+// Feature `trace` (1.2, §18): Outcome::data(..).trace(Trace::new().chain("base").token("USDC")).
 // A continuation tool sets `const CONTINUATION: bool = true` and reads `ctx.continuation::<State>()`.
 aomi_sdk::package!(Quote);
 ```
@@ -317,7 +320,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["1.1.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["1.2.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -352,6 +355,8 @@ Nothing listed for 1.0.0.
   `interface`, `token`, and `[tools.<name>] icon`; a manifest using any of them needs
   `engine = "^1.1"`. Components built for 1.0 link unchanged. 1.0's write titles are gone: the
   model words every title.
+- **1.2.0** (8 Dec 2026): the `trace` interface (§18). A component that calls `trace.set`
+  imports 1.2.0 and needs `engine = "^1.2"`; components built for 1.0 and 1.1 link unchanged.
 
 ## 17. Names, interfaces and tokens
 
@@ -408,3 +413,29 @@ member; the release row's manifest holds the merged sections.
 **1.0 titles.** 1.0 had `[onchain.<label>.title]` for writes. A package whose engine a 1.0 host
 could run may still carry them, and a stored 1.0 release (its `descriptor.json` with each
 write's `title`) still opens; nothing reads them. Under 1.1 they are refused.
+
+## 18. Trace summaries
+
+`trace.set(summary)` (1.2) lets a package describe its call in the person's trace: a glyph,
+up to 8 tags (`chain`, `token`, `quoted`, `text`, `market`, `count`, `address`, `status`) and
+up to 16 detail lines. It is a hint the host checks, never a result:
+
+- The host resolves every chain, token and address itself. A token symbol shows a token mark
+  only when the host vouches for that token on that chain; otherwise it is plain text.
+  Unknown chains and glyphs are dropped.
+- A package never sets amounts a transaction moves (the host derives them from simulation),
+  wallets, another brand's mark or a title (§17). `quoted` is the venue's own quote
+  (`reported`: a fill), never the moved amount.
+- The host sanitizes and shortens every string and decides what applies: on `prepared` and
+  `sign` outcomes only details; the glyph only on reads; direct tools ignore it.
+
+The sandbox keeps the last summary of a call that returns an outcome, redacted, with at most
+8 tags and 16 details and every string cut to 256 bytes, and hands it to the host beside the
+outcome (`CallOutput.trace`). A call that ends in an error or a refusal has none.
+
+In the SDK it is `Outcome::trace(Trace)` behind the `trace` feature, set only when the tool
+returns the outcome without an error. Without the feature the SDK builds against the frozen
+1.1.0 contract (`sdk/wit-1.1/`), so a package keeps running on 1.1 hosts; with it the
+component imports `trace@1.2.0`, whether or not a tool sets one, and needs `engine = "^1.2"`.
+A fixture's `trace` field is the summary a case must set (the host's JSON form, after the
+caps); absent, the case must set none.

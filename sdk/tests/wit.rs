@@ -1,11 +1,12 @@
 //! The contract in `wit/`. The sandbox (`sandbox/wit`, a link to this folder) and every host
-//! build from this one copy; the digest makes a change to it deliberate.
+//! build from this one copy; the digest makes a change to it deliberate. `wit-1.1/` is the
+//! frozen 1.1.0 contract the SDK builds against without feature `trace`.
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// `cd sdk/wit && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum`
-const WIT_DIGEST: &str = "e82184b758206940f9b40ea16e78426547869ede45b9ccf1976b56f268d82066";
+const WIT_DIGEST: &str = "18916bf7f47bf1803690a5f0e638fa5bc55bde4f9b18d3e1b5603bbe08acffd1";
 
 fn files(dir: &Path, rel: &str, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -37,4 +38,18 @@ fn wit_matches_the_recorded_digest() {
         WIT_DIGEST,
         "sdk/wit changed: update WIT_DIGEST on purpose (the sandbox links this copy)"
     );
+}
+
+/// 1.2.0 only added `trace`: without it, the contract is the frozen 1.1.0 copy.
+#[test]
+fn wit_1_1_is_wit_without_trace() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let current = std::fs::read_to_string(root.join("wit/package.wit")).unwrap();
+    let (before, rest) = current.split_once("/// 1.2: ").unwrap();
+    let (_, after) = rest.split_once("\n}\n\n").unwrap();
+    let derived = format!("{before}{after}")
+        .replace("@1.2.0;", "@1.1.0;")
+        .replace("  import trace;\n", "");
+    let frozen = std::fs::read_to_string(root.join("wit-1.1/package.wit")).unwrap();
+    assert_eq!(derived, frozen);
 }

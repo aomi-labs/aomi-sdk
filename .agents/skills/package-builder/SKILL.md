@@ -109,7 +109,12 @@ Run from the project root. `--package <name>` names a package of the root
      an invented glyph. Approval covers contract and token entries and icon
      bytes. Long lists go in `[package] onchain = "onchain.toml"` (same
      schema).
-8. `aomi build publish [--package <name>] [--agent <name>] [--promote]`
+8. Trace rows (optional; `sdk/wit/CONTRACT.md` §18; feature `trace`, needs
+   `engine = "^1.2"`): `Outcome::data(..).trace(Trace::new().chain(..).token(..)
+   .detail(..))`, the two or three tags that matter and the facts a person wants.
+   Never moved amounts, wallets or titles; `quoted` only for the venue's quote.
+   Each fixture's `trace` field asserts it.
+9. `aomi build publish [--package <name>] [--agent <name>] [--promote]`
    with a builder key (`AOMI_BUILDER_KEY` or `--key-file`). Then
    `aomi build releases <package|agent> <name>`,
    `aomi build promote <kind> <name> <number>` (rolling back is promoting

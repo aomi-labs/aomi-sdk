@@ -16,6 +16,7 @@ mod http;
 mod limits;
 #[cfg(feature = "runtime")]
 mod sandbox;
+pub mod trace;
 
 pub use capabilities::RequestedSignature;
 pub use config::{
@@ -34,7 +35,7 @@ pub const WORLD: u32 = 1;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["1.1.0"];
+pub const SERVED: &[&str] = &["1.2.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;

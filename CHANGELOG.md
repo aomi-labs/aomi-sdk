@@ -1,5 +1,30 @@
 # Changelog
 
+## 8.2.0
+
+`aomi-sdk`, `aomi-sandbox`, `aomi-spec` and `aomi-build-core`. The contract is
+`aomi:package@1.2.0` (`sdk/wit/CONTRACT.md` §16, §18): the `trace` interface, a package's own
+description of a call for the person's trace. Components built for 1.0 and 1.1 link unchanged.
+
+### Added
+
+- WIT `interface trace { set: func(summary: summary) }`: a glyph, tags (`chain`, `token`,
+  `quoted`, `text`, `market`, `count`, `address`, `status`) and detail lines.
+- `aomi-sdk` feature `trace`: `aomi_sdk::Trace` and `Outcome::trace`, sent with `trace.set`
+  only when the tool returns the outcome without an error. Without the feature the SDK builds
+  against the frozen 1.1.0 contract (`sdk/wit-1.1/`); with it a package needs
+  `engine = "^1.2"`.
+- `aomi_sandbox::trace::Summary` (the host's JSON form) and `CallOutput.trace`: the last
+  summary of a call that returns an outcome, redacted, at most 8 tags and 16 details, every
+  string cut to 256 bytes.
+- Fixtures: a `trace` field, the summary a case must set; both runners check it.
+
+### Changed
+
+- `aomi_sandbox::SERVED = ["1.2.0"]`; the WIT package is `aomi:package@1.2.0`.
+- `aomi_sdk::fixture::verdict` takes the expected and the set trace summary.
+- Feature `fixture` of `aomi-sdk` depends on `aomi-sandbox` (without its runtime).
+
 ## 8.1.0
 
 `aomi-sdk`, `aomi-sdk-macros`, `aomi-spec`, `aomi-sandbox` and `aomi-build-core`. The contract is

@@ -198,6 +198,52 @@ impl Tool for Panics {
     }
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[cfg(feature = "trace")]
+struct TracedArgs {
+    fail: bool,
+}
+
+/// Sets two traces (the last wins); `fail` misuses a builder after them.
+#[cfg(feature = "trace")]
+struct Traced;
+
+#[cfg(feature = "trace")]
+impl Tool for Traced {
+    const NAME: &'static str = "traced";
+    const DESCRIPTION: &'static str = "A data outcome with a trace.";
+    type Args = TracedArgs;
+
+    async fn run(args: TracedArgs, _: &Ctx) -> Result<Outcome> {
+        use crate::Trace;
+        use crate::trace::{Address, Market, State, TokenRef};
+        let key = secrets::reveal("PRIVATE")?;
+        let trace = Trace::new()
+            .glyph("vault")
+            .chain("base")
+            .token(TokenRef::on(
+                "base",
+                "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+            ))
+            .quoted("WETH", "0.0548")
+            .reported("USDC", "100")
+            .glyph_text("chart", "Vaults")
+            .market(Market::new("BTC-USD").side("Long").size("0.01 @ 97,000"))
+            .count(3, "vaults")
+            .address(Address::on("base", "0xabc"))
+            .status(State::Filled)
+            .detail("Key", format!("is {key}"));
+        let outcome = Outcome::data(json!({ "ok": true }))
+            .trace(Trace::new().text("replaced"))
+            .trace(trace);
+        Ok(if args.fail {
+            outcome.expires_at(1)
+        } else {
+            outcome
+        })
+    }
+}
+
 /// What `package!(..)` generates, without the export.
 struct TestPackage;
 
@@ -218,6 +264,8 @@ impl Guest for TestPackage {
                 "ping" => call::<Ping>(&args, &ctx).await,
                 "reveal" => call::<Reveal>(&args, &ctx).await,
                 "panics" => call::<Panics>(&args, &ctx).await,
+                #[cfg(feature = "trace")]
+                "traced" => call::<Traced>(&args, &ctx).await,
                 _ => Err(err("unknown_tool", format!("no tool named `{name}`"))),
             }
         })
@@ -238,6 +286,46 @@ fn run(name: &str, vary: impl FnOnce(&mut Value)) -> std::result::Result<(), Str
 #[test]
 fn every_case_in_the_directory_passes() {
     assert_eq!(run_dir::<TestPackage>(DIR, "fixtures").unwrap(), 7);
+}
+
+#[cfg(feature = "trace")]
+#[test]
+fn the_trace_of_a_returned_outcome_is_checked() {
+    let traced = |fail: bool, expect: Value| Case {
+        dir: DIR.into(),
+        json: json!({
+            "tool": "traced", "args": { "fail": fail }, "secrets": { "PRIVATE": "k3y" },
+            "expect": expect,
+        }),
+    };
+    let mut case = traced(false, json!({ "data": { "ok": true } }));
+    case.json["trace"] = json!({
+        "glyph": "vault",
+        "tags": [
+            { "chain": "base" },
+            { "token": { "chain": "base", "query": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" } },
+            { "quoted": { "token": { "query": "WETH" }, "amount": "0.0548" } },
+            { "quoted": { "token": { "query": "USDC" }, "amount": "100", "reported": true } },
+            { "text": { "glyph": "chart", "text": "Vaults" } },
+            { "market": { "name": "BTC-USD", "side": "Long", "size": "0.01 @ 97,000" } },
+            { "count": { "n": 3, "noun": "vaults" } },
+            { "address": { "chain": "base", "address": "0xabc" } }
+        ],
+        "details": [{ "label": "Key", "value": "is [redacted]" }]
+    });
+    case.clone().run::<TestPackage>().unwrap();
+
+    // Over 8 tags: the status tag is not kept.
+    case.json["trace"]["tags"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "status": "filled" }));
+    let error = case.run::<TestPackage>().unwrap_err();
+    assert!(error.starts_with("expected trace "), "{error}");
+
+    // A builder error drops the trace with the outcome.
+    let failed = traced(true, json!({ "error": "outcome_invalid" }));
+    failed.run::<TestPackage>().unwrap();
 }
 
 #[test]

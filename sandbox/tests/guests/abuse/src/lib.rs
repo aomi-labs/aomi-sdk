@@ -8,7 +8,7 @@ use aomi::package::types::{
     Attachment, DataReply, FailureRule, ImageType, PreparedReply, PreparedTx, StageKind,
     ToolAudience, ToolDef,
 };
-use aomi::package::{chain, secrets};
+use aomi::package::{chain, secrets, trace};
 use serde_json::{Value, json};
 use wasi::http::outgoing_handler;
 use wasi::http::types::{
@@ -21,7 +21,7 @@ const CONTRACT: u32 = if cfg!(feature = "wrong-contract") {
 } else {
     1
 };
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 10] = [
     "loop",
     "memory",
     "big",
@@ -31,6 +31,7 @@ const TOOLS: [&str; 9] = [
     "hmac",
     "reveal",
     "evm_read",
+    "trace",
 ];
 
 struct Abuse;
@@ -151,6 +152,38 @@ impl Guest for Abuse {
                 let reply = chain::evm_read(1, &chain::View::Latest, method, "[]")
                     .map_err(|e| fail(e.code))?;
                 json!(reply.result)
+            }
+            "trace" => {
+                // A first summary the second replaces, over every cap, carrying the revealed
+                // `slot`; `fail` ends in an error.
+                let revealed = secrets::reveal(args["slot"].as_str().unwrap_or(""))
+                    .map_err(|e| fail(e.code))?;
+                let summary = |text: &str| trace::Summary {
+                    glyph: Some(text.into()),
+                    tags: Vec::new(),
+                    details: Vec::new(),
+                };
+                trace::set(&summary("first"));
+                let mut last = summary(&"g".repeat(300));
+                last.tags = (0..10)
+                    .map(|n| {
+                        trace::Tag::Count(trace::CountTag {
+                            n,
+                            noun: "x".into(),
+                        })
+                    })
+                    .collect();
+                last.details = (0..20)
+                    .map(|_| trace::Detail {
+                        label: "key".into(),
+                        value: format!("is {revealed}"),
+                    })
+                    .collect();
+                trace::set(&last);
+                if args["fail"] == true {
+                    return Err(fail("after trace".into()));
+                }
+                json!("traced")
             }
             _ => return Err(fail(format!("unknown tool {name}"))),
         };
