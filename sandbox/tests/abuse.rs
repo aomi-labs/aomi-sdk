@@ -373,6 +373,23 @@ async fn trace_keeps_the_last_summary_bounded_and_redacted() {
     assert_eq!(output.trace, None);
 }
 
+/// An upstream that echoes an injected secret, copied into a detail, is redacted too.
+#[tokio::test]
+async fn trace_redacts_an_injected_secret() {
+    let (sandbox, _) = mocked().await;
+    let config = format!(
+        "{HOSTS}\n[[secrets]]\nname = \"KEY\"\nowner = \"builder\"\nhosts = [\"api.one.test\"]\nquery = \"key\"\n"
+    );
+    let module = module(&sandbox, &config).await;
+    let args = json!({ "url": "https://api.one.test/echo" });
+    let output = call(&sandbox, &module, "trace", args, &[("KEY", "inj3cted")])
+        .await
+        .unwrap();
+    let detail = &output.trace.unwrap().details[0];
+    assert_eq!(detail.label, "echo");
+    assert_eq!(detail.value, r#"{"path":"/echo?key=[redacted]"}"#);
+}
+
 /// A component built for an older 1.x minor links and runs unchanged.
 #[tokio::test]
 async fn a_1_1_component_still_runs() {

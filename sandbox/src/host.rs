@@ -373,9 +373,10 @@ impl continuation::Host for CallState {
 }
 
 impl trace::Host for CallState {
+    /// Keeps the summary as set; the call bounds and redacts it when it returns, once every
+    /// secret it touches is known.
     async fn set(&mut self, summary: trace::Summary) {
-        let summary = crate::trace::Summary::from(summary).bounded(|text| self.call.redact(text));
-        *self.call.trace.lock().unwrap() = Some(summary);
+        *self.call.trace.lock().unwrap() = Some(summary.into());
     }
 }
 

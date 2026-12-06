@@ -15,8 +15,9 @@ description of a call for the person's trace. Components built for 1.0 and 1.1 l
   against the frozen 1.1.0 contract (`sdk/wit-1.1/`); with it a package needs
   `engine = "^1.2"`.
 - `aomi_sandbox::trace::Summary` (the host's JSON form) and `CallOutput.trace`: the last
-  summary of a call that returns an outcome, redacted, at most 8 tags and 16 details, every
-  string cut to 256 bytes.
+  summary of a call that returns an outcome, at most 8 tags and 16 details, every string
+  redacted against every secret the call touched (injected ones too) and cut to 256 bytes; a
+  longer `quoted` amount drops its tag. `aomi_sandbox::trace::redactor` builds that redaction.
 - Fixtures: a `trace` field, the summary a case must set; both runners check it.
 
 ### Changed

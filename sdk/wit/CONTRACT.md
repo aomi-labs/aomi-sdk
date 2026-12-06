@@ -127,7 +127,7 @@ One mechanism for `sign` outcomes and for transaction follow-ups.
 | `simulation.run` | { chain-id, from, prefix, calls ≤ 16, reads ≤ 16 } → { block, block-hash, calls, reads } | chain allowed; `from` an EVM wallet in scope; prefix as `staged`; isolated fork, no faucet, nothing kept | 4 runs |
 | `log.emit` | level, message | redacted; tagged with package, release and call | 64 lines × 1 KiB |
 | `continuation.signed-transaction` | — → `option<string>` | call has a resolved continuation; returns signed tx payload only for a venue-broadcast commit awaiting broadcast | — |
-| `trace.set` (1.2) | summary | redacted; the last one is kept, none on an error (§18) | 8 tags, 16 details, 256-byte strings |
+| `trace.set` (1.2) | summary | redacted against every secret the call touched; the last one is kept, none on an error (§18) | 8 tags, 16 details, 256-byte strings |
 | `wasi:http` | standard | §6 | 16 requests, 8 MiB of replies |
 | clocks, random | standard WASI | real wall and monotonic clocks, host CSPRNG | — |
 
@@ -429,9 +429,11 @@ up to 16 detail lines. It is a hint the host checks, never a result:
 - The host sanitizes and shortens every string and decides what applies: on `prepared` and
   `sign` outcomes only details; the glyph only on reads; direct tools ignore it.
 
-The sandbox keeps the last summary of a call that returns an outcome, redacted, with at most
-8 tags and 16 details and every string cut to 256 bytes, and hands it to the host beside the
-outcome (`CallOutput.trace`). A call that ends in an error or a refusal has none.
+The sandbox keeps the last summary of a call that returns an outcome, with at most 8 tags and
+16 details, and hands it to the host beside the outcome (`CallOutput.trace`). Every string is
+first redacted against every secret the call touched (injected, signed with or revealed), then
+cut to 256 bytes; a `quoted` amount longer than that drops its tag instead. A call that ends in
+an error or a refusal has none.
 
 In the SDK it is `Outcome::trace(Trace)` behind the `trace` feature, set only when the tool
 returns the outcome without an error. Without the feature the SDK builds against the frozen

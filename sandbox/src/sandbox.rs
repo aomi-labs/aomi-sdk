@@ -275,6 +275,9 @@ impl Sandbox {
                 })
             }
         };
+        if let Some(summary) = trace.take() {
+            trace = Some(summary.bounded(crate::trace::redactor(call.accessed().await)));
+        }
         Ok(CallOutput {
             result,
             records,
@@ -580,6 +583,12 @@ impl Call {
             .unwrap()
             .get_or_insert_with(|| error.clone());
         error
+    }
+
+    /// Every secret value the call fetched: injected, signed with, checked or revealed.
+    pub async fn accessed(&self) -> Vec<String> {
+        let secrets = self.secrets.lock().await;
+        secrets.values().flatten().cloned().collect()
     }
 
     pub fn reveal(&self, value: &str) {

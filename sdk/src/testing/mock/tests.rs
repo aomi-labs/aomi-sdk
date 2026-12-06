@@ -244,6 +244,35 @@ impl Tool for Traced {
     }
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+#[cfg(feature = "trace")]
+struct EchoedArgs {
+    amount: String,
+}
+
+/// Copies an upstream's echo of the injected key into a detail and quotes `amount`.
+#[cfg(feature = "trace")]
+struct Echoed;
+
+#[cfg(feature = "trace")]
+impl Tool for Echoed {
+    const NAME: &'static str = "echoed";
+    const DESCRIPTION: &'static str = "A data outcome whose trace repeats an upstream echo.";
+    type Args = EchoedArgs;
+
+    async fn run(args: EchoedArgs, _: &Ctx) -> Result<Outcome> {
+        let body: Value = http::get("https://api.example.com/v1/echo")
+            .send()
+            .await?
+            .json()?;
+        let echo = body["auth"].as_str().unwrap_or_default();
+        let trace = crate::Trace::new()
+            .quoted("USDC", args.amount)
+            .detail("Echo", echo);
+        Ok(Outcome::data(json!({ "ok": true })).trace(trace))
+    }
+}
+
 /// What `package!(..)` generates, without the export.
 struct TestPackage;
 
@@ -266,6 +295,8 @@ impl Guest for TestPackage {
                 "panics" => call::<Panics>(&args, &ctx).await,
                 #[cfg(feature = "trace")]
                 "traced" => call::<Traced>(&args, &ctx).await,
+                #[cfg(feature = "trace")]
+                "echoed" => call::<Echoed>(&args, &ctx).await,
                 _ => Err(err("unknown_tool", format!("no tool named `{name}`"))),
             }
         })
@@ -326,6 +357,32 @@ fn the_trace_of_a_returned_outcome_is_checked() {
     // A builder error drops the trace with the outcome.
     let failed = traced(true, json!({ "error": "outcome_invalid" }));
     failed.run::<TestPackage>().unwrap();
+}
+
+/// An injected key an upstream echoes is redacted; an amount over the string cap drops its tag.
+#[cfg(feature = "trace")]
+#[test]
+fn the_trace_is_redacted_against_injected_keys_and_never_cuts_a_number() {
+    let echoed = |amount: String, tags: Value| Case {
+        dir: DIR.into(),
+        json: json!({
+            "tool": "echoed", "args": { "amount": amount }, "secrets": { "API_KEY": "test-key" },
+            "exchanges": [{
+                "request": {
+                    "method": "GET", "host": "api.example.com", "path": "/v1/echo",
+                    "headers": { "authorization": "Bearer test-key" }
+                },
+                "reply": { "status": 200, "body": { "auth": "Bearer test-key" } }
+            }],
+            "expect": { "data": { "ok": true } },
+            "trace": { "tags": tags, "details": [{ "label": "Echo", "value": "Bearer [redacted]" }] },
+        }),
+    };
+    let quoted = json!([{ "quoted": { "token": { "query": "USDC" }, "amount": "1" } }]);
+    echoed("1".into(), quoted).run::<TestPackage>().unwrap();
+    echoed("1".repeat(257), json!([]))
+        .run::<TestPackage>()
+        .unwrap();
 }
 
 #[test]

@@ -155,9 +155,11 @@ impl Guest for Abuse {
             }
             "trace" => {
                 // A first summary the second replaces, over every cap, carrying the revealed
-                // `slot`; `fail` ends in an error.
-                let revealed = secrets::reveal(args["slot"].as_str().unwrap_or(""))
-                    .map_err(|e| fail(e.code))?;
+                // `slot` and, first, the body `url` answers; `fail` ends in an error.
+                let revealed = match args["slot"].as_str() {
+                    Some(slot) => secrets::reveal(slot).map_err(|e| fail(e.code))?,
+                    None => String::new(),
+                };
                 let summary = |text: &str| trace::Summary {
                     glyph: Some(text.into()),
                     tags: Vec::new(),
@@ -179,6 +181,16 @@ impl Guest for Abuse {
                         value: format!("is {revealed}"),
                     })
                     .collect();
+                if let Some(url) = args["url"].as_str() {
+                    let echo = get(url).map_err(fail)?;
+                    last.details.insert(
+                        0,
+                        trace::Detail {
+                            label: "echo".into(),
+                            value: echo["body"].as_str().unwrap_or("").into(),
+                        },
+                    );
+                }
                 trace::set(&last);
                 if args["fail"] == true {
                     return Err(fail("after trace".into()));

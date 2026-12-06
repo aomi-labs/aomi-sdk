@@ -2,7 +2,7 @@
 //! answered from a [`Fixture`] with the sandbox's per-call checks.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -179,13 +179,13 @@ impl Case {
         // A refused call keeps no trace; on a package error the SDK never sets one.
         let traced = match observed {
             Observed::Refused { .. } => None,
-            _ => state.trace.as_ref(),
+            _ => state.traced(),
         };
         fixture::verdict(
             &fixture.expect,
             &observed,
             fixture.trace.as_ref(),
-            traced,
+            traced.as_ref(),
             &state.replies,
             &state.exchanges,
             state.records,
@@ -258,6 +258,8 @@ struct State {
     failure: Option<HostError>,
     revealed: Vec<String>,
     signed_tx: Option<String>,
+    /// Every secret value the call fetched, for the trace's redaction.
+    accessed: BTreeSet<String>,
     trace: Option<aomi_sandbox::trace::Summary>,
 }
 
@@ -336,6 +338,7 @@ impl Mock {
                     .continuation
                     .as_ref()
                     .and_then(|c| c.signed_tx.clone()),
+                accessed: BTreeSet::new(),
                 trace: None,
             }),
         }
@@ -375,12 +378,21 @@ impl State {
         })
     }
 
-    fn secret(&self, name: &str) -> Option<String> {
+    fn secret(&mut self, name: &str) -> Option<String> {
         let slot = self.manifest.slot(name)?;
         if slot.owner == Owner::Person && (self.ctx.account_id.is_none() || self.ctx.public) {
             return None;
         }
-        self.secrets.get(name).filter(|v| !v.is_empty()).cloned()
+        let value = self.secrets.get(name).filter(|v| !v.is_empty()).cloned()?;
+        self.accessed.insert(value.clone());
+        Some(value)
+    }
+
+    /// The summary as the sandbox hands it over: bounded, and redacted against every secret
+    /// the call fetched.
+    fn traced(&self) -> Option<aomi_sandbox::trace::Summary> {
+        let clean = aomi_sandbox::trace::redactor(self.accessed.iter().cloned().collect());
+        self.trace.clone().map(|summary| summary.bounded(clean))
     }
 
     fn in_scope(&self, chain: &Chain) -> bool {
@@ -779,7 +791,7 @@ impl Host for Mock {
     }
 
     fn has_secret(&self, slot: &str) -> bool {
-        self.state.borrow().secret(slot).is_some()
+        self.state.borrow_mut().secret(slot).is_some()
     }
 
     fn hmac_sha256(&self, slot: &str, message: &[u8]) -> Result<Vec<u8>, HostError> {
@@ -820,8 +832,7 @@ impl Host for Mock {
 
     #[cfg(feature = "trace")]
     fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary) {
-        let mut state = self.state.borrow_mut();
-        state.trace = Some(summary_json(summary).bounded(|text| state.redact(text)));
+        self.state.borrow_mut().trace = Some(summary_json(summary));
     }
 }
 

@@ -1,5 +1,6 @@
 //! The summary a 1.2 package sets with `trace.set` (CONTRACT.md §18), in the JSON form a
-//! host stores. This crate only bounds it; resolving tokens and formatting is the host's.
+//! host stores. This crate only bounds and redacts it; resolving tokens and formatting is the
+//! host's.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -105,9 +106,22 @@ pub struct Detail {
     pub value: String,
 }
 
+/// Replaces every non-empty value in `secrets` with `[redacted]`, longest first so a value
+/// inside another is never left half-shown.
+pub fn redactor(mut secrets: Vec<String>) -> impl Fn(&str) -> String {
+    secrets.retain(|value| !value.is_empty());
+    secrets.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    move |text| {
+        secrets.iter().fold(text.to_owned(), |text, value| {
+            text.replace(value, "[redacted]")
+        })
+    }
+}
+
 impl Summary {
     /// Keeps the first [`TAGS`] tags and [`DETAILS`] details and passes every string
-    /// through `clean` (the host's redaction), then cuts it to [`TEXT_BYTES`].
+    /// through `clean` (the host's redaction), then cuts it to [`TEXT_BYTES`]. A number is
+    /// never cut: a `quoted` tag whose amount is longer than that is dropped.
     pub fn bounded(mut self, clean: impl Fn(&str) -> String) -> Self {
         self.tags.truncate(TAGS);
         self.details.truncate(DETAILS);
@@ -124,7 +138,7 @@ impl Summary {
                 Tag::Token(token) => token.bound(cut),
                 Tag::Quoted(quoted) => {
                     quoted.token.bound(cut);
-                    cut(&mut quoted.amount);
+                    quoted.amount = clean(&quoted.amount);
                 }
                 Tag::Text(t) => {
                     cut_opt(&mut t.glyph);
@@ -147,6 +161,8 @@ impl Summary {
             cut(&mut detail.label);
             cut(&mut detail.value);
         }
+        self.tags
+            .retain(|tag| !matches!(tag, Tag::Quoted(q) if q.amount.len() > TEXT_BYTES));
         self
     }
 }
@@ -181,6 +197,41 @@ mod tests {
         assert_eq!(summary.details[0].label, "[redacted] 0");
         assert_eq!(summary.details[0].value.len(), TEXT_BYTES);
         assert_eq!(summary.details[0].value.chars().count(), TEXT_BYTES / 2);
+    }
+
+    #[test]
+    fn an_overlong_amount_drops_its_tag() {
+        let quoted = |amount: String| {
+            Tag::Quoted(Quoted {
+                token: TokenRef {
+                    chain: None,
+                    query: "USDC".into(),
+                },
+                amount,
+                reported: false,
+            })
+        };
+        let summary = Summary {
+            tags: vec![
+                quoted("1".repeat(TEXT_BYTES + 1)),
+                quoted("1".repeat(TEXT_BYTES)),
+                Tag::Text(TextTag {
+                    glyph: None,
+                    text: "t".repeat(TEXT_BYTES + 1),
+                }),
+            ],
+            ..Summary::default()
+        }
+        .bounded(str::to_owned);
+        assert_eq!(summary.tags.len(), 2);
+        assert_eq!(summary.tags[0], quoted("1".repeat(TEXT_BYTES)));
+        assert!(matches!(&summary.tags[1], Tag::Text(t) if t.text.len() == TEXT_BYTES));
+    }
+
+    #[test]
+    fn redactor_takes_the_longest_value_first() {
+        let clean = redactor(vec![String::new(), "key".into(), "api-key-1".into()]);
+        assert_eq!(clean("api-key-1 and key"), "[redacted] and [redacted]");
     }
 
     #[test]
