@@ -2,7 +2,7 @@
 //! built, then stage its instructions for review. Staking by hand needs no
 //! code: the skill stages `deposit` against `[onchain.staking]`.
 
-use aomi_sdk::svm::{Pubkey, Transaction, Version};
+use aomi_sdk::svm::{Pubkey, Transaction};
 use aomi_sdk::{Ctx, Family, Outcome, Result, StageTx, Tool, chain, err};
 use serde_json::json;
 
@@ -87,7 +87,7 @@ impl Tool for StageStake {
             "instructions": instructions,
             "description": "Stake SOL with Marinade",
             "kind": "stake",
-            "version": match tx.message.version { Version::V0 => "v0", Version::Legacy => "legacy" },
+            "version": tx.message.version,
             "address_lookup_tables": tx.message.lookups.iter().map(|l| l.table).collect::<Vec<_>>(),
             "compute_units": null,
             "priority_microlamports": null,
