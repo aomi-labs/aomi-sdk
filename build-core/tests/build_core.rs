@@ -1336,6 +1336,18 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
         ]
     );
 
+    // A one-item list is a list, and its value must fit the argument.
+    let package = folder(&toml.replace("mode = [1, 2]", "mode = [\"nope\"]"));
+    std::fs::create_dir(package.path().join("abi")).unwrap();
+    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
+    let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
+        panic!("a value of the wrong type packs");
+    };
+    assert!(
+        format!("{error:#}").contains("\"nope\" is not a uint8"),
+        "{error:#}"
+    );
+
     // An empty list allows nothing.
     let refused = toml.replace("mode = [1, 2]", "mode = []");
     let package = folder(&refused);

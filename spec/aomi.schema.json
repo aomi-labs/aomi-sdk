@@ -413,18 +413,19 @@
           "type": "boolean"
         },
         {
+          "description": "Before `TokenOwner`, which serde would also read from a one-item list.",
+          "items": {
+            "$ref": "#/definitions/Expect"
+          },
+          "type": "array"
+        },
+        {
           "allOf": [
             {
               "$ref": "#/definitions/TokenOwner"
             }
           ],
           "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
-        },
-        {
-          "items": {
-            "$ref": "#/definitions/Expect"
-          },
-          "type": "array"
         }
       ],
       "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, or a list of\nthese, any one of which will do."

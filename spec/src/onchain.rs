@@ -115,9 +115,10 @@ pub enum Expect {
     Text(String),
     Integer(i64),
     Bool(bool),
+    /// Before `TokenOwner`, which serde would also read from a one-item list.
+    Any(Vec<Expect>),
     /// Solana: a token account whose owner is `$wallet` or `$<label>`.
     TokenOwner(TokenOwner),
-    Any(Vec<Expect>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
