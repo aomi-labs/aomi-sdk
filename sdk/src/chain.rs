@@ -183,8 +183,9 @@ impl Svm {
     }
 
     /// `getProgramAccounts` with caller-supplied config (`encoding`, `filters`,
-    /// `dataSlice`). The host wants at least one filter; a reply over 1 MiB
-    /// is refused, so narrow the scan with `memcmp` and `dataSlice`.
+    /// `dataSlice`). The host wants one to four filters, at least one of
+    /// them `memcmp` (a `dataSize` alone matches every account of that
+    /// size); a reply over 1 MiB is refused, so add `dataSlice` when you can.
     pub async fn program_accounts(&self, program_id: &str, config: Value) -> Result<Value> {
         self.read("getProgramAccounts", json!([program_id, config]))
             .await
