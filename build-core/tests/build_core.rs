@@ -1226,3 +1226,126 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     let (report, _) = core(&["doctor", path(dir.path())]);
     assert_eq!(report, json!({"ok": true, "findings": []}));
 }
+
+/// `check` and `warn` take a list of accepted values, `$nonzero` and tuple
+/// fields as `arg.field`; they compile to rows the host judges with
+/// `ArgCheck::holds`, a list item at a time.
+#[test]
+fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
+    use alloy_dyn_abi::{DynSolValue, JsonAbiExt};
+    use aomi_spec::guards::package::TableAction;
+
+    const ROUTER: &str = "0x111111125421cA6dc452d289314280a0f8842A65";
+    let abi = json!([{
+        "type": "function", "name": "swap", "stateMutability": "payable", "outputs": [],
+        "inputs": [
+            { "name": "executor", "type": "address" },
+            { "name": "desc", "type": "tuple", "components": [
+                { "name": "srcToken", "type": "address" },
+                { "name": "dstReceiver", "type": "address" },
+                { "name": "minReturnAmount", "type": "uint256" }
+            ] },
+            { "name": "mode", "type": "uint8" },
+            { "name": "routes", "type": "tuple[]", "components": [
+                { "name": "factory", "type": "address" }
+            ] }
+        ]
+    }]);
+    let toml = format!(
+        r#"{}
+[onchain.router]
+address = {{ base = "{ROUTER}" }}
+write = ["swap"]
+
+[onchain.router.check]
+swap = {{ "desc.dstReceiver" = "$wallet", mode = [1, 2], "routes.factory" = ["0x420DD381b31aEf6683db6B902084cB0FFECe40Da", "0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A"] }}
+
+[onchain.router.warn]
+swap = {{ "desc.minReturnAmount" = "$nonzero" }}
+"#,
+        hello()
+    );
+    let package = folder(&toml);
+    std::fs::create_dir(package.path().join("abi")).unwrap();
+    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
+    let bundle = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let guards = bundle.guards("p8demo").unwrap().unwrap();
+    let row = &guards.writes[0];
+    let checks = row.checks.as_ref().unwrap();
+    let by_name = |name: &str| {
+        (checks.iter())
+            .find(|c| c.name(row.function.as_ref().unwrap()) == name)
+            .unwrap_or_else(|| panic!("{name} in {checks:?}"))
+    };
+    assert_eq!(by_name("desc.dstReceiver").path, [1]);
+    assert_eq!(by_name("mode").expect, ["1", "2"]);
+    assert_eq!(by_name("routes.factory").path, [0]);
+    let minimum = by_name("desc.minReturnAmount");
+    assert_eq!(minimum.action, TableAction::Warn);
+    assert_eq!(minimum.wanted(), "nonzero");
+    // One expected value keeps the plain string form, as older rows have.
+    assert_eq!(
+        serde_json::to_value(by_name("desc.dstReceiver")).unwrap()["expect"],
+        "$wallet"
+    );
+
+    let wallet: alloy_primitives::Address = "0x2222222222222222222222222222222222222222"
+        .parse()
+        .unwrap();
+    let factory: alloy_primitives::Address = "0x420DD381b31aEf6683db6B902084cB0FFECe40Da"
+        .parse()
+        .unwrap();
+    let call = |receiver, minimum: u64, mode: u64, factories: &[alloy_primitives::Address]| {
+        let address = DynSolValue::Address;
+        let uint = |n: u64, bits| DynSolValue::Uint(alloy_primitives::U256::from(n), bits);
+        let values = vec![
+            address(wallet),
+            DynSolValue::Tuple(vec![address(wallet), address(receiver), uint(minimum, 256)]),
+            uint(mode, 8),
+            DynSolValue::Array(
+                factories
+                    .iter()
+                    .map(|f| DynSolValue::Tuple(vec![address(*f)]))
+                    .collect(),
+            ),
+        ];
+        let function = row.function.as_ref().unwrap();
+        function
+            .abi_decode_input(&function.abi_encode_input(&values).unwrap()[4..])
+            .unwrap()
+    };
+    let broken = |values: &[DynSolValue]| -> Vec<String> {
+        (checks.iter())
+            .filter(|c| !c.holds(values, Some(wallet)))
+            .map(|c| c.name(row.function.as_ref().unwrap()))
+            .collect()
+    };
+    assert!(broken(&call(wallet, 1, 2, &[factory, factory])).is_empty());
+    assert_eq!(
+        broken(&call(
+            alloy_primitives::Address::ZERO,
+            0,
+            3,
+            &[factory, wallet]
+        )),
+        [
+            "desc.dstReceiver",
+            "mode",
+            "routes.factory",
+            "desc.minReturnAmount"
+        ]
+    );
+
+    // An empty list allows nothing.
+    let refused = toml.replace("mode = [1, 2]", "mode = []");
+    let package = folder(&refused);
+    std::fs::create_dir(package.path().join("abi")).unwrap();
+    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
+    let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
+        panic!("an empty list packs");
+    };
+    assert!(
+        format!("{error:#}").contains("an empty list allows nothing"),
+        "{error:#}"
+    );
+}

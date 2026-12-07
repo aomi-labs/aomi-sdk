@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::guards::package::{Spender, TokenStandard};
+use crate::guards::package::{Spender, TableAction, TokenStandard};
 use crate::guards::svm::SvmAction;
 use crate::guards::{ArgCheck, Catalogue, PackageGuards, SupportedAction};
 use alloy_dyn_abi::{DynSolType, DynSolValue, Specifier};
@@ -41,9 +41,13 @@ pub struct Contract {
     #[serde(default)]
     pub native_value: Vec<String>,
     /// Money checks: per write, an argument or account (or the position of
-    /// an unnamed argument) and what it must be.
+    /// an unnamed argument, or a tuple field as `arg.field`) and what it
+    /// must be. A broken check refuses the call.
     #[serde(default)]
     pub check: BTreeMap<String, BTreeMap<String, Expect>>,
+    /// The same as `check`, but a broken one warns instead of refusing.
+    #[serde(default)]
+    pub warn: BTreeMap<String, BTreeMap<String, Expect>>,
     /// A builtin evaluator for calls `check` cannot cover:
     /// `builtin/evm/<protocol>` or `builtin/svm/<protocol>`.
     pub verify: Option<String>,
@@ -103,7 +107,8 @@ impl Approvals {
 }
 
 /// What a checked argument must be: `"$wallet"`, `"$<label>"` (that
-/// contract on the same chain) or an exact value.
+/// contract on the same chain), `"$nonzero"`, an exact value, or a list of
+/// these, any one of which will do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Expect {
@@ -112,6 +117,7 @@ pub enum Expect {
     Bool(bool),
     /// Solana: a token account whose owner is `$wallet` or `$<label>`.
     TokenOwner(TokenOwner),
+    Any(Vec<Expect>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -174,10 +180,16 @@ pub struct Write {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
-    /// As written in `check`.
+    /// As written in `check` or `warn`.
     pub name: String,
     pub at: Position,
+    /// Tuple fields below the argument, by position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<usize>,
     pub expect: Expect,
+    /// `Warn` when written in `warn`.
+    #[serde(default, skip_serializing_if = "TableAction::is_block")]
+    pub action: TableAction,
 }
 
 /// Where a checked value sits in the call.
@@ -195,15 +207,20 @@ struct Found {
     payable: bool,
     args: Vec<Value>,
     slots: Vec<Slot>,
+    /// EVM: the inputs, for tuple fields.
+    params: Vec<Param>,
 }
 
-/// An argument or account a check can name.
+/// An argument, tuple field or account a check can name.
+#[derive(Clone)]
 struct Slot {
     name: String,
     at: Position,
+    path: Vec<usize>,
     kind: Kind,
 }
 
+#[derive(Clone)]
 enum Kind {
     Evm(DynSolType),
     /// An IDL argument's type: `pubkey` or anything else.
@@ -447,6 +464,9 @@ impl Descriptor {
                 let Some(abi) = &abi else {
                     let (mut signers, mut owned) = (Vec::new(), Vec::new());
                     for check in &write.checks {
+                        if !check.action.is_block() {
+                            return Err(unsupported(check));
+                        }
                         match (check.at, &check.expect) {
                             (Position::Account(i), Expect::Text(text)) if text == "$wallet" => {
                                 signers.push(i)
@@ -510,17 +530,32 @@ impl Descriptor {
                         let Position::Arg(arg) = check.at else {
                             return Err(unsupported(check));
                         };
-                        let expect = match &check.expect {
-                            Expect::Text(text) if text == "$wallet" => text.clone(),
-                            Expect::Text(text) => match text.strip_prefix('$') {
-                                Some(label) => self.contracts[label].address[chain].clone(),
-                                None => text.clone(),
-                            },
-                            Expect::Integer(n) => n.to_string(),
-                            Expect::Bool(b) => b.to_string(),
-                            Expect::TokenOwner(_) => return Err(unsupported(check)),
+                        let options = match &check.expect {
+                            Expect::Any(options) => options.as_slice(),
+                            one => std::slice::from_ref(one),
                         };
-                        checks.push(ArgCheck { arg, expect });
+                        let expect = (options.iter())
+                            .map(|option| match option {
+                                Expect::Text(text)
+                                    if text == ArgCheck::WALLET || text == ArgCheck::NONZERO =>
+                                {
+                                    Ok(text.clone())
+                                }
+                                Expect::Text(text) => Ok(match text.strip_prefix('$') {
+                                    Some(label) => self.contracts[label].address[chain].clone(),
+                                    None => text.clone(),
+                                }),
+                                Expect::Integer(n) => Ok(n.to_string()),
+                                Expect::Bool(b) => Ok(b.to_string()),
+                                Expect::TokenOwner(_) | Expect::Any(_) => Err(unsupported(check)),
+                            })
+                            .collect::<Result<_, _>>()?;
+                        checks.push(ArgCheck {
+                            arg,
+                            path: check.path.clone(),
+                            expect,
+                            action: check.action,
+                        });
                     }
                     let (chain_id, selector) = (chain_id(chain), &write.selector[2..]);
                     // A check on a token everyone uses would refuse everyone
@@ -843,18 +878,29 @@ impl Deployment {
     /// checked one with what it must be, then a Solana instruction's checked
     /// accounts.
     fn write_line(&self, write: &Write) -> String {
-        let check = |at: Position| write.checks.iter().find(|c| c.at == at);
+        let rule = |c: &Check| match c.action {
+            TableAction::Block => "=",
+            TableAction::Warn => "should be",
+        };
+        let check = |at: Position| (write.checks.iter()).find(|c| c.at == at && c.path.is_empty());
         let args: Vec<_> = (write.args.iter().enumerate())
             .map(|(i, arg)| match check(Position::Arg(i)) {
-                Some(c) => format!("{} = {}", declared(arg), c.expect.words()),
+                Some(c) => format!("{} {} {}", declared(arg), rule(c), c.expect.words()),
                 None => declared(arg),
             })
             .collect();
-        let accounts: Vec<_> = (write.checks.iter())
-            .filter(|c| matches!(c.at, Position::Account(_)))
-            .map(|c| format!("{} = {}", c.name, c.expect.words()))
-            .collect();
+        let named = |accounts: bool| -> Vec<String> {
+            (write.checks.iter())
+                .filter(|c| matches!(c.at, Position::Account(_)) == accounts)
+                .filter(|c| accounts || !c.path.is_empty())
+                .map(|c| format!("{} {} {}", c.name, rule(c), c.expect.words()))
+                .collect()
+        };
         let mut line = self.call_line(&write.signature, &args);
+        let (fields, accounts) = (named(false), named(true));
+        if !fields.is_empty() {
+            line += &format!(" with {}", fields.join(", "));
+        }
         if !accounts.is_empty() {
             line += &format!(" with accounts {}", accounts.join(", "));
         }
@@ -959,7 +1005,11 @@ impl Deployment {
         {
             return Err(e);
         }
-        if let Some(e) = contract.check.keys().find_map(|n| unwritten("check", n)) {
+        if let Some(e) = (contract.check.keys())
+            .map(|n| ("check", n))
+            .chain(contract.warn.keys().map(|n| ("warn", n)))
+            .find_map(|(key, n)| unwritten(key, n))
+        {
             return Err(e);
         }
         if let Some(e) = contract.title.keys().find_map(|n| unwritten("title", n)) {
@@ -975,20 +1025,31 @@ impl Deployment {
                 return Err(format!("native_value {name} is not payable"));
             }
             let mut checks = Vec::new();
-            for (arg, expect) in contract.check.get(name).into_iter().flatten() {
-                let slot = found
-                    .slot(arg)
-                    .ok_or_else(|| format!("check {name}: {arg} is not one of its arguments"))?;
-                slot.accepts(expect, &contract.address, onchain)
-                    .map_err(|e| format!("check {name}.{arg}: {e}"))?;
-                if checks.iter().any(|c: &Check| c.at == slot.at) {
-                    return Err(format!("check {name}: {arg} is checked twice"));
+            let written = [
+                ("check", TableAction::Block, &contract.check),
+                ("warn", TableAction::Warn, &contract.warn),
+            ];
+            for (key, action, table) in written {
+                for (arg, expect) in table.get(name).into_iter().flatten() {
+                    let slot = found.slot(arg).ok_or_else(|| {
+                        format!("{key} {name}: {arg} is not one of its arguments")
+                    })?;
+                    slot.accepts(expect, &contract.address, onchain)
+                        .map_err(|e| format!("{key} {name}.{arg}: {e}"))?;
+                    if checks
+                        .iter()
+                        .any(|c: &Check| c.at == slot.at && c.path == slot.path)
+                    {
+                        return Err(format!("{key} {name}: {arg} is checked twice"));
+                    }
+                    checks.push(Check {
+                        name: arg.clone(),
+                        at: slot.at,
+                        path: slot.path,
+                        expect: expect.clone(),
+                        action,
+                    });
                 }
-                checks.push(Check {
-                    name: arg.clone(),
-                    at: slot.at,
-                    expect: expect.clone(),
-                });
             }
             let title = match contract.title.get(name) {
                 None => None,
@@ -1052,7 +1113,12 @@ impl Expect {
             None => text.to_owned(),
         };
         match self {
+            Self::Text(text) if text == ArgCheck::NONZERO => "nonzero".to_owned(),
             Self::Text(text) => named(text),
+            Self::Any(options) => {
+                let words: Vec<_> = options.iter().map(Self::words).collect();
+                words.join(" or ")
+            }
             Self::Integer(n) => n.to_string(),
             Self::Bool(b) => b.to_string(),
             Self::TokenOwner(owner) => {
@@ -1216,6 +1282,7 @@ impl Interface {
                         Ok(Slot {
                             name: param.name.clone(),
                             at: Position::Arg(i),
+                            path: Vec::new(),
                             kind: Kind::Evm(ty),
                         })
                     })
@@ -1226,6 +1293,7 @@ impl Interface {
                     payable: function.state_mutability == StateMutability::Payable,
                     args: args(&function.inputs),
                     slots,
+                    params: function.inputs.clone(),
                 })
             }
             Self::Idl(idl) => {
@@ -1242,12 +1310,14 @@ impl Interface {
                 let accounts = accounts.into_iter().enumerate().map(|(i, name)| Slot {
                     name,
                     at: Position::Account(i),
+                    path: Vec::new(),
                     kind: Kind::Account,
                 });
                 let args = instruction.args.as_array().into_iter().flatten();
                 let args = args.enumerate().map(|(i, arg)| Slot {
                     name: arg["name"].as_str().unwrap_or_default().to_owned(),
                     at: Position::Arg(i),
+                    path: Vec::new(),
                     kind: Kind::Svm {
                         pubkey: matches!(arg["type"].as_str(), Some("pubkey" | "publicKey")),
                     },
@@ -1258,6 +1328,7 @@ impl Interface {
                     payable: false,
                     args: instruction.args.as_array().cloned().unwrap_or_default(),
                     slots: accounts.chain(args).collect(),
+                    params: Vec::new(),
                 })
             }
         }
@@ -1283,25 +1354,49 @@ impl Found {
     /// The slot a check names: an argument or account by name, or an unnamed
     /// argument by its position. A name both an account and an argument use
     /// is ambiguous.
-    fn slot(&self, name: &str) -> Option<&Slot> {
+    /// The argument or account named `name` (or at the position `name`,
+    /// when unnamed), or a tuple field of an EVM argument as `arg.field`.
+    fn slot(&self, name: &str) -> Option<Slot> {
+        if let Some((arg, fields)) = name.split_once('.') {
+            let top = self.slot(arg)?;
+            let Position::Arg(i) = top.at else {
+                return None;
+            };
+            let mut param = self.params.get(i)?;
+            let mut path = Vec::new();
+            for field in fields.split('.') {
+                let at = param.components.iter().position(|c| c.name == field)?;
+                path.push(at);
+                param = &param.components[at];
+            }
+            return Some(Slot {
+                name: name.to_owned(),
+                at: top.at,
+                path,
+                kind: Kind::Evm(param.resolve().ok()?),
+            });
+        }
         let mut named = self.slots.iter().filter(|s| s.name == name);
         match (named.next(), named.next()) {
-            (Some(slot), None) => Some(slot),
+            (Some(slot), None) => Some(slot.clone()),
             (Some(_), Some(_)) => None,
             (None, _) => {
                 let i: usize = name.parse().ok()?;
                 self.slots
                     .iter()
                     .find(|s| s.at == Position::Arg(i) && s.name.is_empty())
+                    .cloned()
             }
         }
     }
 }
 
 impl Slot {
-    /// `$wallet` and `$<label>` go where an address goes; `$<label>` must be
-    /// deployed on every chain this contract is; an exact value must be one
-    /// of the argument's type; `token_owner` is for Solana accounts.
+    /// `$wallet` and `$<label>` go where an address goes (`$wallet` also on
+    /// an EVM `bytes32`); `$<label>` must be deployed on every chain this
+    /// contract is; `$nonzero` is for EVM values; an exact value must be one
+    /// of the type (of an array's items); `token_owner` is for Solana
+    /// accounts; a list is any of these but `token_owner`.
     fn accepts(
         &self,
         expect: &Expect,
@@ -1322,7 +1417,29 @@ impl Slot {
             }
             Ok(true)
         };
+        let item = match &self.kind {
+            Kind::Evm(ty) => {
+                let mut item = ty;
+                while let DynSolType::Array(inner) | DynSolType::FixedArray(inner, _) = item {
+                    item = inner;
+                }
+                Some(item)
+            }
+            _ => None,
+        };
         let literal = match expect {
+            Expect::Any(options) => {
+                if options.is_empty() {
+                    return Err("an empty list allows nothing".into());
+                }
+                for option in options {
+                    if matches!(option, Expect::TokenOwner(_) | Expect::Any(_)) {
+                        return Err("a list holds values, not token_owner or lists".into());
+                    }
+                    self.accepts(option, address, onchain)?;
+                }
+                return Ok(());
+            }
             Expect::TokenOwner(owner) => {
                 return match self.kind {
                     Kind::Account if reference(&owner.token_owner)? => Ok(()),
@@ -1330,16 +1447,17 @@ impl Slot {
                     _ => Err("token_owner is for Solana accounts".into()),
                 };
             }
+            Expect::Text(text) if text == ArgCheck::NONZERO => {
+                return match item {
+                    Some(_) => Ok(()),
+                    None => Err(format!("{text} is for EVM arguments")),
+                };
+            }
             Expect::Text(text) if reference(text)? => {
-                return match &self.kind {
-                    Kind::Account | Kind::Svm { pubkey: true } | Kind::Evm(DynSolType::Address) => {
-                        Ok(())
-                    }
-                    Kind::Evm(DynSolType::Array(item) | DynSolType::FixedArray(item, _))
-                        if **item == DynSolType::Address =>
-                    {
-                        Ok(())
-                    }
+                return match (&self.kind, item) {
+                    (Kind::Account | Kind::Svm { pubkey: true }, _)
+                    | (_, Some(DynSolType::Address)) => Ok(()),
+                    (_, Some(DynSolType::FixedBytes(32))) if text == ArgCheck::WALLET => Ok(()),
                     _ => Err(format!("{text} needs an address argument")),
                 };
             }
@@ -1347,15 +1465,15 @@ impl Slot {
             Expect::Integer(n) => n.to_string(),
             Expect::Bool(b) => b.to_string(),
         };
-        match &self.kind {
-            Kind::Evm(ty) => ty
+        match (&self.kind, item) {
+            (_, Some(ty)) => ty
                 .coerce_str(&literal)
                 .map(drop)
                 .map_err(|e| format!("{literal:?} is not a {ty}: {e}")),
-            Kind::Account | Kind::Svm { pubkey: true } => {
+            (Kind::Account | Kind::Svm { pubkey: true }, _) => {
                 checked_address(Family::Svm, &literal).map(drop)
             }
-            Kind::Svm { pubkey: false } => Ok(()),
+            _ => Ok(()),
         }
     }
 }

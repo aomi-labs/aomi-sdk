@@ -58,10 +58,15 @@ Run from the project root. `--package <name>` names a package of the root
    trimmed interface and an `[onchain.<label>]` stub with proposed `write`
    and `check` lines as comments: uncomment only what the package stages
    and the checks you confirmed against the protocol's docs.
-   - `check.<fn>` keys an argument (or account) to `"$wallet"`, `"$<label>"`
-     or an exact value. Guards check money only: targets, recipients,
-     spenders, native value. Routers that `check` cannot cover name a
-     builtin with `verify = "builtin/evm/<id>"`.
+   - `check.<fn>` keys an argument (or account) to `"$wallet"`, `"$<label>"`,
+     `"$nonzero"`, an exact value, or a list of these where any one passes
+     (`mode = [1, 2]`). A tuple field is `"arg.field"`; on an array every
+     item is checked. `"$wallet"` also matches a `bytes32` recipient.
+     Guards check money only: targets, recipients, spenders, native value.
+   - `warn.<fn>` takes the same keys, but a broken one warns instead of
+     refusing. Use it for slippage bounds and other advice.
+   - Routers that `check` cannot cover name a builtin with
+     `verify = "builtin/evm/<id>"`.
 4. Text is enough for most protocols: the model stages calls with the core
    tools. Add a tool only for an off-chain API, data shaping, or calldata
    the model would get wrong: `aomi build tool add <name> --package <pkg>`,

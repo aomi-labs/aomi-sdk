@@ -349,7 +349,7 @@
             "type": "object"
           },
           "default": {},
-          "description": "Money checks: per write, an argument or account (or the position of\nan unnamed argument) and what it must be.",
+          "description": "Money checks: per write, an argument or account (or the position of\nan unnamed argument, or a tuple field as `arg.field`) and what it\nmust be. A broken check refuses the call.",
           "type": "object"
         },
         "native_value": {
@@ -374,6 +374,17 @@
             "string",
             "null"
           ]
+        },
+        "warn": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/definitions/Expect"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "description": "The same as `check`, but a broken one warns instead of refusing.",
+          "type": "object"
         },
         "write": {
           "default": [],
@@ -408,9 +419,15 @@
             }
           ],
           "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
+        },
+        {
+          "items": {
+            "$ref": "#/definitions/Expect"
+          },
+          "type": "array"
         }
       ],
-      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain) or an exact value."
+      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, or a list of\nthese, any one of which will do."
     },
     "Family": {
       "enum": [

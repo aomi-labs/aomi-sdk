@@ -11,12 +11,12 @@
 //!   that does not decode canonically, a signer that is not the wallet);
 //! - `host`: nothing here decides it; the notes say what does, when.
 
-use alloy_dyn_abi::{DynSolType, DynSolValue, JsonAbiExt, Specifier};
+use alloy_dyn_abi::{DynSolValue, JsonAbiExt, Specifier};
 use alloy_json_abi::{Function, StateMutability};
 use alloy_primitives::{Address, U256};
-use aomi_spec::guards::package::TokenStandard;
+use aomi_spec::guards::package::{TableAction, TokenStandard};
 use aomi_spec::guards::svm::SvmAction;
-use aomi_spec::guards::{PackageGuards, SupportedAction};
+use aomi_spec::guards::{ArgCheck, PackageGuards, SupportedAction};
 use base64::Engine;
 use serde_json::{Value, json};
 
@@ -37,6 +37,8 @@ pub struct Legs<'a> {
 struct Leg {
     rule: Option<String>,
     fails: Vec<String>,
+    /// Broken `warn` checks: noted, never a fail.
+    warns: Vec<String>,
     host: Vec<String>,
 }
 
@@ -88,7 +90,13 @@ impl Leg {
         if let Some(rule) = self.rule {
             value["rule"] = rule.into();
         }
-        let notes: Vec<String> = self.fails.into_iter().chain(self.host).collect();
+        let warns = self.warns.into_iter().map(|w| format!("warning: {w}"));
+        let notes: Vec<String> = self
+            .fails
+            .into_iter()
+            .chain(warns)
+            .chain(self.host)
+            .collect();
         if !notes.is_empty() {
             value["notes"] = notes.into();
         }
@@ -221,44 +229,26 @@ impl Legs<'_> {
         values: &[DynSolValue],
         check: &aomi_spec::guards::ArgCheck,
     ) {
-        let parameter = function.inputs.get(check.arg);
-        let name = parameter.map_or("", |p| p.name.as_str());
-        let expected = match check.expect.as_str() {
-            "$wallet" => match self.evm_wallet {
-                Some(wallet) => wallet.parse().ok().map(DynSolValue::Address),
-                None => {
-                    leg.host.push(format!(
-                        "{} argument {} {name} must be the wallet: the case has no evm_wallet",
-                        row.action, check.arg
-                    ));
-                    return;
-                }
-            },
-            text => parameter
-                .and_then(|p| p.resolve().ok())
-                .and_then(|ty| match ty {
-                    DynSolType::Array(item) | DynSolType::FixedArray(item, _) => {
-                        item.coerce_str(text).ok()
-                    }
-                    ty => ty.coerce_str(text).ok(),
-                }),
-        };
-        let holds = values.get(check.arg).is_some_and(|value| {
-            let items = match value {
-                DynSolValue::Array(items) | DynSolValue::FixedArray(items) => items.as_slice(),
-                value => std::slice::from_ref(value),
-            };
-            items.iter().all(|item| Some(item) == expected.as_ref())
-        });
-        if !holds {
-            let want = match check.expect.as_str() {
-                "$wallet" => "the wallet",
-                text => text,
-            };
-            leg.fails.push(format!(
-                "{} argument {} {name} is not {want}",
+        let name = check.name(function);
+        let wallet = self.evm_wallet.and_then(|wallet| wallet.parse().ok());
+        if wallet.is_none() && check.expect.iter().any(|e| e == ArgCheck::WALLET) {
+            leg.host.push(format!(
+                "{} argument {} {name} may need the wallet: the case has no evm_wallet",
                 row.action, check.arg
             ));
+            return;
+        }
+        if !check.holds(values, wallet) {
+            let note = format!(
+                "{} argument {} {name} is not {}",
+                row.action,
+                check.arg,
+                check.wanted()
+            );
+            match check.action {
+                TableAction::Block => leg.fails.push(note),
+                TableAction::Warn => leg.warns.push(note),
+            }
         }
     }
 
@@ -502,9 +492,11 @@ mod tests {
             checks: Some(checks),
             verify: None,
         };
-        let wallet = aomi_spec::guards::ArgCheck {
+        let wallet = ArgCheck {
             arg: 0,
-            expect: "$wallet".into(),
+            path: Vec::new(),
+            expect: vec![ArgCheck::WALLET.into()],
+            action: TableAction::Block,
         };
         let svm = SvmAction {
             protocol: "local/demo".into(),
