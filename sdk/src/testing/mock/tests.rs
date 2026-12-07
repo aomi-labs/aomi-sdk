@@ -113,9 +113,14 @@ impl Tool for StatusTool {
 
     async fn run(_: NoArgs, ctx: &Ctx) -> Result<Outcome> {
         let c = ctx.continuation::<Value>()?;
-        Ok(Outcome::data(json!({
+        let signed_tx = ctx.signed_transaction()?;
+        let mut out = json!({
             "commit_state": c.commit_state, "state": c.state, "tx_hash": c.tx_hash
-        })))
+        });
+        if let Some(signed_tx) = signed_tx {
+            out["signed_tx"] = json!(signed_tx);
+        }
+        Ok(Outcome::data(out))
     }
 }
 
@@ -430,6 +435,17 @@ fn the_continuation_reaches_the_tool() {
     })
     .unwrap_err();
     assert!(err.contains("\"commit_state\":\"expired\""), "{err}");
+}
+
+#[test]
+fn signed_transaction_reaches_the_continuation_tool() {
+    run("status", |f| {
+        f["continuation"]["commit_state"] = json!("signed");
+        f["continuation"]["signed_tx"] = json!("AQIDBA==");
+        f["expect"]["data"]["commit_state"] = json!("signed");
+        f["expect"]["data"]["signed_tx"] = json!("AQIDBA==");
+    })
+    .unwrap();
 }
 
 #[test]

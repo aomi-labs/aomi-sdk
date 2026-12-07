@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::Sha256;
 
 use crate::bindings::aomi::package::types::{ChainFamily, HostError};
-use crate::bindings::aomi::package::{chain, log, secrets, simulation};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation};
 use crate::sandbox::{Call, CallState};
 use crate::{
     Chain, Error, ErrorCode, ReadReply, SecretEncoding, SecretOwner, SimRequest, SimResult, View,
@@ -350,5 +350,19 @@ impl log::Host for CallState {
             log::Level::Warn => tracing::warn!(package, release, call_id, "{line}"),
             log::Level::Error => tracing::error!(package, release, call_id, "{line}"),
         }
+    }
+}
+
+impl continuation::Host for CallState {
+    async fn signed_transaction(&mut self) -> Result<Option<String>, HostError> {
+        let result = if self.call.ctx.continuation.is_none() {
+            Err(Error::new(
+                ErrorCode::ContinuationInvalid,
+                "this call has no continuation",
+            ))
+        } else {
+            self.call.services.continuation_signed_transaction().await
+        };
+        self.answer(result)
     }
 }

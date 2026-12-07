@@ -45,4 +45,22 @@ impl Ctx {
             source_tx_id: c.source_tx_id.clone(),
         })
     }
+
+    /// The signed transaction payload (base64 for SVM, 0x hex for EVM) of this
+    /// call's resolved venue-broadcast commit when it is awaiting broadcast.
+    /// Returns `Ok(None)` for non-venue commits or commits in other states.
+    pub fn signed_transaction(&self) -> Result<Option<String>> {
+        if self.continuation.is_none() {
+            return Err(err("continuation_invalid", "this call has no continuation"));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::bindings::aomi::package::continuation::signed_transaction()
+                .map_err(|e| err(&e.code, e.message))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::testing::host::signed_transaction().map_err(|e| err(&e.code, e.message))
+        }
+    }
 }

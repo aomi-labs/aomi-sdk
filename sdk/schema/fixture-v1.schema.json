@@ -17,6 +17,13 @@
             "null"
           ]
         },
+        "signed_tx": {
+          "description": "A venue-broadcast commit's signed transaction payload (base64 for SVM,\n0x hex for EVM) when awaiting broadcast.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source_tx_id": {
           "description": "The staged transaction the follow-up belongs to, for a batch.",
           "type": [

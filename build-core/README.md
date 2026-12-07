@@ -17,7 +17,7 @@ Commands: `check`, `test`, `pack`, `manifest`, `init`, `new package|agent`, `too
 
 ```json
 {"build_core":"8.0.0","build_core_rev":"36f7305…","bundle_format":1,
- "interfaces":["aomi:package/chain@1.0.0","aomi:package/types@1.0.0"],"sdk":"8.0.0"}
+ "interfaces":["aomi:package/chain@1.1.0","aomi:package/types@1.1.0"],"sdk":"8.0.0"}
 ```
 
 `sdk` is the version `aomi_sdk::package!` marked the component with (absent for a text-only

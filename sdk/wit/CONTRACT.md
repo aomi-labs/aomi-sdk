@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@1.0.0`** (major 1). The host serves the versions in
+Current version: **`aomi:package@1.1.0`** (major 1). The host serves the versions in
 `aomi_sandbox::SERVED`.
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@1.0.0`. Two exports: `describe()` (at publish and load only) and
+1. One world, `aomi:package@1.1.0`. Two exports: `describe()` (at publish and load only) and
    `call-tool(name, args, ctx)`.
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -80,8 +80,9 @@ that lane's arguments, an optional `evidence` (the sequence number of one of thi
 records, §6) and an optional `follow-up` (a `continuation` tool of the same package to call
 after the transaction). The host checks that the family is declared in
 `[capabilities] transactions` and every chain is in `ctx.chains`, adds its own bookkeeping, and
-guards assess every leg. A package may not set `prepared`, `routed_plan_id`, `broadcaster`,
-`wallet_id` or evidence bodies (`prepared_field_forbidden`); a family not declared is
+guards assess every leg. A package may not set `prepared`, `routed_plan_id`, `wallet_id`,
+evidence bodies, or `broadcaster` — except `"broadcaster": "venue"` when paired with a `follow-up`
+on a transaction staging lane (`prepared_field_forbidden`); a family not declared is
 `prepared_not_declared`; a bad evidence reference is `evidence_invalid`.
 
 **`sign { summary, request, then }`** (SDK: `Outcome::sign(summary, request).then(tool, note,
@@ -123,6 +124,7 @@ One mechanism for `sign` outcomes and for transaction follow-ups.
 | `chain.svm-read` | cluster, method, params → { result, at } | method allowlist; cluster in `ctx.chains`; latest only | shares the 32 |
 | `simulation.run` | { chain-id, from, prefix, calls ≤ 16, reads ≤ 16 } → { block, block-hash, calls, reads } | chain allowed; `from` an EVM wallet in scope; prefix as `staged`; isolated fork, no faucet, nothing kept | 4 runs |
 | `log.emit` | level, message | redacted; tagged with package, release and call | 64 lines × 1 KiB |
+| `continuation.signed-transaction` | — → `option<string>` | call has a resolved continuation; returns signed tx payload only for a venue-broadcast commit awaiting broadcast | — |
 | `wasi:http` | standard | §6 | 16 requests, 8 MiB of replies |
 | clocks, random | standard WASI | real wall and monotonic clocks, host CSPRNG | — |
 
@@ -340,4 +342,5 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **1.1.0** (7 Dec 2026): added `continuation.signed-transaction` for venue-broadcast continuations, and permitted `"broadcaster": "venue"` on prepared transaction legs that carry a `follow-up`.
 - **1.0.0** (2 Dec 2026): the first frozen version.

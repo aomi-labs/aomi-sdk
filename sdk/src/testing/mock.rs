@@ -245,6 +245,7 @@ struct State {
     logs: usize,
     failure: Option<HostError>,
     revealed: Vec<String>,
+    signed_tx: Option<String>,
 }
 
 impl Mock {
@@ -318,6 +319,10 @@ impl Mock {
                 logs: 0,
                 failure: None,
                 revealed: Vec::new(),
+                signed_tx: fixture
+                    .continuation
+                    .as_ref()
+                    .and_then(|c| c.signed_tx.clone()),
             }),
         }
     }
@@ -786,6 +791,17 @@ impl Host for Mock {
         }
         state.logs += 1;
         eprintln!("[{level:?}] {}", state.redact(message));
+    }
+
+    fn signed_transaction(&self) -> Result<Option<String>, HostError> {
+        let mut state = self.state.borrow_mut();
+        if state.ctx.continuation.is_none() {
+            return Err(state.refuse(host_error(
+                "continuation_invalid",
+                "this call has no continuation",
+            )));
+        }
+        Ok(state.signed_tx.clone())
     }
 }
 
