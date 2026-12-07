@@ -39,6 +39,7 @@ pub(crate) trait Host {
     fn reveal(&self, slot: &str) -> Result<String, HostError>;
     fn http(&self, request: Outbound) -> Result<Response, Error>;
     fn log(&self, level: Level, message: &str);
+    fn signed_transaction(&self) -> Result<Option<String>, HostError>;
 }
 
 thread_local! {
@@ -120,4 +121,8 @@ pub(crate) fn log(level: Level, message: &str) {
         Some(host) => host.log(level, message),
         None => eprintln!("[{level:?}] {message}"),
     }
+}
+
+pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {
+    installed("continuation.signed-transaction").signed_transaction()
 }

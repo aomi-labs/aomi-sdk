@@ -16,7 +16,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::bindings::aomi::package::types::{Outcome, SignRequest};
-use crate::bindings::aomi::package::{chain, log, secrets, simulation};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation};
 use crate::bindings::{Package, PackagePre};
 use crate::http::{Egress, HttpLedger, Pacer, Resolver};
 use crate::{
@@ -180,6 +180,7 @@ impl Sandbox {
         chain::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)
     }
 

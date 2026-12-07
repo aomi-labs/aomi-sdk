@@ -123,6 +123,10 @@ pub struct Continuation {
     /// The staged transaction the follow-up belongs to, for a batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_tx_id: Option<String>,
+    /// A venue-broadcast commit's signed transaction payload (base64 for SVM,
+    /// 0x hex for EVM) when awaiting broadcast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_tx: Option<String>,
 }
 
 /// The call's expected result.

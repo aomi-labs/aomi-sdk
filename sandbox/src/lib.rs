@@ -34,7 +34,7 @@ pub const WORLD: u32 = 1;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["1.0.0"];
+pub const SERVED: &[&str] = &["1.1.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;
@@ -104,4 +104,10 @@ pub trait HostServices: Send + Sync {
 
     /// One stateless simulation, after the sandbox's checks.
     async fn simulate(&self, request: &SimRequest) -> Result<SimResult, Error>;
+
+    /// The signed transaction payload (base64 for SVM, 0x hex for EVM) of the
+    /// call's resolved venue-broadcast commit when it is awaiting broadcast.
+    async fn continuation_signed_transaction(&self) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
 }

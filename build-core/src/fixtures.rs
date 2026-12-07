@@ -208,6 +208,10 @@ impl Package {
         let services = Arc::new(Services {
             secrets: fixture.secrets.clone(),
             replies: replies.clone(),
+            signed_tx: fixture
+                .continuation
+                .as_ref()
+                .and_then(|c| c.signed_tx.clone()),
         });
         let output = sandbox
             .call(
@@ -403,6 +407,7 @@ fn sign(reply: &SignReply) -> Result<Value, String> {
 struct Services {
     secrets: BTreeMap<String, String>,
     replies: Arc<Mutex<Replies>>,
+    signed_tx: Option<String>,
 }
 
 fn read_failed(message: String) -> Error {
@@ -463,6 +468,10 @@ impl HostServices for Services {
         };
         let result = self.replies.lock().unwrap().simulate(&asked);
         result.and_then(|r| sim_result(&r)).map_err(read_failed)
+    }
+
+    async fn continuation_signed_transaction(&self) -> Result<Option<String>, Error> {
+        Ok(self.signed_tx.clone())
     }
 }
 
