@@ -1,7 +1,8 @@
 //! Solana transactions, decoded in the guest: legacy, v0 and v1 (SIMD-0385)
 //! messages, with v0 address lookup tables read through
 //! `chain::svm(..).account` and resolved into plain instructions. A v1
-//! message has no tables; its compute budget rides in [`TransactionConfig`]. Every length and index is checked; a
+//! message has no tables; its compute budget rides in [`TransactionConfig`],
+//! which resolving turns back into compute budget instructions. Every length and index is checked; a
 //! malformed transaction is `svm_tx_invalid`, a bad lookup table
 //! `svm_table_invalid`. An [`Instruction`] serializes in the shape
 //! `svm_stage_ix` takes (`program_id`, `accounts`, `data_base64`).
@@ -34,6 +35,8 @@ const V1_LOADED_ACCOUNTS_DATA_SIZE: u32 = 0b1000;
 const V1_HEAP_SIZE: u32 = 0b1_0000;
 /// A v1 heap size is a multiple of 1 KiB within these bounds.
 const V1_HEAP_RANGE: std::ops::RangeInclusive<u32> = 32 * 1024..=256 * 1024;
+/// The compute budget program, whose instructions a v1 config stands for.
+const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";
 /// The address lookup table program, which owns every table account.
 const TABLE_PROGRAM: &str = "AddressLookupTab1e1111111111111111111111111";
 /// Bytes of a table account before its addresses.
@@ -162,7 +165,8 @@ pub enum Version {
 }
 
 /// A v1 message's compute budget, set in the message instead of by compute
-/// budget instructions. Empty for legacy and v0.
+/// budget instructions. Empty for legacy and v0, whose budget is in their
+/// instructions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransactionConfig {
@@ -172,6 +176,40 @@ pub struct TransactionConfig {
     pub loaded_accounts_data_size_limit: Option<u32>,
     /// Bytes; a multiple of 1 KiB from 32 KiB to 256 KiB.
     pub heap_size: Option<u32>,
+}
+
+impl TransactionConfig {
+    /// The config as the compute budget instructions a legacy or v0 message
+    /// would carry: unit limit, unit price, heap frame, loaded data size.
+    /// Staged with the rest, they let the host rebuild the same config for
+    /// v1 (or keep them for v0), so a venue's budget is never dropped. The
+    /// price is the fee spread over the limit, rounded up; with no limit
+    /// there is nothing to price, and the fee is left out.
+    pub fn budget(&self) -> Vec<Instruction> {
+        let ix = |tag: u8, value: &[u8]| Instruction {
+            program_id: COMPUTE_BUDGET_PROGRAM.parse().expect("a valid program id"),
+            accounts: Vec::new(),
+            data: [&[tag][..], value].concat(),
+        };
+        let price = self
+            .priority_fee
+            .zip(self.compute_unit_limit)
+            .filter(|(fee, limit)| *fee > 0 && *limit > 0)
+            .map(|(fee, limit)| {
+                let price = (u128::from(fee) * 1_000_000).div_ceil(u128::from(limit));
+                u64::try_from(price).unwrap_or(u64::MAX)
+            });
+        [
+            self.compute_unit_limit.map(|v| ix(2, &v.to_le_bytes())),
+            price.map(|v| ix(3, &v.to_le_bytes())),
+            self.heap_size.map(|v| ix(1, &v.to_le_bytes())),
+            self.loaded_accounts_data_size_limit
+                .map(|v| ix(4, &v.to_le_bytes())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,7 +437,8 @@ impl Message {
     }
 
     /// The instructions with every account resolved; `tables` are the
-    /// message's lookup tables in its own order.
+    /// message's lookup tables in its own order. A v1 message's config comes
+    /// first, as [`TransactionConfig::budget`] instructions.
     pub fn instructions(&self, tables: &[Table]) -> Result<Vec<Instruction>> {
         if tables.len() != self.lookups.len()
             || tables
@@ -458,19 +497,23 @@ impl Message {
                 .copied()
                 .ok_or_else(|| invalid(format!("account index {index} is out of range")))
         };
-        self.instructions
-            .iter()
-            .map(|ix| {
-                // A program is always a static key, never a table entry.
-                let program_id = *self.keys.get(usize::from(ix.program)).ok_or_else(|| {
-                    invalid(format!("program index {} is not static", ix.program))
-                })?;
-                Ok(Instruction {
-                    program_id,
-                    accounts: ix.accounts.iter().map(|i| at(*i)).collect::<Result<_>>()?,
-                    data: ix.data.clone(),
-                })
+        let resolved = self.instructions.iter().map(|ix| {
+            // A program is always a static key, never a table entry.
+            let program_id = *self
+                .keys
+                .get(usize::from(ix.program))
+                .ok_or_else(|| invalid(format!("program index {} is not static", ix.program)))?;
+            Ok(Instruction {
+                program_id,
+                accounts: ix.accounts.iter().map(|i| at(*i)).collect::<Result<_>>()?,
+                data: ix.data.clone(),
             })
+        });
+        self.config
+            .budget()
+            .into_iter()
+            .map(Ok)
+            .chain(resolved)
             .collect()
     }
 
@@ -789,9 +832,27 @@ mod tests {
             350_000
         );
 
-        // No tables, so nothing is read.
+        // No tables, so nothing is read. The config comes back as compute
+        // budget instructions: limit, price (50_000 lamports over 350_000
+        // units, rounded up), heap frame, loaded data size.
         let ixs = ready(message.resolve(&svm("mainnet-beta"))).unwrap();
-        assert_eq!(ixs.len(), 2);
+        assert_eq!(ixs.len(), 6);
+        let budget: Vec<_> = ixs[..4].iter().map(|ix| ix.data.clone()).collect();
+        assert!(
+            ixs[..4].iter().all(|ix| {
+                ix.program_id == key(COMPUTE_BUDGET_PROGRAM) && ix.accounts.is_empty()
+            })
+        );
+        assert_eq!(
+            budget,
+            [
+                [&[2][..], &350_000u32.to_le_bytes()].concat(),
+                [&[3][..], &142_858u64.to_le_bytes()].concat(),
+                [&[1][..], &(64 * 1024u32).to_le_bytes()].concat(),
+                [&[4][..], &(1u32 << 20).to_le_bytes()].concat(),
+            ]
+        );
+        let ixs = &ixs[4..];
         assert_eq!(ixs[0].program_id, key("11111111111111111111111111111111"));
         assert_eq!(
             ixs[0].accounts,
@@ -818,6 +879,16 @@ mod tests {
         assert!(!signed.is_unsigned());
         assert_eq!(signed.signatures, [[0xaa; 64], [0xbb; 64]]);
         assert_eq!(signed.message, tx.message);
+    }
+
+    #[test]
+    fn a_fee_without_a_unit_limit_is_not_priced() {
+        let config = TransactionConfig {
+            priority_fee: Some(5_000),
+            ..TransactionConfig::default()
+        };
+        assert!(config.budget().is_empty());
+        assert!(TransactionConfig::default().budget().is_empty());
     }
 
     #[test]
