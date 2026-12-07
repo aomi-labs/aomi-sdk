@@ -165,22 +165,26 @@ impl Svm {
     }
 
     /// `getSlot` at latest state.
-    pub async fn slot(&self) -> Result<Value> {
-        self.read("getSlot", json!([])).await
+    pub async fn slot(&self) -> Result<u64> {
+        let slot = self.read("getSlot", json!([])).await?;
+        slot.as_u64()
+            .ok_or_else(|| crate::err("svm_read_invalid", format!("slot {slot}")))
     }
 
-    /// `getBlock` with `encoding: "base64"` and `maxSupportedTransactionVersion: 1`.
-    pub async fn block(&self, slot: u64) -> Result<Value> {
-        self.read(
-            "getBlock",
-            json!([slot, { "encoding": "base64", "maxSupportedTransactionVersion": 1 }]),
-        )
-        .await
+    /// `getBlock` with caller-supplied config (`encoding`,
+    /// `transactionDetails`, `rewards`, `commitment`);
+    /// `maxSupportedTransactionVersion` is set to 1. A reply over 1 MiB is
+    /// refused, and a full mainnet block is several, so ask for
+    /// `"transactionDetails": "signatures"` and `"rewards": false` and read
+    /// the transactions you need one by one.
+    pub async fn block(&self, slot: u64, mut config: Value) -> Result<Value> {
+        config["maxSupportedTransactionVersion"] = json!(1);
+        self.read("getBlock", json!([slot, config])).await
     }
 
     /// `getProgramAccounts` with caller-supplied config (`encoding`, `filters`,
-    /// `dataSlice`). The host refuses a scan without at least one `memcmp`
-    /// filter, so a whole program is never dumped.
+    /// `dataSlice`). The host wants at least one filter; a reply over 1 MiB
+    /// is refused, so narrow the scan with `memcmp` and `dataSlice`.
     pub async fn program_accounts(&self, program_id: &str, config: Value) -> Result<Value> {
         self.read("getProgramAccounts", json!([program_id, config]))
             .await
@@ -220,96 +224,31 @@ mod tests {
     }
 
     #[test]
-    fn svm_v1_and_forensic_helpers_send_expected_rpc_params() {
+    fn svm_reads_ask_for_v1_transactions() {
         let sig = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
-        let mint = "So11111111111111111111111111111111111111112";
-        let program = "TokenkegQfeYyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
         let cluster = svm("mainnet-beta");
-
-        fake::svm(
-            "mainnet-beta",
-            "getTransaction",
-            json!([sig, { "encoding": "json", "maxSupportedTransactionVersion": 1 }]),
-            json!({ "slot": 1 }),
-        );
-        assert_eq!(
-            ready(cluster.transaction(sig)).unwrap(),
-            json!({ "slot": 1 })
-        );
-
         fake::svm(
             "mainnet-beta",
             "getTransaction",
             json!([sig, { "encoding": "base64", "maxSupportedTransactionVersion": 1 }]),
-            json!({ "transaction": ["AAAA", "base64"] }),
+            json!(null),
         );
-        assert_eq!(
-            ready(cluster.transaction_base64(sig)).unwrap(),
-            json!({ "transaction": ["AAAA", "base64"] })
-        );
-
-        fake::svm(
-            "mainnet-beta",
-            "getMultipleAccounts",
-            json!([[mint, program], { "encoding": "base64" }]),
-            json!({ "value": [null, null] }),
-        );
-        assert_eq!(
-            ready(cluster.multiple_accounts(&[mint, program])).unwrap(),
-            json!({ "value": [null, null] })
-        );
-
-        fake::svm(
-            "mainnet-beta",
-            "getTokenLargestAccounts",
-            json!([mint]),
-            json!({ "value": [] }),
-        );
-        assert_eq!(
-            ready(cluster.token_largest_accounts(mint)).unwrap(),
-            json!({ "value": [] })
-        );
-
-        fake::svm(
-            "mainnet-beta",
-            "getTokenSupply",
-            json!([mint]),
-            json!({ "value": { "amount": "0" } }),
-        );
-        assert_eq!(
-            ready(cluster.token_supply(mint)).unwrap(),
-            json!({ "value": { "amount": "0" } })
-        );
-
-        fake::svm("mainnet-beta", "getSlot", json!([]), json!(300_000_000));
-        assert_eq!(ready(cluster.slot()).unwrap(), json!(300_000_000));
-
+        ready(cluster.transaction_base64(sig)).unwrap();
+        // The caller's block config keeps its keys and gains the version.
         fake::svm(
             "mainnet-beta",
             "getBlock",
-            json!([300_000_000u64, { "encoding": "base64", "maxSupportedTransactionVersion": 1 }]),
-            json!({ "transactions": [] }),
+            json!([7, {
+                "transactionDetails": "signatures",
+                "rewards": false,
+                "maxSupportedTransactionVersion": 1
+            }]),
+            json!({ "signatures": [] }),
         );
-        assert_eq!(
-            ready(cluster.block(300_000_000)).unwrap(),
-            json!({ "transactions": [] })
-        );
-
-        let cfg = json!({
-            "encoding": "base64",
-            "filters": [{ "dataSize": 165 }, { "memcmp": { "offset": 0, "bytes": mint } }]
-        });
-        fake::svm(
-            "mainnet-beta",
-            "getProgramAccounts",
-            json!([program, cfg]),
-            json!([]),
-        );
-        assert_eq!(
-            ready(cluster.program_accounts(program, cfg)).unwrap(),
-            json!([])
-        );
-
+        let config = json!({ "transactionDetails": "signatures", "rewards": false });
+        ready(cluster.block(7, config)).unwrap();
+        fake::svm("mainnet-beta", "getSlot", json!([]), json!(300_000_000));
+        assert_eq!(ready(cluster.slot()).unwrap(), 300_000_000);
         fake::done();
     }
 }

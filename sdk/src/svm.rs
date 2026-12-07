@@ -179,15 +179,17 @@ pub struct TransactionConfig {
 }
 
 impl TransactionConfig {
-    /// The config as the compute budget instructions a legacy or v0 message
-    /// would carry: unit limit, unit price, heap frame, loaded data size.
-    /// Staged with the rest, they let the host rebuild the same config for
-    /// v1 (or keep them for v0), so a venue's budget is never dropped. The
-    /// price is the fee spread over the limit, rounded up; with no limit
-    /// there is nothing to price, and the fee is left out.
+    /// The config as compute budget instructions: unit limit, unit price,
+    /// heap frame, loaded data size. Staged as v1 with the rest, they let the
+    /// host rebuild the same config, so a venue's budget is never dropped.
+    /// Stage them as v1 only: in v0 they would shift every instruction's
+    /// position. The price is the fee spread over the limit, rounded up, so
+    /// the rebuilt fee can be up to `limit / 1_000_000 + 1` lamports more.
+    /// With no limit there is nothing to price, and the fee is left out.
     pub fn budget(&self) -> Vec<Instruction> {
+        let program_id = compute_budget_program();
         let ix = |tag: u8, value: &[u8]| Instruction {
-            program_id: COMPUTE_BUDGET_PROGRAM.parse().expect("a valid program id"),
+            program_id,
             accounts: Vec::new(),
             data: [&[tag][..], value].concat(),
         };
@@ -509,11 +511,17 @@ impl Message {
                 data: ix.data.clone(),
             })
         });
+        // v1 takes its budget from the config only; budget instructions in
+        // its body are inert, and staged they would override the config.
+        let budget = compute_budget_program();
+        let inert = |ix: &Result<Instruction>| {
+            self.version == Version::V1 && ix.as_ref().is_ok_and(|ix| ix.program_id == budget)
+        };
         self.config
             .budget()
             .into_iter()
             .map(Ok)
-            .chain(resolved)
+            .chain(resolved.filter(|ix| !inert(ix)))
             .collect()
     }
 
@@ -595,6 +603,10 @@ pub struct AccountMeta {
 
 fn base64<S: Serializer>(data: &[u8], s: S) -> std::result::Result<S::Ok, S::Error> {
     s.serialize_str(&STANDARD.encode(data))
+}
+
+fn compute_budget_program() -> Pubkey {
+    COMPUTE_BUDGET_PROGRAM.parse().expect("a valid program id")
 }
 
 fn invalid(why: impl Into<String>) -> Error {
@@ -879,6 +891,17 @@ mod tests {
         assert!(!signed.is_unsigned());
         assert_eq!(signed.signatures, [[0xaa; 64], [0xbb; 64]]);
         assert_eq!(signed.message, tx.message);
+    }
+
+    #[test]
+    fn a_v1_body_budget_instruction_is_dropped() {
+        // Make the memo's program the compute budget program: the runtime
+        // ignores it in v1, so only the config's budget and the transfer stay.
+        let mut message = Transaction::from_base64(V1_TX).unwrap().message;
+        message.keys[4] = key(COMPUTE_BUDGET_PROGRAM);
+        let ixs = message.instructions(&[]).unwrap();
+        assert_eq!(ixs.len(), 5);
+        assert_eq!(ixs[4].program_id, key("11111111111111111111111111111111"));
     }
 
     #[test]
