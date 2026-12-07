@@ -1,6 +1,8 @@
-//! Unsigned Solana transactions, decoded in the guest: legacy and v0 messages,
-//! with v0 address lookup tables read through `chain::svm(..).account` and
-//! resolved into plain instructions. Every length and index is checked; a
+//! Solana transactions, decoded in the guest: legacy, v0 and v1 (SIMD-0385)
+//! messages, with v0 address lookup tables read through
+//! `chain::svm(..).account` and resolved into plain instructions. A v1
+//! message has no tables; its compute budget rides in [`TransactionConfig`],
+//! which resolving turns back into compute budget instructions. Every length and index is checked; a
 //! malformed transaction is `svm_tx_invalid`, a bad lookup table
 //! `svm_table_invalid`. An [`Instruction`] serializes in the shape
 //! `svm_stage_ix` takes (`program_id`, `accounts`, `data_base64`).
@@ -16,8 +18,25 @@ use serde_json::Value;
 use crate::chain::Svm;
 use crate::{Error, Result, err};
 
-/// The most bytes a transaction may have: one packet.
+/// The most bytes a legacy or v0 transaction may have: one packet.
 const PACKET_SIZE: usize = 1232;
+/// The first byte of a v1 transaction: the version prefix, not a signature count.
+const V1_PREFIX: u8 = 0x81;
+/// The most bytes a v1 transaction may have.
+const V1_MAX_SIZE: usize = 4096;
+/// v1 caps on signers, static keys and instructions.
+const V1_MAX_SIGNATURES: u8 = 12;
+const V1_MAX_KEYS: u8 = 64;
+const V1_MAX_INSTRUCTIONS: u8 = 64;
+/// v1 config mask bits; the priority fee takes both of the low two.
+const V1_PRIORITY_FEE: u32 = 0b11;
+const V1_COMPUTE_UNIT_LIMIT: u32 = 0b100;
+const V1_LOADED_ACCOUNTS_DATA_SIZE: u32 = 0b1000;
+const V1_HEAP_SIZE: u32 = 0b1_0000;
+/// A v1 heap size is a multiple of 1 KiB within these bounds.
+const V1_HEAP_RANGE: std::ops::RangeInclusive<u32> = 32 * 1024..=256 * 1024;
+/// The compute budget program, whose instructions a v1 config stands for.
+const COMPUTE_BUDGET_PROGRAM: &str = "ComputeBudget111111111111111111111111111111";
 /// The address lookup table program, which owns every table account.
 const TABLE_PROGRAM: &str = "AddressLookupTab1e1111111111111111111111111";
 /// Bytes of a table account before its addresses.
@@ -79,28 +98,49 @@ impl Transaction {
     }
 
     /// Decodes the wire bytes; trailing bytes and a signature count other
-    /// than the header's are refused.
+    /// than the header's are refused. Legacy and v0 put a compact signature
+    /// count first and the message after the signatures; v1 starts with its
+    /// version byte and puts exactly the header's signatures after the message.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > PACKET_SIZE {
-            return Err(invalid(format!(
-                "{} bytes, more than a {PACKET_SIZE}-byte packet",
-                bytes.len()
-            )));
+        let first = *bytes.first().ok_or_else(|| invalid("no bytes"))?;
+        let limit = if first == V1_PREFIX {
+            V1_MAX_SIZE
+        } else {
+            PACKET_SIZE
+        };
+        if bytes.len() > limit {
+            return Err(invalid(format!("{} bytes, more than {limit}", bytes.len())));
         }
         let mut r = Reader { bytes, at: 0 };
-        let count = r.len()?;
-        let signatures = (0..count)
-            .map(|_| r.array())
-            .collect::<Result<Vec<[u8; 64]>>>()?;
-        let message = Message::read(&mut r)?;
+        let (signatures, message) = match first {
+            V1_PREFIX => {
+                r.byte()?;
+                let message = Message::read_v1(&mut r)?;
+                let signatures = (0..message.header.required_signatures)
+                    .map(|_| r.array())
+                    .collect::<Result<Vec<[u8; 64]>>>()?;
+                (signatures, message)
+            }
+            b if b & 0x80 != 0 => {
+                return Err(invalid(format!("transaction version {}", b & 0x7f)));
+            }
+            _ => {
+                let count = r.len()?;
+                let signatures = (0..count)
+                    .map(|_| r.array())
+                    .collect::<Result<Vec<[u8; 64]>>>()?;
+                let message = Message::read(&mut r)?;
+                if signatures.len() != usize::from(message.header.required_signatures) {
+                    return Err(invalid(format!(
+                        "{} signatures for {} required signers",
+                        signatures.len(),
+                        message.header.required_signatures
+                    )));
+                }
+                (signatures, message)
+            }
+        };
         r.end()?;
-        if signatures.len() != usize::from(message.header.required_signatures) {
-            return Err(invalid(format!(
-                "{} signatures for {} required signers",
-                signatures.len(),
-                message.header.required_signatures
-            )));
-        }
         Ok(Self {
             signatures,
             message,
@@ -113,10 +153,65 @@ impl Transaction {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The message version; serializes as `svm_stage_ix` takes it: `"legacy"`,
+/// `"v0"` or `"v1"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Version {
     Legacy,
     V0,
+    V1,
+}
+
+/// A v1 message's compute budget, set in the message instead of by compute
+/// budget instructions. Empty for legacy and v0, whose budget is in their
+/// instructions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionConfig {
+    /// Lamports paid on top of the base fee.
+    pub priority_fee: Option<u64>,
+    pub compute_unit_limit: Option<u32>,
+    pub loaded_accounts_data_size_limit: Option<u32>,
+    /// Bytes; a multiple of 1 KiB from 32 KiB to 256 KiB.
+    pub heap_size: Option<u32>,
+}
+
+impl TransactionConfig {
+    /// The config as compute budget instructions: unit limit, unit price,
+    /// heap frame, loaded data size. Staged as v1 with the rest, they let the
+    /// host rebuild the same config, so a venue's budget is never dropped.
+    /// Stage them as v1 only: in v0 they would shift every instruction's
+    /// position. The price is the fee spread over the limit, rounded up, so
+    /// the rebuilt fee can be up to `limit / 1_000_000 + 1` lamports more.
+    /// With no limit there is nothing to price, and the fee is left out.
+    pub fn budget(&self) -> Vec<Instruction> {
+        let program_id = compute_budget_program();
+        let ix = |tag: u8, value: &[u8]| Instruction {
+            program_id,
+            accounts: Vec::new(),
+            data: [&[tag][..], value].concat(),
+        };
+        let price = self
+            .priority_fee
+            .zip(self.compute_unit_limit)
+            .filter(|(fee, limit)| *fee > 0 && *limit > 0)
+            .map(|(fee, limit)| {
+                let price = (u128::from(fee) * 1_000_000).div_ceil(u128::from(limit));
+                u64::try_from(price).unwrap_or(u64::MAX)
+            });
+        [
+            self.compute_unit_limit.map(|v| ix(2, &v.to_le_bytes())),
+            price.map(|v| ix(3, &v.to_le_bytes())),
+            self.heap_size.map(|v| ix(1, &v.to_le_bytes())),
+            self.loaded_accounts_data_size_limit
+                .map(|v| ix(4, &v.to_le_bytes())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +234,8 @@ pub struct Message {
     pub instructions: Vec<CompiledInstruction>,
     /// v0 only: the tables whose entries extend the account list.
     pub lookups: Vec<Lookup>,
+    /// v1 only: the compute budget.
+    pub config: TransactionConfig,
 }
 
 /// An instruction by account index: static keys, then every table's writable
@@ -158,19 +255,17 @@ pub struct Lookup {
 }
 
 impl Message {
+    /// Reads a legacy or v0 message; v1 has its own envelope and `read_v1`.
     fn read(r: &mut Reader) -> Result<Self> {
         let first = r.byte()?;
-        let version = match first {
-            0x80 => Version::V0,
+        let v0 = match first {
+            0x80 => true,
             b if b & 0x80 != 0 => {
                 return Err(invalid(format!("message version {}", b & 0x7f)));
             }
-            _ => Version::Legacy,
+            _ => false,
         };
-        let required_signatures = match version {
-            Version::V0 => r.byte()?,
-            Version::Legacy => first,
-        };
+        let required_signatures = if v0 { r.byte()? } else { first };
         let header = Header {
             required_signatures,
             readonly_signed: r.byte()?,
@@ -191,30 +286,98 @@ impl Message {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let lookups = match version {
-            Version::Legacy => Vec::new(),
-            Version::V0 => {
-                let count = r.len()?;
-                (0..count)
-                    .map(|_| {
-                        Ok(Lookup {
-                            table: Pubkey(r.array()?),
-                            writable: r.vec()?,
-                            readonly: r.vec()?,
-                        })
+        let lookups = if v0 {
+            let count = r.len()?;
+            (0..count)
+                .map(|_| {
+                    Ok(Lookup {
+                        table: Pubkey(r.array()?),
+                        writable: r.vec()?,
+                        readonly: r.vec()?,
                     })
-                    .collect::<Result<Vec<_>>>()?
-            }
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            Vec::new()
         };
         let message = Self {
-            version,
+            version: if v0 { Version::V0 } else { Version::Legacy },
             header,
             keys,
             blockhash,
             instructions,
             lookups,
+            config: TransactionConfig::default(),
         };
         message.check()?;
+        Ok(message)
+    }
+
+    /// Reads a v1 message after its version byte: header, config mask,
+    /// blockhash, u8 instruction and key counts, keys, the config values the
+    /// mask names, every instruction's 4-byte header, then their payloads.
+    fn read_v1(r: &mut Reader) -> Result<Self> {
+        let header = Header {
+            required_signatures: r.byte()?,
+            readonly_signed: r.byte()?,
+            readonly_unsigned: r.byte()?,
+        };
+        let mask = u32::from_le_bytes(r.array()?);
+        let known =
+            V1_PRIORITY_FEE | V1_COMPUTE_UNIT_LIMIT | V1_LOADED_ACCOUNTS_DATA_SIZE | V1_HEAP_SIZE;
+        if mask & !known != 0 || matches!(mask & V1_PRIORITY_FEE, 0b01 | 0b10) {
+            return Err(invalid(format!("config mask {mask:#b}")));
+        }
+        let blockhash = r.array()?;
+        let instruction_count = r.byte()?;
+        let key_count = r.byte()?;
+        if instruction_count > V1_MAX_INSTRUCTIONS || key_count > V1_MAX_KEYS {
+            return Err(invalid(format!(
+                "{instruction_count} instructions and {key_count} keys, more than v1 allows"
+            )));
+        }
+        let keys = (0..key_count)
+            .map(|_| r.array().map(Pubkey))
+            .collect::<Result<Vec<_>>>()?;
+        let has = |bit: u32| mask & bit == bit;
+        let config = TransactionConfig {
+            priority_fee: has(V1_PRIORITY_FEE)
+                .then(|| r.array().map(u64::from_le_bytes))
+                .transpose()?,
+            compute_unit_limit: has(V1_COMPUTE_UNIT_LIMIT)
+                .then(|| r.array().map(u32::from_le_bytes))
+                .transpose()?,
+            loaded_accounts_data_size_limit: has(V1_LOADED_ACCOUNTS_DATA_SIZE)
+                .then(|| r.array().map(u32::from_le_bytes))
+                .transpose()?,
+            heap_size: has(V1_HEAP_SIZE)
+                .then(|| r.array().map(u32::from_le_bytes))
+                .transpose()?,
+        };
+        let heads = (0..instruction_count)
+            .map(|_| Ok((r.byte()?, r.byte()?, u16::from_le_bytes(r.array()?))))
+            .collect::<Result<Vec<_>>>()?;
+        let instructions = heads
+            .into_iter()
+            .map(|(program, accounts, data)| {
+                Ok(CompiledInstruction {
+                    program,
+                    accounts: r.take(usize::from(accounts))?.to_vec(),
+                    data: r.take(usize::from(data))?.to_vec(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let message = Self {
+            version: Version::V1,
+            header,
+            keys,
+            blockhash,
+            instructions,
+            lookups: Vec::new(),
+            config,
+        };
+        message.check()?;
+        message.check_v1()?;
         Ok(message)
     }
 
@@ -237,13 +400,47 @@ impl Message {
         Ok(())
     }
 
+    /// The rules a v1 message adds, checked as the runtime checks them.
+    fn check_v1(&self) -> Result<()> {
+        if self.header.required_signatures > V1_MAX_SIGNATURES {
+            return Err(invalid(format!(
+                "{} signers, more than {V1_MAX_SIGNATURES}",
+                self.header.required_signatures
+            )));
+        }
+        let mut sorted = self.keys.clone();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            return Err(invalid("a key appears twice"));
+        }
+        if let Some(heap) = self.config.heap_size
+            && (heap % 1024 != 0 || !V1_HEAP_RANGE.contains(&heap))
+        {
+            return Err(invalid(format!("heap size {heap}")));
+        }
+        let keys = self.keys.len();
+        for ix in &self.instructions {
+            if ix.program == 0 {
+                return Err(invalid("the fee payer cannot be a program"));
+            }
+            if let Some(i) = std::iter::once(&ix.program)
+                .chain(&ix.accounts)
+                .find(|i| usize::from(**i) >= keys)
+            {
+                return Err(invalid(format!("account index {i} is out of range")));
+            }
+        }
+        Ok(())
+    }
+
     pub fn fee_payer(&self) -> &Pubkey {
         // `check` guarantees at least one signer key.
         &self.keys[0]
     }
 
     /// The instructions with every account resolved; `tables` are the
-    /// message's lookup tables in its own order.
+    /// message's lookup tables in its own order. A v1 message's config comes
+    /// first, as [`TransactionConfig::budget`] instructions.
     pub fn instructions(&self, tables: &[Table]) -> Result<Vec<Instruction>> {
         if tables.len() != self.lookups.len()
             || tables
@@ -302,19 +499,29 @@ impl Message {
                 .copied()
                 .ok_or_else(|| invalid(format!("account index {index} is out of range")))
         };
-        self.instructions
-            .iter()
-            .map(|ix| {
-                // A program is always a static key, never a table entry.
-                let program_id = *self.keys.get(usize::from(ix.program)).ok_or_else(|| {
-                    invalid(format!("program index {} is not static", ix.program))
-                })?;
-                Ok(Instruction {
-                    program_id,
-                    accounts: ix.accounts.iter().map(|i| at(*i)).collect::<Result<_>>()?,
-                    data: ix.data.clone(),
-                })
+        let resolved = self.instructions.iter().map(|ix| {
+            // A program is always a static key, never a table entry.
+            let program_id = *self
+                .keys
+                .get(usize::from(ix.program))
+                .ok_or_else(|| invalid(format!("program index {} is not static", ix.program)))?;
+            Ok(Instruction {
+                program_id,
+                accounts: ix.accounts.iter().map(|i| at(*i)).collect::<Result<_>>()?,
+                data: ix.data.clone(),
             })
+        });
+        // v1 takes its budget from the config only; budget instructions in
+        // its body are inert, and staged they would override the config.
+        let budget = compute_budget_program();
+        let inert = |ix: &Result<Instruction>| {
+            self.version == Version::V1 && ix.as_ref().is_ok_and(|ix| ix.program_id == budget)
+        };
+        self.config
+            .budget()
+            .into_iter()
+            .map(Ok)
+            .chain(resolved.filter(|ix| !inert(ix)))
             .collect()
     }
 
@@ -398,6 +605,10 @@ fn base64<S: Serializer>(data: &[u8], s: S) -> std::result::Result<S::Ok, S::Err
     s.serialize_str(&STANDARD.encode(data))
 }
 
+fn compute_budget_program() -> Pubkey {
+    COMPUTE_BUDGET_PROGRAM.parse().expect("a valid program id")
+}
+
 fn invalid(why: impl Into<String>) -> Error {
     err("svm_tx_invalid", why)
 }
@@ -472,6 +683,15 @@ mod tests {
     const ALT_DATA: &str = "AQAAAP//////////gLLmDgAAAAAAAX6MCIdgv94d3c8ywX8gm4JC7lKq8TH6zYjQ6ixtCwbyAAAG3fbh12Whk9mbdspWIi2TVkPFodQzb3StYwoq/v8AqT1uRy5npG6mtL0Lq539NeK0xy8dbVnC6rlclCVzrSLxuHDhLdN5iRVh0un6jyZDGDTrc28vJPwqKk3/H9XcpN/yy7m3YO3bGFcGMDBjrTPXtXKW6gLU4DNeMc6vpMxC3Q0HUagoLaYTBf4pnDe5mOWEcdsRNQNzEPi+EEWmCvbu";
     /// A legacy SOL transfer of 5000 lamports.
     const LEGACY_TX: &str = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAEDfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvJgMsIAx69aJ1pvSkwvlA+0xOMlKUBTxFz86JmshpNl5wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8BAgIAAQwCAAAAiBMAAAAAAAA=";
+
+    /// A v1 transfer plus a memo, unsigned, with every config value set:
+    /// signers PAYER and read-only USER; read-only System, Memo and one
+    /// account. Generated by the host's v1 compiler.
+    const V1_TX: &str = "gQIBAx8AAAAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwIGfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvJgMsIAx69aJ1pvSkwvlA+0xOMlKUBTxFz86JmshpNl5z1uRy5npG6mtL0Lq539NeK0xy8dbVnC6rlclCVzrSLxAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFSlNamSkhBk0k6HFg2jh8fDW13bySu4HkH6hAQQVEjbhw4S3TeYkVYdLp+o8mQxg063NvLyT8KipN/x/V3KTfUMMAAAAAAAAwVwUAAAAQAAAAAQADAgwABAINAAACAgAAAIgTAAAAAAAAAQVhb21pLXYxLWNoZWNrAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    /// The same transaction signed: 64 bytes of 0xaa, then 64 of 0xbb.
+    const V1_TX_SIGNED: &str = "gQIBAx8AAAAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwIGfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvJgMsIAx69aJ1pvSkwvlA+0xOMlKUBTxFz86JmshpNl5z1uRy5npG6mtL0Lq539NeK0xy8dbVnC6rlclCVzrSLxAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFSlNamSkhBk0k6HFg2jh8fDW13bySu4HkH6hAQQVEjbhw4S3TeYkVYdLp+o8mQxg063NvLyT8KipN/x/V3KTfUMMAAAAAAAAwVwUAAAAQAAAAAQADAgwABAINAAACAgAAAIgTAAAAAAAAAQVhb21pLXYxLWNoZWNrqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqru7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7s=";
+    /// A v1 SOL transfer of 5000 lamports with no config.
+    const V1_MINIMAL_TX: &str = "gQEAAQAAAAAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHwEDfowIh2C/3h3dzzLBfyCbgkLuUqrxMfrNiNDqLG0LBvJgMsIAx69aJ1pvSkwvlA+0xOMlKUBTxFz86JmshpNl5wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgIMAAABAgAAAIgTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
 
     const PAYER: &str = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
     const USER: &str = "7UX2i7SucgLMQcfZ75s3VXmZZY4YRUyJN9X1RgfMoDUi";
@@ -587,15 +807,163 @@ mod tests {
         // Two signatures for one required signer.
         let two = [&[2][..], &[0; 64], &bytes[1..]].concat();
         assert_eq!(code(&two), "svm_tx_invalid");
-        // Message version 1.
+        // A v1 message inside a legacy or v0 envelope.
         let mut v1 = bytes.clone();
         v1[65] = 0x81;
         assert_eq!(code(&v1), "svm_tx_invalid");
-        // A non-canonical compact length (0x81 0x00 for 1).
-        let padded = [&[0x81, 0x00][..], &bytes[1..]].concat();
+        // An unknown transaction version.
+        assert_eq!(code(&[&[0x82][..], &bytes[1..]].concat()), "svm_tx_invalid");
+        // A non-canonical compact key count (0x84 0x00 for 4).
+        let padded = [&bytes[..69], &[0x84, 0x00], &bytes[70..]].concat();
         assert_eq!(code(&padded), "svm_tx_invalid");
         // More than a packet.
         assert_eq!(code(&vec![0; PACKET_SIZE + 1]), "svm_tx_invalid");
+    }
+
+    #[test]
+    fn a_v1_transaction_decodes_its_config_and_instructions() {
+        let tx = Transaction::from_base64(V1_TX).unwrap();
+        assert!(tx.is_unsigned());
+        assert_eq!(tx.signatures.len(), 2);
+        let message = &tx.message;
+        assert_eq!(message.version, Version::V1);
+        assert_eq!(message.fee_payer(), &key(PAYER));
+        assert!(message.lookups.is_empty());
+        assert_eq!(serde_json::to_value(message.version).unwrap(), "v1");
+        assert_eq!(
+            message.config,
+            TransactionConfig {
+                priority_fee: Some(50_000),
+                compute_unit_limit: Some(350_000),
+                loaded_accounts_data_size_limit: Some(1 << 20),
+                heap_size: Some(64 * 1024),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(message.config).unwrap()["computeUnitLimit"],
+            350_000
+        );
+
+        // No tables, so nothing is read. The config comes back as compute
+        // budget instructions: limit, price (50_000 lamports over 350_000
+        // units, rounded up), heap frame, loaded data size.
+        let ixs = ready(message.resolve(&svm("mainnet-beta"))).unwrap();
+        assert_eq!(ixs.len(), 6);
+        let budget: Vec<_> = ixs[..4].iter().map(|ix| ix.data.clone()).collect();
+        assert!(
+            ixs[..4].iter().all(|ix| {
+                ix.program_id == key(COMPUTE_BUDGET_PROGRAM) && ix.accounts.is_empty()
+            })
+        );
+        assert_eq!(
+            budget,
+            [
+                [&[2][..], &350_000u32.to_le_bytes()].concat(),
+                [&[3][..], &142_858u64.to_le_bytes()].concat(),
+                [&[1][..], &(64 * 1024u32).to_le_bytes()].concat(),
+                [&[4][..], &(1u32 << 20).to_le_bytes()].concat(),
+            ]
+        );
+        let ixs = &ixs[4..];
+        assert_eq!(ixs[0].program_id, key("11111111111111111111111111111111"));
+        assert_eq!(
+            ixs[0].accounts,
+            [
+                meta(PAYER, true, true),
+                meta("58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2", false, true),
+            ]
+        );
+        assert_eq!(ixs[0].data[..4], [2, 0, 0, 0]);
+        assert_eq!(
+            ixs[1].program_id,
+            key("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr")
+        );
+        assert_eq!(
+            ixs[1].accounts,
+            [
+                meta(USER, true, false),
+                meta("DQyrAcCrDXQ7NeoqGgDCZwBvWDcYmFCjSb9JtteuvPpz", false, false),
+            ]
+        );
+        assert_eq!(ixs[1].data, b"aomi-v1-check");
+
+        let signed = Transaction::from_base64(V1_TX_SIGNED).unwrap();
+        assert!(!signed.is_unsigned());
+        assert_eq!(signed.signatures, [[0xaa; 64], [0xbb; 64]]);
+        assert_eq!(signed.message, tx.message);
+    }
+
+    #[test]
+    fn a_v1_body_budget_instruction_is_dropped() {
+        // Make the memo's program the compute budget program: the runtime
+        // ignores it in v1, so only the config's budget and the transfer stay.
+        let mut message = Transaction::from_base64(V1_TX).unwrap().message;
+        message.keys[4] = key(COMPUTE_BUDGET_PROGRAM);
+        let ixs = message.instructions(&[]).unwrap();
+        assert_eq!(ixs.len(), 5);
+        assert_eq!(ixs[4].program_id, key("11111111111111111111111111111111"));
+    }
+
+    #[test]
+    fn a_fee_without_a_unit_limit_is_not_priced() {
+        let config = TransactionConfig {
+            priority_fee: Some(5_000),
+            ..TransactionConfig::default()
+        };
+        assert!(config.budget().is_empty());
+        assert!(TransactionConfig::default().budget().is_empty());
+    }
+
+    #[test]
+    fn a_minimal_v1_transfer_has_an_empty_config() {
+        let tx = Transaction::from_base64(V1_MINIMAL_TX).unwrap();
+        assert_eq!(tx.message.version, Version::V1);
+        assert_eq!(tx.message.config, TransactionConfig::default());
+        let ixs = ready(tx.message.resolve(&svm("mainnet-beta"))).unwrap();
+        assert_eq!(
+            ixs[0].accounts,
+            [meta(PAYER, true, true), meta(USER, false, true)]
+        );
+    }
+
+    #[test]
+    fn malformed_v1_transactions_are_refused() {
+        // Offsets: header 1..4, mask 4..8, counts 40 and 41, keys 42..234,
+        // config 234..254 (heap 250..254), instruction headers 254..262,
+        // first instruction's accounts at 262.
+        let bytes = STANDARD.decode(V1_TX).unwrap();
+        let code = |b: &[u8]| Transaction::decode(b).unwrap_err().code;
+        let with = |at: usize, value: &[u8]| {
+            let mut b = bytes.clone();
+            b[at..at + value.len()].copy_from_slice(value);
+            b
+        };
+        for cut in [1, 4, 41, 100, 250, 262, bytes.len() - 64, bytes.len() - 1] {
+            assert_eq!(code(&bytes[..cut]), "svm_tx_invalid", "cut at {cut}");
+        }
+        assert_eq!(code(&[&bytes[..], &[0]].concat()), "svm_tx_invalid");
+        // An unknown config bit, and half of the priority fee's two bits.
+        assert_eq!(code(&with(4, &[0x3f])), "svm_tx_invalid");
+        assert_eq!(code(&with(4, &[0x1d])), "svm_tx_invalid");
+        // More than 12 signers, 64 instructions or 64 keys.
+        assert_eq!(code(&with(1, &[13])), "svm_tx_invalid");
+        assert_eq!(code(&with(40, &[65])), "svm_tx_invalid");
+        assert_eq!(code(&with(41, &[65])), "svm_tx_invalid");
+        // A repeated key.
+        assert_eq!(code(&with(74, &bytes[42..74])), "svm_tx_invalid");
+        // A heap size off a 1 KiB boundary, and one past 256 KiB.
+        assert_eq!(code(&with(250, &[1])), "svm_tx_invalid");
+        assert_eq!(
+            code(&with(250, &(257 * 1024u32).to_le_bytes())),
+            "svm_tx_invalid"
+        );
+        // The fee payer as a program, and an account index past the keys.
+        assert_eq!(code(&with(254, &[0])), "svm_tx_invalid");
+        assert_eq!(code(&with(262, &[6])), "svm_tx_invalid");
+        // More than 4096 bytes.
+        let mut big = vec![0; V1_MAX_SIZE + 1];
+        big[0] = V1_PREFIX;
+        assert_eq!(code(&big), "svm_tx_invalid");
     }
 
     #[test]

@@ -131,9 +131,64 @@ impl Svm {
     pub async fn transaction(&self, signature: &str) -> Result<Value> {
         self.read(
             "getTransaction",
-            json!([signature, { "encoding": "json", "maxSupportedTransactionVersion": 0 }]),
+            json!([signature, { "encoding": "json", "maxSupportedTransactionVersion": 1 }]),
         )
         .await
+    }
+
+    /// `getTransaction` with `encoding: "base64"` and `maxSupportedTransactionVersion: 1`.
+    pub async fn transaction_base64(&self, signature: &str) -> Result<Value> {
+        self.read(
+            "getTransaction",
+            json!([signature, { "encoding": "base64", "maxSupportedTransactionVersion": 1 }]),
+        )
+        .await
+    }
+
+    /// `getMultipleAccounts`, data base64-encoded.
+    pub async fn multiple_accounts(&self, addresses: &[&str]) -> Result<Value> {
+        self.read(
+            "getMultipleAccounts",
+            json!([addresses, { "encoding": "base64" }]),
+        )
+        .await
+    }
+
+    /// `getTokenLargestAccounts` for a mint address.
+    pub async fn token_largest_accounts(&self, mint: &str) -> Result<Value> {
+        self.read("getTokenLargestAccounts", json!([mint])).await
+    }
+
+    /// `getTokenSupply` for a mint address.
+    pub async fn token_supply(&self, mint: &str) -> Result<Value> {
+        self.read("getTokenSupply", json!([mint])).await
+    }
+
+    /// `getSlot` at latest state.
+    pub async fn slot(&self) -> Result<u64> {
+        let slot = self.read("getSlot", json!([])).await?;
+        slot.as_u64()
+            .ok_or_else(|| crate::err("svm_read_invalid", format!("slot {slot}")))
+    }
+
+    /// `getBlock` with caller-supplied config (`encoding`,
+    /// `transactionDetails`, `rewards`, `commitment`);
+    /// `maxSupportedTransactionVersion` is set to 1. A reply over 1 MiB is
+    /// refused, and a full mainnet block is several, so ask for
+    /// `"transactionDetails": "signatures"` and `"rewards": false` and read
+    /// the transactions you need one by one.
+    pub async fn block(&self, slot: u64, mut config: Value) -> Result<Value> {
+        config["maxSupportedTransactionVersion"] = json!(1);
+        self.read("getBlock", json!([slot, config])).await
+    }
+
+    /// `getProgramAccounts` with caller-supplied config (`encoding`, `filters`,
+    /// `dataSlice`). The host wants one to four filters, at least one of
+    /// them `memcmp` (a `dataSize` alone matches every account of that
+    /// size); a reply over 1 MiB is refused, so add `dataSlice` when you can.
+    pub async fn program_accounts(&self, program_id: &str, config: Value) -> Result<Value> {
+        self.read("getProgramAccounts", json!([program_id, config]))
+            .await
     }
 }
 
@@ -166,6 +221,35 @@ mod tests {
             ready(svm("devnet").account(key)).unwrap(),
             json!({ "value": null })
         );
+        fake::done();
+    }
+
+    #[test]
+    fn svm_reads_ask_for_v1_transactions() {
+        let sig = "5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW";
+        let cluster = svm("mainnet-beta");
+        fake::svm(
+            "mainnet-beta",
+            "getTransaction",
+            json!([sig, { "encoding": "base64", "maxSupportedTransactionVersion": 1 }]),
+            json!(null),
+        );
+        ready(cluster.transaction_base64(sig)).unwrap();
+        // The caller's block config keeps its keys and gains the version.
+        fake::svm(
+            "mainnet-beta",
+            "getBlock",
+            json!([7, {
+                "transactionDetails": "signatures",
+                "rewards": false,
+                "maxSupportedTransactionVersion": 1
+            }]),
+            json!({ "signatures": [] }),
+        );
+        let config = json!({ "transactionDetails": "signatures", "rewards": false });
+        ready(cluster.block(7, config)).unwrap();
+        fake::svm("mainnet-beta", "getSlot", json!([]), json!(300_000_000));
+        assert_eq!(ready(cluster.slot()).unwrap(), 300_000_000);
         fake::done();
     }
 }
