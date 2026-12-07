@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@1.0.0`** (major 1). The host serves the versions in
+Current version: **`aomi:package@1.1.0`** (major 1). The host serves the versions in
 `aomi_sandbox::SERVED`.
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@1.0.0`. Two exports: `describe()` (at publish and load only) and
+1. One world, `aomi:package@1.1.0`. Two exports: `describe()` (at publish and load only) and
    `call-tool(name, args, ctx)`.
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute

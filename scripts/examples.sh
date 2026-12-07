@@ -48,10 +48,10 @@ cargo build --locked --release --target wasm32-wasip2 "${crates[@]}" -p hello-re
 # a text-only package).
 sdk="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/Cargo.toml | head -1)"
 declare -A expected=(
-  [evm-lend]="[\"^1.0\",[\"aomi:package/chain@1.0.0\",\"aomi:package/types@1.0.0\"],\"$sdk\"]"
-  [solana-stake]="[\"^1.0\",[\"aomi:package/chain@1.0.0\",\"aomi:package/types@1.0.0\"],\"$sdk\"]"
+  [evm-lend]="[\"^1.0\",[\"aomi:package/chain@1.1.0\",\"aomi:package/types@1.1.0\"],\"$sdk\"]"
+  [solana-stake]="[\"^1.0\",[\"aomi:package/chain@1.1.0\",\"aomi:package/types@1.1.0\"],\"$sdk\"]"
   [savings-guide]='["^1.0",[],null]'
-  [hello-reader]="[\"^1.0\",[\"aomi:package/types@1.0.0\"],\"$sdk\"]"
+  [hello-reader]="[\"^1.0\",[\"aomi:package/types@1.1.0\"],\"$sdk\"]"
 )
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
