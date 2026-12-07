@@ -271,7 +271,9 @@ interface chain {
   evm-read: func(chain-id: u64, at: view, method: string, params: json) -> result<read-reply, host-error>;
 
   /// One read-only Solana JSON-RPC method at latest state. Allowed: getAccountInfo,
-  /// getBalance, getTokenAccountsByOwner, getSignaturesForAddress, getTransaction.
+  /// getMultipleAccounts, getBalance, getTokenAccountsByOwner,
+  /// getSignaturesForAddress, getTransaction, getTokenLargestAccounts,
+  /// getTokenSupply, getSlot, getBlock, getProgramAccounts.
   /// Host checks method and cluster; same limits as `evm-read`.
   svm-read: func(cluster: string, method: string, params: json) -> result<read-reply, host-error>;
 }

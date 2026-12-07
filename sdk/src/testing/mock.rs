@@ -54,13 +54,18 @@ const EVM_BLOCK_PARAM: [&str; 4] = [
     "eth_getCode",
 ];
 const EVM_NOT_STAGED: [&str; 2] = ["eth_getTransactionReceipt", "eth_getTransactionByHash"];
-const SVM_METHODS: [&str; 6] = [
+const SVM_METHODS: [&str; 11] = [
     "getMultipleAccounts",
     "getAccountInfo",
     "getBalance",
     "getTokenAccountsByOwner",
     "getSignaturesForAddress",
     "getTransaction",
+    "getTokenLargestAccounts",
+    "getTokenSupply",
+    "getSlot",
+    "getBlock",
+    "getProgramAccounts",
 ];
 
 /// The part of `aomi.toml` the sandbox enforces per call.
