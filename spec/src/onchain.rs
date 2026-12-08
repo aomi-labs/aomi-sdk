@@ -1062,12 +1062,14 @@ impl Deployment {
                         ));
                     }
                     for arg in placeholders(title)? {
-                        let slot = found
-                            .slot(arg)
-                            .filter(|slot| slot.path.is_empty())
-                            .ok_or_else(|| {
-                                format!("title {name}: {{{arg}}} must name a top-level argument")
-                            })?;
+                        let slot = found.slot(arg).ok_or_else(|| {
+                            format!("title {name}: {{{arg}}} is not one of its arguments")
+                        })?;
+                        if !slot.path.is_empty() {
+                            return Err(format!(
+                                "title {name}: {{{arg}}} must name a top-level argument"
+                            ));
+                        }
                         if !matches!(
                             slot.kind,
                             Kind::Evm(DynSolType::Address) | Kind::Svm { pubkey: true }

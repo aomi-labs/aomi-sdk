@@ -1356,7 +1356,7 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
         ),
         (
             format!("{toml}\n[onchain.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
-            "wallet and nonzero are reserved",
+            "nonzero is reserved",
         ),
     ] {
         std::fs::write(package.path().join("aomi.toml"), invalid).unwrap();
