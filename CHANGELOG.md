@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- EVM `[onchain]` checks accept lists such as `mode = [1, 2]`, tuple fields
+  such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also
+  matches a left-padded `bytes32` recipient. `warn.<fn>` reports mismatches
+  without blocking. Solana keeps its existing scalar `"$wallet"` and
+  `token_owner` checks. Existing compiled single-value blocking checks
+  keep their serialized form.
+
 ### Fixed
 
 - `aomi build tool add` (`aomi-build-core`) and `aomi-openapi` wrote

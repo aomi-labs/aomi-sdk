@@ -218,6 +218,9 @@ impl PackageManifest {
                 "[onchain.{label}] the label must be [a-z0-9-] and not wallet"
             )));
         }
+        if onchain.contains_key("nonzero") {
+            return Err(self::invalid("[onchain.nonzero] nonzero is reserved"));
+        }
         let mut json = serde_json::to_value(&value).map_err(|e| self::invalid(e.to_string()))?;
         // D19: without `chains`, a package's chains are its `[onchain]`
         // address keys, in the release row's manifest too.

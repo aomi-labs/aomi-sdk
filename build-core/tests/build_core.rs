@@ -1220,3 +1220,113 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     let (report, _) = core(&["doctor", path(dir.path())]);
     assert_eq!(report, json!({"ok": true, "findings": []}));
 }
+
+#[test]
+fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
+    use alloy_dyn_abi::{DynSolType, JsonAbiExt, Specifier};
+    use aomi_spec::guards::package::TableAction;
+
+    const ROUTER: &str = "0x111111125421cA6dc452d289314280a0f8842A65";
+    const WALLET: &str = "0x2222222222222222222222222222222222222222";
+    const FACTORY: &str = "0x420DD381b31aEf6683db6B902084cB0FFECe40Da";
+    const OTHER_FACTORY: &str = "0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A";
+    let abi = json!([{
+        "type": "function", "name": "swap", "stateMutability": "payable", "outputs": [],
+        "inputs": [
+            { "name": "desc", "type": "tuple", "components": [
+                { "name": "dstReceiver", "type": "address" },
+                { "name": "minReturnAmount", "type": "uint256" }
+            ] },
+            { "name": "mode", "type": "uint8" },
+            { "name": "routes", "type": "tuple[]", "internalType": "struct Router.Route[]", "components": [
+                { "name": "factory", "type": "address" }
+            ] }
+        ]
+    }]);
+    let toml = format!(
+        r#"{}
+[onchain.router]
+address = {{ base = "{ROUTER}" }}
+write = ["swap"]
+
+[onchain.router.check]
+swap = {{ "desc.dstReceiver" = "$wallet", mode = [1, 2], "routes.factory" = ["{FACTORY}", "{OTHER_FACTORY}"] }}
+
+[onchain.router.warn]
+swap = {{ "desc.minReturnAmount" = "$nonzero" }}
+"#,
+        hello()
+    );
+    let package = folder(&toml);
+    std::fs::create_dir(package.path().join("abi")).unwrap();
+    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
+    let bundle = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let guards = bundle.guards("p8demo").unwrap().unwrap();
+    let row = &guards.writes[0];
+    let function = row.function.as_ref().unwrap();
+    let checks = row.checks.as_ref().unwrap();
+    let minimum = &checks[3];
+    assert_eq!(minimum.name(function), "desc.minReturnAmount");
+    assert_eq!(minimum.action, TableAction::Warn);
+
+    let args = DynSolType::Tuple(
+        function
+            .inputs
+            .iter()
+            .map(|p| p.resolve().unwrap())
+            .collect(),
+    );
+    let wallet = WALLET.parse().unwrap();
+    let broken = |input: &str| {
+        let encoded = args.coerce_str(input).unwrap().abi_encode_params();
+        let values = function.abi_decode_input(&encoded).unwrap();
+        checks
+            .iter()
+            .filter(|check| !check.holds(&values, Some(wallet)))
+            .map(|check| check.name(function))
+            .collect::<Vec<_>>()
+    };
+    assert!(broken(&format!("(({WALLET},1),2,[({FACTORY}),({OTHER_FACTORY})])")).is_empty());
+    assert_eq!(
+        broken(&format!("(({FACTORY},0),3,[({FACTORY}),({WALLET})])")),
+        [
+            "desc.dstReceiver",
+            "mode",
+            "routes.factory",
+            "desc.minReturnAmount"
+        ]
+    );
+
+    for (invalid, message) in [
+        (
+            toml.replace("mode = [1, 2]", r#"mode = ["nope"]"#),
+            r#""nope" is not a uint8"#,
+        ),
+        (
+            toml.replace("mode = [1, 2]", "mode = []"),
+            "an empty list allows nothing",
+        ),
+        (
+            toml.replace("desc.minReturnAmount", "desc"),
+            "$nonzero needs a scalar",
+        ),
+        (
+            toml.replace("desc.minReturnAmount", "routes"),
+            "$nonzero needs a scalar",
+        ),
+        (
+            format!("{toml}\n[onchain.router.title]\nswap = \"Swap {{desc.dstReceiver}}\""),
+            "must name a top-level argument",
+        ),
+        (
+            format!("{toml}\n[onchain.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
+            "nonzero is reserved",
+        ),
+    ] {
+        std::fs::write(package.path().join("aomi.toml"), invalid).unwrap();
+        let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
+            panic!("expected {message}");
+        };
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+}

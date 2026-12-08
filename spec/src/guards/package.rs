@@ -100,6 +100,12 @@ pub enum TableAction {
     Warn,
 }
 
+impl TableAction {
+    pub fn is_block(&self) -> bool {
+        *self == Self::Block
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvmGuard {

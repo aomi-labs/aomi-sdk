@@ -1,5 +1,10 @@
 //! EVM rows: each bound to an exact chain, deployment and selector.
+use alloy_dyn_abi::{DynSolType, DynSolValue, Specifier};
+use alloy_json_abi::{Function, Param};
+use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
+
+use super::package::TableAction;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,13 +32,180 @@ pub struct SupportedAction {
     pub verify: Option<String>,
 }
 
-/// One argument a write checks: `"$wallet"` (the signer) or an exact value
-/// of the argument's type; on an array, every item.
+/// One argument a write checks. `expect` lists what it may be, and the
+/// check holds when the value is any one of them: `"$wallet"` (the signer;
+/// on a `bytes32` the signer left-padded), `"$nonzero"`, or an exact value
+/// of the checked type. `path` walks into tuple fields by position. An
+/// array, at the argument or along the path, means every item. A broken
+/// `Block` check refuses the call; a broken `Warn` check warns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArgCheck {
     pub arg: usize,
-    pub expect: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<usize>,
+    #[serde(with = "one_or_many")]
+    pub expect: Vec<String>,
+    #[serde(default, skip_serializing_if = "TableAction::is_block")]
+    pub action: TableAction,
+}
+
+impl ArgCheck {
+    pub const WALLET: &'static str = "$wallet";
+    pub const NONZERO: &'static str = "$nonzero";
+
+    /// The checked parameter in `function`, `path` followed.
+    pub fn parameter<'f>(&self, function: &'f Function) -> Option<&'f Param> {
+        let mut param = function.inputs.get(self.arg)?;
+        for field in &self.path {
+            param = param.components.get(*field)?;
+        }
+        Some(param)
+    }
+
+    /// The checked value's name, dotted through tuple fields: `desc.dstReceiver`.
+    pub fn name(&self, function: &Function) -> String {
+        let Some(mut param) = function.inputs.get(self.arg) else {
+            return String::new();
+        };
+        let mut names = vec![param.name.as_str()];
+        for field in &self.path {
+            match param.components.get(*field) {
+                Some(next) => param = next,
+                None => break,
+            }
+            names.push(param.name.as_str());
+        }
+        names.join(".")
+    }
+
+    /// Whether the call's decoded arguments meet it for `wallet`. A path
+    /// the value does not have fails; an empty array holds.
+    pub fn holds(&self, values: &[DynSolValue], wallet: Option<Address>) -> bool {
+        values
+            .get(self.arg)
+            .is_some_and(|value| self.holds_value(value, &self.path, wallet))
+    }
+
+    fn holds_value(&self, value: &DynSolValue, path: &[usize], wallet: Option<Address>) -> bool {
+        match (value, path.split_first()) {
+            (DynSolValue::Array(items) | DynSolValue::FixedArray(items), _) => items
+                .iter()
+                .all(|item| self.holds_value(item, path, wallet)),
+            (_, Some((field, rest))) => value
+                .as_fixed_seq()
+                .and_then(|fields| fields.get(*field))
+                .is_some_and(|field| self.holds_value(field, rest, wallet)),
+            (leaf, None) => self.accepts(leaf, wallet),
+        }
+    }
+
+    fn accepts(&self, leaf: &DynSolValue, wallet: Option<Address>) -> bool {
+        self.expect.iter().any(|expect| match expect.as_str() {
+            Self::WALLET => wallet.is_some_and(|wallet| match leaf {
+                DynSolValue::Address(address) => *address == wallet,
+                DynSolValue::FixedBytes(word, 32) => *word == wallet.into_word(),
+                _ => false,
+            }),
+            Self::NONZERO => is_nonzero(leaf),
+            exact => leaf
+                .as_type()
+                .and_then(|ty| ty.coerce_str(exact).ok())
+                .is_some_and(|value| value == *leaf),
+        })
+    }
+
+    /// What it wants, in words: `the wallet`, `nonzero`, `0 or the wallet`.
+    pub fn wanted(&self) -> String {
+        let words: Vec<_> = self
+            .expect
+            .iter()
+            .map(|expect| match expect.as_str() {
+                Self::WALLET => "the wallet",
+                Self::NONZERO => "nonzero",
+                exact => exact,
+            })
+            .collect();
+        words.join(" or ")
+    }
+
+    /// The checks a row's checks meet: something expected, nothing but
+    /// `$wallet` and `$nonzero` as a reference, and with the row's function
+    /// a parameter at `arg` and `path`, each exact value one of its type.
+    fn check(&self, function: Option<&Function>) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.expect.is_empty(), "guard_check_expects_nothing");
+        let Some(function) = function else {
+            return Ok(());
+        };
+        let param = self.parameter(function);
+        let ty = param
+            .and_then(|param| param.resolve().ok())
+            .ok_or_else(|| anyhow::anyhow!("guard_check_argument_unknown"))?;
+        let mut item = &ty;
+        while let DynSolType::Array(inner) | DynSolType::FixedArray(inner, _) = item {
+            item = inner;
+        }
+        for expect in &self.expect {
+            match expect.as_str() {
+                Self::WALLET => anyhow::ensure!(
+                    matches!(item, DynSolType::Address | DynSolType::FixedBytes(32)),
+                    "guard_check_wallet_not_address"
+                ),
+                Self::NONZERO => anyhow::ensure!(
+                    !matches!(item, DynSolType::Tuple(_) | DynSolType::CustomStruct { .. }),
+                    "guard_check_nonzero_on_tuple"
+                ),
+                exact => {
+                    anyhow::ensure!(!exact.starts_with('$'), "guard_check_reference_unknown");
+                    anyhow::ensure!(item.coerce_str(exact).is_ok(), "guard_check_value_invalid");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_nonzero(value: &DynSolValue) -> bool {
+    match value {
+        DynSolValue::Address(address) => !address.is_zero(),
+        DynSolValue::Bool(flag) => *flag,
+        DynSolValue::Int(n, _) => !n.is_zero(),
+        DynSolValue::Uint(n, _) => !n.is_zero(),
+        DynSolValue::FixedBytes(word, _) => !word.is_zero(),
+        DynSolValue::Function(function) => !function.is_zero(),
+        DynSolValue::Bytes(bytes) => !bytes.is_empty(),
+        DynSolValue::String(text) => !text.is_empty(),
+        _ => false,
+    }
+}
+
+/// One expected value serialized as a string, several as a list, so rows
+/// with one keep their bytes.
+mod one_or_many {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+
+    pub fn serialize<S: Serializer>(values: &[String], serializer: S) -> Result<S::Ok, S::Error> {
+        match values {
+            [one] => one.serialize(serializer),
+            many => many.serialize(serializer),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<String>, D::Error> {
+        Ok(match OneOrMany::deserialize(deserializer)? {
+            OneOrMany::One(one) => vec![one],
+            OneOrMany::Many(many) => many,
+        })
+    }
 }
 
 impl SupportedAction {
@@ -59,6 +231,9 @@ impl SupportedAction {
                     hash.parse::<alloy_primitives::B256>()? != alloy_primitives::B256::ZERO,
                     "guard_deployment_code_hash_invalid"
                 );
+            }
+            for check in action.checks.iter().flatten() {
+                check.check(action.function.as_ref())?;
             }
             if let Some(function) = &action.function {
                 anyhow::ensure!(
@@ -120,4 +295,55 @@ impl SupportedAction {
 pub struct DeploymentDescriptors {
     pub version: String,
     pub actions: Vec<SupportedAction>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wallet_check_reads_a_bytes32_recipient_and_old_rows_still_parse() {
+        let check: ArgCheck = serde_json::from_value(serde_json::json!({
+            "arg": 0, "expect": "$wallet"
+        }))
+        .unwrap();
+        assert_eq!(check.expect, [ArgCheck::WALLET]);
+        assert_eq!(check.action, TableAction::Block);
+        assert_eq!(
+            serde_json::to_string(&check).unwrap(),
+            r#"{"arg":0,"expect":"$wallet"}"#
+        );
+        let wallet: Address = "0x2222222222222222222222222222222222222222"
+            .parse()
+            .unwrap();
+        let padded = DynSolValue::FixedBytes(wallet.into_word(), 32);
+        assert!(check.holds(&[padded], Some(wallet)));
+        let other = DynSolValue::FixedBytes(Address::ZERO.into_word(), 32);
+        assert!(!check.holds(&[other], Some(wallet)));
+        assert!(!check.holds(&[], Some(wallet)), "a missing argument fails");
+    }
+
+    #[test]
+    fn nonzero_checks_functions_and_rejects_tuple_leaves() {
+        let check = ArgCheck {
+            arg: 0,
+            path: Vec::new(),
+            expect: vec![ArgCheck::NONZERO.into()],
+            action: TableAction::Block,
+        };
+        let function = Function::parse("f(function)").unwrap();
+        check.check(Some(&function)).unwrap();
+        let function = DynSolValue::Function(alloy_primitives::Function::ZERO);
+        assert!(!check.holds(&[function], None));
+        let function = DynSolValue::Function(alloy_primitives::Function::from([1; 24]));
+        assert!(check.holds(&[function], None));
+
+        for signature in ["f((uint256))", "f((uint256)[])"] {
+            let function = Function::parse(signature).unwrap();
+            assert_eq!(
+                check.check(Some(&function)).unwrap_err().to_string(),
+                "guard_check_nonzero_on_tuple"
+            );
+        }
+    }
 }

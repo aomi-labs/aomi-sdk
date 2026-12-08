@@ -13,7 +13,6 @@ default = ["release"]
 # release check, which loads the component in the sandbox runtime.
 release = [
     "aomi-sandbox/runtime",
-    "dep:alloy-dyn-abi",
     "dep:aomi-idl",
     "dep:roxmltree",
     "dep:schemars",
@@ -24,6 +23,7 @@ release = [
 
 [dependencies]
 aomi-sandbox = { path = "../sandbox", version = "8.0.0", default-features = false }
+alloy-dyn-abi = { version = "=1.5.7", features = ["eip712"] }
 alloy-json-abi = "=1.5.7"
 alloy-primitives = { version = "=1.5.7", default-features = false, features = ["serde"] }
 anyhow = "1.0"
@@ -35,7 +35,6 @@ serde_json = { workspace = true }
 serde_json_canonicalizer = "0.3.2"
 sha2 = { workspace = true }
 
-alloy-dyn-abi = { version = "=1.5.7", features = ["eip712"], optional = true }
 aomi-idl = { path = "../idl", version = "8.0.0", optional = true }
 roxmltree = { version = "0.21", optional = true }
 schemars = { workspace = true, optional = true }

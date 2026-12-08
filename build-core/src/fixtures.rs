@@ -46,7 +46,7 @@ fn host_checks() -> Value {
     json!({
         "publish": [
             "evaluator deployments compared with Aomi's built-in rows",
-            "[onchain] checks on tokens in Aomi's catalogue (a transfer or approve check there is refused)",
+            "blocking [onchain] checks on transfers and approvals of catalogue tokens",
             "verify coverage: whether builtin/evm|svm/<protocol> covers each verify write",
         ],
         "stage": [
