@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info: { title: demo, version: "1" }
+servers: [{ url: "https://api.demo.test/v1" }]
+paths:
+  /markets/{venue}/prices/{coin}:quote:
+    get:
+      operationId: getPrice
+      summary: Price of one coin
+      parameters:
+        - { name: venue, in: path, required: true, schema: { type: string } }
+        - { name: coin, in: path, required: true, schema: { type: string }, description: Coin id }
+        - { name: days, in: query, required: false, schema: { type: integer, format: int32 } }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /subscriptions/{id}:
+    put:
+      operationId: subscribe
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "204": { description: subscribed }

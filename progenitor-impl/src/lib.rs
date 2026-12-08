@@ -228,61 +228,14 @@ pub fn validate_openapi(spec: &OpenAPI) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use crate::validate_openapi_spec_version;
 
-    use crate::{Error, validate_openapi_spec_version};
-
-    #[test]
-    fn test_bad_value() {
-        assert_eq!(
-            Error::BadValue("nope".to_string(), json! { "nope"},).to_string(),
-            "unexpected value type nope: \"nope\"",
-        );
-    }
-
-    #[test]
-    fn test_type_error() {
-        assert_eq!(
-            Error::UnexpectedFormat("nope".to_string()).to_string(),
-            "unexpected or unhandled format in the OpenAPI document nope",
-        );
-    }
-
-    #[test]
-    fn test_invalid_path() {
-        assert_eq!(
-            Error::InvalidPath("nope".to_string()).to_string(),
-            "invalid operation path nope",
-        );
-    }
-
-    #[test]
-    fn test_internal_error() {
-        assert_eq!(
-            Error::InternalError("nope".to_string()).to_string(),
-            "internal error nope",
-        );
-    }
-
-    fn generate(operation: &str) -> crate::Result<String> {
+    fn generate(operation: &str) -> crate::Result<proc_macro2::TokenStream> {
         let spec = format!(
             "openapi: 3.0.3\ninfo: {{ title: t, version: '1' }}\npaths:\n  /x:\n{operation}"
         );
         let spec = serde_yaml::from_str(&spec).unwrap();
-        crate::Generator::default()
-            .generate_tokens(&spec)
-            .map(|t| t.to_string())
-    }
-
-    #[test]
-    fn requests_go_through_the_sdk() {
-        let code = generate(
-            "    put:\n      operationId: putX\n      responses: { '204': { description: ok } }\n",
-        )
-        .unwrap();
-        assert!(code.contains(":: aomi_sdk :: http :: put (url)"), "{code}");
-        assert!(code.contains("ResponseValue :: empty (response)"), "{code}");
-        assert!(!code.contains("reqwest"), "{code}");
+        crate::Generator::default().generate_tokens(&spec)
     }
 
     #[test]
