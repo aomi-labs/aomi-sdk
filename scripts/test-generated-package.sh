@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$PWD"
 fixture="$repo/openapi/tests/fixtures/prices"
-target="$(realpath -m "${CARGO_TARGET_DIR:-$repo/target}")"
+target="$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)"
 cargo build --locked --target-dir "$target" -p aomi-openapi -p aomi-build-core
 
 project="$(mktemp -d)"
@@ -27,6 +27,12 @@ openapi="$target/debug/aomi-openapi"
 cargo build --offline --manifest-path "$project/Cargo.toml" --target-dir "$target" \
     --release --target wasm32-wasip2 -p prices
 package="$project/packages/prices"
+wasm="$target/wasm32-wasip2/release/prices.wasm"
+"$target/debug/aomi-build-core" check "$package" --wasm "$wasm" | jq -e '
+    .release.tools[] | select(.name == "get_price") |
+    .description == "Price of one coin" and .schema.properties.coin.description == "Coin id" and
+    (.schema.required | sort) == ["coin", "venue"] and (.schema.properties | has("days"))
+'
 cp -r "$fixture/fixtures" "$package/"
-"$target/debug/aomi-build-core" test "$package" --wasm "$target/wasm32-wasip2/release/prices.wasm" \
+"$target/debug/aomi-build-core" test "$package" --wasm "$wasm" \
     | jq -e 'if .passed == 2 and .failed == 0 then . else error(tostring) end'
