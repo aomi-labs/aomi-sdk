@@ -1450,7 +1450,7 @@ impl Slot {
             }
             Expect::Text(text) if text == ArgCheck::NONZERO => {
                 return match item {
-                    Some(DynSolType::Tuple(_)) => {
+                    Some(DynSolType::Tuple(_) | DynSolType::CustomStruct { .. }) => {
                         Err(format!("{text} needs a scalar; name a tuple field"))
                     }
                     Some(_) => Ok(()),

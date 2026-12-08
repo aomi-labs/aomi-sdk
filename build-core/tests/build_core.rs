@@ -1237,7 +1237,7 @@ fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
                 { "name": "minReturnAmount", "type": "uint256" }
             ] },
             { "name": "mode", "type": "uint8" },
-            { "name": "routes", "type": "tuple[]", "components": [
+            { "name": "routes", "type": "tuple[]", "internalType": "struct Router.Route[]", "components": [
                 { "name": "factory", "type": "address" }
             ] }
         ]
@@ -1298,7 +1298,11 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
             DynSolValue::Array(
                 factories
                     .iter()
-                    .map(|f| DynSolValue::Tuple(vec![address(*f)]))
+                    .map(|f| DynSolValue::CustomStruct {
+                        name: "Route".into(),
+                        prop_names: vec!["factory".into()],
+                        tuple: vec![address(*f)],
+                    })
                     .collect(),
             ),
         ];
@@ -1340,6 +1344,10 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
         ),
         (
             toml.replace("desc.minReturnAmount", "desc"),
+            "$nonzero needs a scalar",
+        ),
+        (
+            toml.replace("desc.minReturnAmount", "routes"),
             "$nonzero needs a scalar",
         ),
         (

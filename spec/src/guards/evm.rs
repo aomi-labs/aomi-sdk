@@ -92,7 +92,10 @@ impl ArgCheck {
             (DynSolValue::Array(items) | DynSolValue::FixedArray(items), _) => items
                 .iter()
                 .all(|item| self.holds_value(item, path, wallet)),
-            (DynSolValue::Tuple(fields), Some((field, rest))) => fields
+            (
+                DynSolValue::Tuple(fields) | DynSolValue::CustomStruct { tuple: fields, .. },
+                Some((field, rest)),
+            ) => fields
                 .get(*field)
                 .is_some_and(|field| self.holds_value(field, rest, wallet)),
             (_, Some(_)) => false,
@@ -152,7 +155,7 @@ impl ArgCheck {
                     "guard_check_wallet_not_address"
                 ),
                 Self::NONZERO => anyhow::ensure!(
-                    !matches!(item, DynSolType::Tuple(_)),
+                    !matches!(item, DynSolType::Tuple(_) | DynSolType::CustomStruct { .. }),
                     "guard_check_nonzero_on_tuple"
                 ),
                 exact => {
