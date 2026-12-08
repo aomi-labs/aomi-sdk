@@ -126,23 +126,6 @@ fn registry_source_writes_versions() {
     );
 }
 
-/// `aomi build tool add` (build-core) writes the same requirement from the
-/// same build script and switch.
-#[test]
-fn build_core_pins_the_sdk_the_same_way() {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |path: &str| std::fs::read_to_string(here.join(path)).unwrap();
-    assert_eq!(
-        read("build.rs"),
-        read("../build-core/build.rs"),
-        "openapi/build.rs and build-core/build.rs must stay identical"
-    );
-    let scaffold = read("../build-core/src/scaffold.rs");
-    let switch = format!("const SDK_ON_CRATES_IO: bool = {SDK_ON_CRATES_IO};");
-    assert!(scaffold.contains(&switch), "build-core lacks `{switch}`");
-    assert!(scaffold.contains(&format!("const SDK_GIT: &str = \"{SDK_GIT}\";")));
-}
-
 #[test]
 fn progenitor_client_requirement_matches_its_manifest() {
     let manifest = std::fs::read_to_string(

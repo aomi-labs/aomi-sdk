@@ -6,9 +6,6 @@
 //! release build and `cargo install --git` both have), and the `sha1` cargo
 //! records in `.cargo_vcs_info.json` when it packages a crate. It is empty
 //! when none is known.
-//!
-//! `build-core/build.rs` and `openapi/build.rs` are the same file; a test in
-//! `openapi` keeps them identical.
 
 use std::path::Path;
 use std::process::Command;

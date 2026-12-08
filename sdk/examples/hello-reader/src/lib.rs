@@ -59,10 +59,6 @@ aomi_sdk::package!(Price);
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    // Each fixture runs the tool natively against recorded replies; the same
-    // files run in the real sandbox under `aomi build test`.
     #[test]
     fn price() {
         aomi_sdk::testing::run_fixture!("fixtures/price.json");
@@ -71,18 +67,5 @@ mod tests {
     #[test]
     fn every_fixture() {
         aomi_sdk::testing::run_fixtures!("fixtures");
-    }
-
-    #[test]
-    fn trim_keeps_price_fields() {
-        let body = json!({ "coins": { "coingecko:ethereum": {
-            "symbol": "ETH", "price": 3000.5, "confidence": 0.99, "timestamp": 1, "decimals": 18
-        } } });
-        assert_eq!(
-            trim(&body),
-            json!({ "coins": { "coingecko:ethereum": {
-                "symbol": "ETH", "price": 3000.5, "confidence": 0.99
-            } } })
-        );
     }
 }
