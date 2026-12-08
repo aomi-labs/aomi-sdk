@@ -879,26 +879,27 @@ impl Deployment {
     /// checked one with what it must be, then a Solana instruction's checked
     /// accounts.
     fn write_line(&self, write: &Write) -> String {
-        let rule = |c: &Check| match c.action {
-            TableAction::Block => "=",
-            TableAction::Warn => "should be",
-        };
-        let check = |at: Position| (write.checks.iter()).find(|c| c.at == at && c.path.is_empty());
-        let args: Vec<_> = (write.args.iter().enumerate())
-            .map(|(i, arg)| match check(Position::Arg(i)) {
-                Some(c) => format!("{} {} {}", declared(arg), rule(c), c.expect.words()),
-                None => declared(arg),
-            })
-            .collect();
-        let named = |accounts: bool| -> Vec<String> {
-            (write.checks.iter())
-                .filter(|c| matches!(c.at, Position::Account(_)) == accounts)
-                .filter(|c| accounts || !c.path.is_empty())
-                .map(|c| format!("{} {} {}", c.name, rule(c), c.expect.words()))
-                .collect()
-        };
+        let mut args: Vec<_> = write.args.iter().map(declared).collect();
+        let mut fields = Vec::new();
+        let mut accounts = Vec::new();
+        for check in &write.checks {
+            let operator = if check.action.is_block() {
+                "="
+            } else {
+                "should be"
+            };
+            let constraint = format!(" {operator} {}", check.expect.words());
+            match check.at {
+                Position::Arg(i) if check.path.is_empty() => {
+                    if let Some(arg) = args.get_mut(i) {
+                        arg.push_str(&constraint);
+                    }
+                }
+                Position::Arg(_) => fields.push(format!("{}{constraint}", check.name)),
+                Position::Account(_) => accounts.push(format!("{}{constraint}", check.name)),
+            }
+        }
         let mut line = self.call_line(&write.signature, &args);
-        let (fields, accounts) = (named(false), named(true));
         if !fields.is_empty() {
             line += &format!(" with {}", fields.join(", "));
         }

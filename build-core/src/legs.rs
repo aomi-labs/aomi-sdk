@@ -90,11 +90,10 @@ impl Leg {
         if let Some(rule) = self.rule {
             value["rule"] = rule.into();
         }
-        let warns = self.warns.into_iter().map(|w| format!("warning: {w}"));
         let notes: Vec<String> = self
             .fails
             .into_iter()
-            .chain(warns)
+            .chain(self.warns)
             .chain(self.host)
             .collect();
         if !notes.is_empty() {
@@ -257,7 +256,7 @@ impl Legs<'_> {
         );
         match check.action {
             TableAction::Block => leg.fails.push(note),
-            TableAction::Warn => leg.warns.push(note),
+            TableAction::Warn => leg.warns.push(format!("warning: {note}")),
         }
     }
 

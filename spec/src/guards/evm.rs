@@ -92,13 +92,10 @@ impl ArgCheck {
             (DynSolValue::Array(items) | DynSolValue::FixedArray(items), _) => items
                 .iter()
                 .all(|item| self.holds_value(item, path, wallet)),
-            (
-                DynSolValue::Tuple(fields) | DynSolValue::CustomStruct { tuple: fields, .. },
-                Some((field, rest)),
-            ) => fields
-                .get(*field)
+            (_, Some((field, rest))) => value
+                .as_fixed_seq()
+                .and_then(|fields| fields.get(*field))
                 .is_some_and(|field| self.holds_value(field, rest, wallet)),
-            (_, Some(_)) => false,
             (leaf, None) => self.accepts(leaf, wallet),
         }
     }

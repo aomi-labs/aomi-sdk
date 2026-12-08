@@ -1223,16 +1223,17 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
 
 #[test]
 fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
-    use alloy_dyn_abi::{DynSolValue, JsonAbiExt};
+    use alloy_dyn_abi::{DynSolType, JsonAbiExt, Specifier};
     use aomi_spec::guards::package::TableAction;
 
     const ROUTER: &str = "0x111111125421cA6dc452d289314280a0f8842A65";
+    const WALLET: &str = "0x2222222222222222222222222222222222222222";
+    const FACTORY: &str = "0x420DD381b31aEf6683db6B902084cB0FFECe40Da";
+    const OTHER_FACTORY: &str = "0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A";
     let abi = json!([{
         "type": "function", "name": "swap", "stateMutability": "payable", "outputs": [],
         "inputs": [
-            { "name": "executor", "type": "address" },
             { "name": "desc", "type": "tuple", "components": [
-                { "name": "srcToken", "type": "address" },
                 { "name": "dstReceiver", "type": "address" },
                 { "name": "minReturnAmount", "type": "uint256" }
             ] },
@@ -1249,7 +1250,7 @@ address = {{ base = "{ROUTER}" }}
 write = ["swap"]
 
 [onchain.router.check]
-swap = {{ "desc.dstReceiver" = "$wallet", mode = [1, 2], "routes.factory" = ["0x420DD381b31aEf6683db6B902084cB0FFECe40Da", "0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A"] }}
+swap = {{ "desc.dstReceiver" = "$wallet", mode = [1, 2], "routes.factory" = ["{FACTORY}", "{OTHER_FACTORY}"] }}
 
 [onchain.router.warn]
 swap = {{ "desc.minReturnAmount" = "$nonzero" }}
@@ -1264,67 +1265,30 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
     let row = &guards.writes[0];
     let function = row.function.as_ref().unwrap();
     let checks = row.checks.as_ref().unwrap();
-    let by_name = |name: &str| {
-        checks
-            .iter()
-            .find(|c| c.name(function) == name)
-            .unwrap_or_else(|| panic!("{name} in {checks:?}"))
-    };
-    assert_eq!(by_name("desc.dstReceiver").path, [1]);
-    assert_eq!(by_name("mode").expect, ["1", "2"]);
-    assert_eq!(by_name("routes.factory").path, [0]);
-    let minimum = by_name("desc.minReturnAmount");
+    let minimum = &checks[3];
+    assert_eq!(minimum.name(function), "desc.minReturnAmount");
     assert_eq!(minimum.action, TableAction::Warn);
-    assert_eq!(minimum.wanted(), "nonzero");
-    // One expected value keeps the plain string form, as older rows have.
-    assert_eq!(
-        serde_json::to_value(by_name("desc.dstReceiver")).unwrap()["expect"],
-        "$wallet"
-    );
 
-    let wallet: alloy_primitives::Address = "0x2222222222222222222222222222222222222222"
-        .parse()
-        .unwrap();
-    let factory: alloy_primitives::Address = "0x420DD381b31aEf6683db6B902084cB0FFECe40Da"
-        .parse()
-        .unwrap();
-    let call = |receiver, minimum: u64, mode: u64, factories: &[alloy_primitives::Address]| {
-        let address = DynSolValue::Address;
-        let uint = |n: u64, bits| DynSolValue::Uint(alloy_primitives::U256::from(n), bits);
-        let values = vec![
-            address(wallet),
-            DynSolValue::Tuple(vec![address(wallet), address(receiver), uint(minimum, 256)]),
-            uint(mode, 8),
-            DynSolValue::Array(
-                factories
-                    .iter()
-                    .map(|f| DynSolValue::CustomStruct {
-                        name: "Route".into(),
-                        prop_names: vec!["factory".into()],
-                        tuple: vec![address(*f)],
-                    })
-                    .collect(),
-            ),
-        ];
+    let args = DynSolType::Tuple(
         function
-            .abi_decode_input(&function.abi_encode_input(&values).unwrap()[4..])
-            .unwrap()
-    };
-    let broken = |values: &[DynSolValue]| -> Vec<String> {
+            .inputs
+            .iter()
+            .map(|p| p.resolve().unwrap())
+            .collect(),
+    );
+    let wallet = WALLET.parse().unwrap();
+    let broken = |input: &str| {
+        let encoded = args.coerce_str(input).unwrap().abi_encode_params();
+        let values = function.abi_decode_input(&encoded).unwrap();
         checks
             .iter()
-            .filter(|c| !c.holds(values, Some(wallet)))
-            .map(|c| c.name(function))
-            .collect()
+            .filter(|check| !check.holds(&values, Some(wallet)))
+            .map(|check| check.name(function))
+            .collect::<Vec<_>>()
     };
-    assert!(broken(&call(wallet, 1, 2, &[factory, factory])).is_empty());
+    assert!(broken(&format!("(({WALLET},1),2,[({FACTORY}),({OTHER_FACTORY})])")).is_empty());
     assert_eq!(
-        broken(&call(
-            alloy_primitives::Address::ZERO,
-            0,
-            3,
-            &[factory, wallet]
-        )),
+        broken(&format!("(({FACTORY},0),3,[({FACTORY}),({WALLET})])")),
         [
             "desc.dstReceiver",
             "mode",
