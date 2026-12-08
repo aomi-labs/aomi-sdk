@@ -82,11 +82,22 @@ impl ArgCheck {
     /// Whether the call's decoded arguments meet it for `wallet`. A path
     /// the value does not have fails; an empty array holds.
     pub fn holds(&self, values: &[DynSolValue], wallet: Option<Address>) -> bool {
-        let mut leaves = Vec::new();
         values
             .get(self.arg)
-            .is_some_and(|value| leaf_values(value, &self.path, &mut leaves))
-            && leaves.iter().all(|leaf| self.accepts(leaf, wallet))
+            .is_some_and(|value| self.holds_value(value, &self.path, wallet))
+    }
+
+    fn holds_value(&self, value: &DynSolValue, path: &[usize], wallet: Option<Address>) -> bool {
+        match (value, path.split_first()) {
+            (DynSolValue::Array(items) | DynSolValue::FixedArray(items), _) => items
+                .iter()
+                .all(|item| self.holds_value(item, path, wallet)),
+            (DynSolValue::Tuple(fields), Some((field, rest))) => fields
+                .get(*field)
+                .is_some_and(|field| self.holds_value(field, rest, wallet)),
+            (_, Some(_)) => false,
+            (leaf, None) => self.accepts(leaf, wallet),
+        }
     }
 
     fn accepts(&self, leaf: &DynSolValue, wallet: Option<Address>) -> bool {
@@ -96,7 +107,7 @@ impl ArgCheck {
                 DynSolValue::FixedBytes(word, 32) => *word == wallet.into_word(),
                 _ => false,
             }),
-            Self::NONZERO => !is_zero(leaf),
+            Self::NONZERO => is_nonzero(leaf),
             exact => leaf
                 .as_type()
                 .and_then(|ty| ty.coerce_str(exact).ok())
@@ -106,7 +117,9 @@ impl ArgCheck {
 
     /// What it wants, in words: `the wallet`, `nonzero`, `0 or the wallet`.
     pub fn wanted(&self) -> String {
-        let words: Vec<_> = (self.expect.iter())
+        let words: Vec<_> = self
+            .expect
+            .iter()
             .map(|expect| match expect.as_str() {
                 Self::WALLET => "the wallet",
                 Self::NONZERO => "nonzero",
@@ -138,7 +151,10 @@ impl ArgCheck {
                     matches!(item, DynSolType::Address | DynSolType::FixedBytes(32)),
                     "guard_check_wallet_not_address"
                 ),
-                Self::NONZERO => {}
+                Self::NONZERO => anyhow::ensure!(
+                    !matches!(item, DynSolType::Tuple(_)),
+                    "guard_check_nonzero_on_tuple"
+                ),
                 exact => {
                     anyhow::ensure!(!exact.starts_with('$'), "guard_check_reference_unknown");
                     anyhow::ensure!(item.coerce_str(exact).is_ok(), "guard_check_value_invalid");
@@ -149,33 +165,16 @@ impl ArgCheck {
     }
 }
 
-/// The values at `path` under `value`, every item of an array; false when
-/// `value` has no such path.
-fn leaf_values<'v>(value: &'v DynSolValue, path: &[usize], out: &mut Vec<&'v DynSolValue>) -> bool {
-    match (value, path.split_first()) {
-        (DynSolValue::Array(items) | DynSolValue::FixedArray(items), _) => {
-            items.iter().all(|item| leaf_values(item, path, out))
-        }
-        (DynSolValue::Tuple(fields), Some((field, rest))) => fields
-            .get(*field)
-            .is_some_and(|field| leaf_values(field, rest, out)),
-        (_, Some(_)) => false,
-        (value, None) => {
-            out.push(value);
-            true
-        }
-    }
-}
-
-fn is_zero(value: &DynSolValue) -> bool {
+fn is_nonzero(value: &DynSolValue) -> bool {
     match value {
-        DynSolValue::Address(address) => address.is_zero(),
-        DynSolValue::Bool(flag) => !flag,
-        DynSolValue::Int(n, _) => n.is_zero(),
-        DynSolValue::Uint(n, _) => n.is_zero(),
-        DynSolValue::FixedBytes(word, _) => word.is_zero(),
-        DynSolValue::Bytes(bytes) => bytes.is_empty(),
-        DynSolValue::String(text) => text.is_empty(),
+        DynSolValue::Address(address) => !address.is_zero(),
+        DynSolValue::Bool(flag) => *flag,
+        DynSolValue::Int(n, _) => !n.is_zero(),
+        DynSolValue::Uint(n, _) => !n.is_zero(),
+        DynSolValue::FixedBytes(word, _) => !word.is_zero(),
+        DynSolValue::Function(function) => !function.is_zero(),
+        DynSolValue::Bytes(bytes) => !bytes.is_empty(),
+        DynSolValue::String(text) => !text.is_empty(),
         _ => false,
     }
 }
@@ -310,6 +309,10 @@ mod tests {
         .unwrap();
         assert_eq!(check.expect, [ArgCheck::WALLET]);
         assert_eq!(check.action, TableAction::Block);
+        assert_eq!(
+            serde_json::to_string(&check).unwrap(),
+            r#"{"arg":0,"expect":"$wallet"}"#
+        );
         let wallet: Address = "0x2222222222222222222222222222222222222222"
             .parse()
             .unwrap();
@@ -318,5 +321,29 @@ mod tests {
         let other = DynSolValue::FixedBytes(Address::ZERO.into_word(), 32);
         assert!(!check.holds(&[other], Some(wallet)));
         assert!(!check.holds(&[], Some(wallet)), "a missing argument fails");
+    }
+
+    #[test]
+    fn nonzero_checks_functions_and_rejects_tuple_leaves() {
+        let check = ArgCheck {
+            arg: 0,
+            path: Vec::new(),
+            expect: vec![ArgCheck::NONZERO.into()],
+            action: TableAction::Block,
+        };
+        let function = Function::parse("f(function)").unwrap();
+        check.check(Some(&function)).unwrap();
+        let function = DynSolValue::Function(alloy_primitives::Function::ZERO);
+        assert!(!check.holds(&[function], None));
+        let function = DynSolValue::Function(alloy_primitives::Function::from([1; 24]));
+        assert!(check.holds(&[function], None));
+
+        for signature in ["f((uint256))", "f((uint256)[])"] {
+            let function = Function::parse(signature).unwrap();
+            assert_eq!(
+                check.check(Some(&function)).unwrap_err().to_string(),
+                "guard_check_nonzero_on_tuple"
+            );
+        }
     }
 }

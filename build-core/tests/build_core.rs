@@ -1221,9 +1221,6 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     assert_eq!(report, json!({"ok": true, "findings": []}));
 }
 
-/// `check` and `warn` take a list of accepted values, `$nonzero` and tuple
-/// fields as `arg.field`; they compile to rows the host judges with
-/// `ArgCheck::holds`, a list item at a time.
 #[test]
 fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
     use alloy_dyn_abi::{DynSolValue, JsonAbiExt};
@@ -1265,10 +1262,12 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
     let bundle = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
     let guards = bundle.guards("p8demo").unwrap().unwrap();
     let row = &guards.writes[0];
+    let function = row.function.as_ref().unwrap();
     let checks = row.checks.as_ref().unwrap();
     let by_name = |name: &str| {
-        (checks.iter())
-            .find(|c| c.name(row.function.as_ref().unwrap()) == name)
+        checks
+            .iter()
+            .find(|c| c.name(function) == name)
             .unwrap_or_else(|| panic!("{name} in {checks:?}"))
     };
     assert_eq!(by_name("desc.dstReceiver").path, [1]);
@@ -1303,15 +1302,15 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
                     .collect(),
             ),
         ];
-        let function = row.function.as_ref().unwrap();
         function
             .abi_decode_input(&function.abi_encode_input(&values).unwrap()[4..])
             .unwrap()
     };
     let broken = |values: &[DynSolValue]| -> Vec<String> {
-        (checks.iter())
+        checks
+            .iter()
             .filter(|c| !c.holds(values, Some(wallet)))
-            .map(|c| c.name(row.function.as_ref().unwrap()))
+            .map(|c| c.name(function))
             .collect()
     };
     assert!(broken(&call(wallet, 1, 2, &[factory, factory])).is_empty());
@@ -1330,28 +1329,32 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
         ]
     );
 
-    // A one-item list is a list, and its value must fit the argument.
-    let package = folder(&toml.replace("mode = [1, 2]", "mode = [\"nope\"]"));
-    std::fs::create_dir(package.path().join("abi")).unwrap();
-    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
-    let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
-        panic!("a value of the wrong type packs");
-    };
-    assert!(
-        format!("{error:#}").contains("\"nope\" is not a uint8"),
-        "{error:#}"
-    );
-
-    // An empty list allows nothing.
-    let refused = toml.replace("mode = [1, 2]", "mode = []");
-    let package = folder(&refused);
-    std::fs::create_dir(package.path().join("abi")).unwrap();
-    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
-    let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
-        panic!("an empty list packs");
-    };
-    assert!(
-        format!("{error:#}").contains("an empty list allows nothing"),
-        "{error:#}"
-    );
+    for (invalid, message) in [
+        (
+            toml.replace("mode = [1, 2]", r#"mode = ["nope"]"#),
+            r#""nope" is not a uint8"#,
+        ),
+        (
+            toml.replace("mode = [1, 2]", "mode = []"),
+            "an empty list allows nothing",
+        ),
+        (
+            toml.replace("desc.minReturnAmount", "desc"),
+            "$nonzero needs a scalar",
+        ),
+        (
+            format!("{toml}\n[onchain.router.title]\nswap = \"Swap {{desc.dstReceiver}}\""),
+            "must name a top-level argument",
+        ),
+        (
+            format!("{toml}\n[onchain.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
+            "wallet and nonzero are reserved",
+        ),
+    ] {
+        std::fs::write(package.path().join("aomi.toml"), invalid).unwrap();
+        let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
+            panic!("expected {message}");
+        };
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
 }

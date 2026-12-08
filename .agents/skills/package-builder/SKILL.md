@@ -58,13 +58,14 @@ Run from the project root. `--package <name>` names a package of the root
    trimmed interface and an `[onchain.<label>]` stub with proposed `write`
    and `check` lines as comments: uncomment only what the package stages
    and the checks you confirmed against the protocol's docs.
-   - `check.<fn>` keys an argument (or account) to `"$wallet"`, `"$<label>"`,
-     `"$nonzero"`, an exact value, or a list of these where any one passes
-     (`mode = [1, 2]`). A tuple field is `"arg.field"`; on an array every
-     item is checked. `"$wallet"` also matches a `bytes32` recipient.
-     Guards check money only: targets, recipients, spenders, native value.
-   - `warn.<fn>` takes the same keys, but a broken one warns instead of
-     refusing. Use it for slippage bounds and other advice.
+   - On EVM, `check.<fn>` checks an argument or tuple field (`"arg.field"`).
+     Use `"$wallet"`, `"$<label>"`, `"$nonzero"` on a scalar, an exact value,
+     or a list of alternatives such as `mode = [1, 2]`. Every array item
+     must match. `"$wallet"` also matches a left-padded `bytes32` recipient.
+     `warn.<fn>` uses the same syntax and reports mismatches without blocking.
+   - On Solana, `check.<fn>` supports `"$wallet"` and
+     `{ token_owner = "$wallet" }` on accounts. The `wallet` and `nonzero`
+     labels are reserved on both chains.
    - Routers that `check` cannot cover name a builtin with
      `verify = "builtin/evm/<id>"`.
 4. Text is enough for most protocols: the model stages calls with the core

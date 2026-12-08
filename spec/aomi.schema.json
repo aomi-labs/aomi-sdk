@@ -383,7 +383,7 @@
             "type": "object"
           },
           "default": {},
-          "description": "The same as `check`, but a broken one warns instead of refusing.",
+          "description": "EVM-only checks that warn instead of refusing.",
           "type": "object"
         },
         "write": {

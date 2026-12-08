@@ -213,9 +213,12 @@ impl PackageManifest {
         };
         let engine = parse_engine(&engine_text)?;
         let Card { package, onchain } = card.try_into().map_err(invalid)?;
-        if let Some(label) = onchain.keys().find(|l| !is_name(l) || *l == "wallet") {
+        if let Some(label) = onchain
+            .keys()
+            .find(|l| !is_name(l) || matches!(l.as_str(), "wallet" | "nonzero"))
+        {
             return Err(self::invalid(format!(
-                "[onchain.{label}] the label must be [a-z0-9-] and not wallet"
+                "[onchain.{label}] the label must be [a-z0-9-]; wallet and nonzero are reserved"
             )));
         }
         let mut json = serde_json::to_value(&value).map_err(|e| self::invalid(e.to_string()))?;

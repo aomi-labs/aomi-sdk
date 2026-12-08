@@ -4,14 +4,12 @@
 
 ### Added
 
-- `[onchain]` money checks (`aomi-spec`) take a list of accepted values
-  (`mode = [1, 2]`), `"$nonzero"`, and tuple fields as `"arg.field"`.
-  `"$wallet"` also matches a `bytes32` recipient. A `warn.<fn>` table takes
-  the same keys and warns instead of refusing. Compiled `ArgCheck` rows gain
-  `path` and `action`, and `expect` becomes a list that serializes as a
-  string when it holds one value, so existing rows keep their bytes.
-  `ArgCheck::holds`, `name` and `wanted` judge a decoded call, so the host
-  and `aomi build test` share one implementation.
+- EVM `[onchain]` checks accept lists such as `mode = [1, 2]`, tuple fields
+  such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also
+  matches a left-padded `bytes32` recipient. `warn.<fn>` reports mismatches
+  without blocking. Solana keeps its existing scalar `"$wallet"` and
+  `token_owner` checks. Existing compiled single-value blocking checks
+  keep their serialized form.
 
 ### Fixed
 

@@ -45,7 +45,7 @@ pub struct Contract {
     /// must be. A broken check refuses the call.
     #[serde(default)]
     pub check: BTreeMap<String, BTreeMap<String, Expect>>,
-    /// The same as `check`, but a broken one warns instead of refusing.
+    /// EVM-only checks that warn instead of refusing.
     #[serde(default)]
     pub warn: BTreeMap<String, BTreeMap<String, Expect>>,
     /// A builtin evaluator for calls `check` cannot cover:
@@ -266,7 +266,7 @@ impl Contract {
             .map(str::to_ascii_lowercase)
             .collect();
         match words.join("-").as_str() {
-            "" | "wallet" => "contract".into(),
+            "" | "wallet" | "nonzero" => "contract".into(),
             label => label.into(),
         }
     }
@@ -559,17 +559,17 @@ impl Descriptor {
                         });
                     }
                     let (chain_id, selector) = (chain_id(chain), &write.selector[2..]);
-                    // A check on a token everyone uses would refuse everyone
+                    // A blocking check on a shared token would refuse everyone
                     // else's transfers and approvals of it.
-                    if !checks.is_empty() && catalogue.shared_transfer(chain_id, address, selector)
-                    {
+                    let blocks = checks.iter().any(|check| check.action.is_block());
+                    if blocks && catalogue.shared_transfer(chain_id, address, selector) {
                         return Err(format!(
                             "[onchain.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse everyone's transfers of it; remove it",
                             write.name
                         ));
                     }
                     if ["095ea7b3", "87517c45"].contains(&selector)
-                        && !checks.is_empty()
+                        && blocks
                         && catalogue.has_row(chain_id, address, selector)
                     {
                         return Err(format!(
@@ -1062,9 +1062,12 @@ impl Deployment {
                         ));
                     }
                     for arg in placeholders(title)? {
-                        let slot = found.slot(arg).ok_or_else(|| {
-                            format!("title {name}: {{{arg}}} is not one of its arguments")
-                        })?;
+                        let slot = found
+                            .slot(arg)
+                            .filter(|slot| slot.path.is_empty())
+                            .ok_or_else(|| {
+                                format!("title {name}: {{{arg}}} must name a top-level argument")
+                            })?;
                         if !matches!(
                             slot.kind,
                             Kind::Evm(DynSolType::Address) | Kind::Svm { pubkey: true }
@@ -1352,11 +1355,8 @@ impl Interface {
 }
 
 impl Found {
-    /// The slot a check names: an argument or account by name, or an unnamed
-    /// argument by its position. A name both an account and an argument use
-    /// is ambiguous.
-    /// The argument or account named `name` (or at the position `name`,
-    /// when unnamed), or a tuple field of an EVM argument as `arg.field`.
+    /// An argument, an account, or an EVM tuple field (`arg.field`).
+    /// Unnamed arguments use their position. Ambiguous names do not resolve.
     fn slot(&self, name: &str) -> Option<Slot> {
         if let Some((arg, fields)) = name.split_once('.') {
             let top = self.slot(arg)?;
@@ -1450,6 +1450,9 @@ impl Slot {
             }
             Expect::Text(text) if text == ArgCheck::NONZERO => {
                 return match item {
+                    Some(DynSolType::Tuple(_)) => {
+                        Err(format!("{text} needs a scalar; name a tuple field"))
+                    }
                     Some(_) => Ok(()),
                     None => Err(format!("{text} is for EVM arguments")),
                 };
@@ -1509,4 +1512,76 @@ fn checked_address(family: Family, value: &str) -> Result<String, String> {
         Family::Evm => value.to_ascii_lowercase(),
         Family::Svm => value.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guards::EvaluatorIds;
+
+    struct SharedToken;
+
+    impl Catalogue for SharedToken {
+        fn load(&self) -> anyhow::Result<()> {
+            EvaluatorIds.load()
+        }
+
+        fn deployments(&self, id: &str, rows: &[SupportedAction]) -> anyhow::Result<()> {
+            EvaluatorIds.deployments(id, rows)
+        }
+
+        fn shared_transfer(&self, _: u64, _: &str, selector: &str) -> bool {
+            selector == "a9059cbb"
+        }
+
+        fn has_row(&self, _: u64, _: &str, selector: &str) -> bool {
+            selector == "095ea7b3"
+        }
+
+        fn verifies(&self, id: &str, chain: u64, target: &str, selector: &str) -> bool {
+            EvaluatorIds.verifies(id, chain, target, selector)
+        }
+
+        fn verifies_ix(&self, id: &str, program: &str, data: &[u8]) -> bool {
+            EvaluatorIds.verifies_ix(id, program, data)
+        }
+    }
+
+    #[test]
+    fn shared_token_transfers_and_approvals_allow_warnings_only() {
+        let abi = JsonAbi::parse([
+            "function transfer(address to,uint256 amount)",
+            "function approve(address to,uint256 amount)",
+        ])
+        .unwrap();
+        let members = [(
+            "abi/token.json".to_owned(),
+            serde_json::to_vec(&abi).unwrap(),
+        )]
+        .into();
+        for name in ["transfer", "approve"] {
+            let mut contract: Contract = toml::from_str(&format!(
+                r#"address = {{ base = "0x1111111111111111111111111111111111111111" }}
+                write = ["{name}"]
+                warn.{name} = {{ amount = "$nonzero" }}"#,
+            ))
+            .unwrap();
+            let compile = |contract| {
+                let onchain = [("token".to_owned(), contract)].into();
+                Descriptor::compile(&onchain, &["base".into()], &members)?.guards(
+                    "local/demo",
+                    &members,
+                    &SharedToken,
+                )
+            };
+            let guards = compile(contract.clone()).unwrap();
+            assert_eq!(
+                guards.writes[0].checks.as_ref().unwrap()[0].action,
+                TableAction::Warn
+            );
+            contract.check = std::mem::take(&mut contract.warn);
+            let error = compile(contract).unwrap_err();
+            assert!(error.contains("Aomi's catalogue has this token"), "{error}");
+        }
+    }
 }

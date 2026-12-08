@@ -227,28 +227,37 @@ impl Legs<'_> {
         row: &SupportedAction,
         function: &Function,
         values: &[DynSolValue],
-        check: &aomi_spec::guards::ArgCheck,
+        check: &ArgCheck,
     ) {
+        let needs_wallet = check.expect.iter().any(|expect| expect == ArgCheck::WALLET);
+        let wallet = match self.evm_wallet.map(str::parse).transpose() {
+            Ok(wallet) => wallet,
+            Err(_) if needs_wallet => {
+                leg.fails.push("the case has an invalid evm_wallet".into());
+                return;
+            }
+            Err(_) => None,
+        };
+        if check.holds(values, wallet) {
+            return;
+        }
         let name = check.name(function);
-        let wallet = self.evm_wallet.and_then(|wallet| wallet.parse().ok());
-        if wallet.is_none() && check.expect.iter().any(|e| e == ArgCheck::WALLET) {
+        if self.evm_wallet.is_none() && needs_wallet {
             leg.host.push(format!(
                 "{} argument {} {name} may need the wallet: the case has no evm_wallet",
                 row.action, check.arg
             ));
             return;
         }
-        if !check.holds(values, wallet) {
-            let note = format!(
-                "{} argument {} {name} is not {}",
-                row.action,
-                check.arg,
-                check.wanted()
-            );
-            match check.action {
-                TableAction::Block => leg.fails.push(note),
-                TableAction::Warn => leg.warns.push(note),
-            }
+        let note = format!(
+            "{} argument {} {name} is not {}",
+            row.action,
+            check.arg,
+            check.wanted()
+        );
+        match check.action {
+            TableAction::Block => leg.fails.push(note),
+            TableAction::Warn => leg.warns.push(note),
         }
     }
 
@@ -563,6 +572,32 @@ mod tests {
         let leg = check(&evm(ROUTER, data, "0"));
         assert_eq!(leg["result"], "fail", "{leg}");
         assert_eq!(leg["notes"][0], "swap argument 0  is not the wallet");
+    }
+
+    #[test]
+    fn wallet_checks_distinguish_missing_and_invalid_wallets() {
+        let mut guards = guards();
+        let data = json!({ "signature": "swap(address,uint256)", "args": [TOKEN, "5"] });
+        let prepared = evm(ROUTER, data, "0");
+        let result = |guards: &PackageGuards, evm_wallet| {
+            Legs {
+                guards: Some(guards),
+                evm_wallet,
+                svm_wallet: None,
+                svm_cluster: None,
+            }
+            .check(&prepared)
+            .remove(0)
+        };
+        assert_eq!(result(&guards, None)["result"], "host");
+        let invalid = result(&guards, Some("invalid"));
+        assert_eq!(invalid["result"], "fail");
+        assert_eq!(invalid["notes"][0], "the case has an invalid evm_wallet");
+
+        guards.writes[0].checks.as_mut().unwrap()[0]
+            .expect
+            .push(TOKEN.into());
+        assert_eq!(result(&guards, None)["result"], "pass");
     }
 
     #[test]
