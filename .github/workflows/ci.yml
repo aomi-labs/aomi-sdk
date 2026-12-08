@@ -69,5 +69,8 @@ jobs:
       - name: Docs examples (aomi-build-core doctor, gen, test)
         run: scripts/examples.sh
 
+      - name: Generate an OpenAPI package and run its tools in the sandbox
+        run: scripts/test-generated-package.sh
+
       - name: Package the published crates (dry run)
         run: cargo publish --locked --dry-run -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-openapi -p aomi-idl -p aomi-sandbox -p aomi-spec

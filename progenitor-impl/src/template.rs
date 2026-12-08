@@ -147,157 +147,29 @@ impl std::fmt::Display for PathTemplate {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use super::{Component, PathTemplate, parse};
+    use super::{Error, parse};
 
     #[test]
-    fn basic() {
-        let trials = [
+    fn paths_preserve_parameter_order_and_normalize_slashes() {
+        for (source, path, names) in [
+            ("/info", "/info", vec![]),
+            ("/{a}-{b}-{c}", "/{a}-{b}-{c}", vec!["a", "b", "c"]),
             (
-                "/info",
-                "/info",
-                PathTemplate {
-                    components: vec![Component::Constant("/info".into())],
-                },
+                "//normalise/////{id}:x///slashes",
+                "/normalise/{id}:x/slashes",
+                vec!["id"],
             ),
-            (
-                "/measure/{number}",
-                "/measure/{number}",
-                PathTemplate {
-                    components: vec![
-                        Component::Constant("/measure/".into()),
-                        Component::Parameter("number".into()),
-                    ],
-                },
-            ),
-            (
-                "/one/{two}/three",
-                "/one/{two}/three",
-                PathTemplate {
-                    components: vec![
-                        Component::Constant("/one/".into()),
-                        Component::Parameter("two".into()),
-                        Component::Constant("/three".into()),
-                    ],
-                },
-            ),
-            (
-                "/{foo}-{bar}-{baz}",
-                "/{foo}-{bar}-{baz}",
-                PathTemplate {
-                    components: vec![
-                        Component::Constant("/".into()),
-                        Component::Parameter("foo".into()),
-                        Component::Constant("-".into()),
-                        Component::Parameter("bar".into()),
-                        Component::Constant("-".into()),
-                        Component::Parameter("baz".into()),
-                    ],
-                },
-            ),
-            (
-                "//normalise/////{adjacent}:x///slashes",
-                "/normalise/{adjacent}:x/slashes",
-                PathTemplate {
-                    components: vec![
-                        Component::Constant("/normalise/".into()),
-                        Component::Parameter("adjacent".into()),
-                        Component::Constant(":x/slashes".into()),
-                    ],
-                },
-            ),
-            (
-                "/v1/files/{fileId}:completeUpload",
-                "/v1/files/{fileId}:completeUpload",
-                PathTemplate {
-                    components: vec![
-                        Component::Constant("/v1/files/".into()),
-                        Component::Parameter("fileId".into()),
-                        Component::Constant(":completeUpload".into()),
-                    ],
-                },
-            ),
-            (
-                "/v1/folders/{folderId}/sessions/{sessionId}:complete",
-                "/v1/folders/{folderId}/sessions/{sessionId}:complete",
-                PathTemplate {
-                    components: vec![
-                        Component::Constant("/v1/folders/".into()),
-                        Component::Parameter("folderId".into()),
-                        Component::Constant("/sessions/".into()),
-                        Component::Parameter("sessionId".into()),
-                        Component::Constant(":complete".into()),
-                    ],
-                },
-            ),
-        ];
-
-        for (path, expect_string, want) in trials.iter() {
-            match parse(path) {
-                Ok(t) => {
-                    assert_eq!(&t, want);
-                    assert_eq!(t.to_string().as_str(), *expect_string);
-                }
-                Err(e) => panic!("path {} {}", path, e),
-            }
+        ] {
+            let parsed = parse(source).unwrap();
+            assert_eq!(parsed.to_string(), path);
+            assert_eq!(parsed.names(), names);
         }
     }
 
     #[test]
-    fn names() {
-        let trials = [
-            ("/info", vec![]),
-            ("/measure/{number}", vec!["number".to_string()]),
-            (
-                "/measure/{one}/{two}/and/{three}/yeah",
-                vec!["one".to_string(), "two".to_string(), "three".to_string()],
-            ),
-        ];
-
-        for (path, want) in trials.iter() {
-            match parse(path) {
-                Ok(t) => assert_eq!(&t.names(), want),
-                Err(e) => panic!("path {} {}", path, e),
-            }
+    fn invalid_paths_are_refused() {
+        for path in ["", "relative", "/oops}", "/{unfinished", "/{a/b}"] {
+            assert!(matches!(parse(path), Err(Error::InvalidPath(_))), "{path}");
         }
-    }
-
-    #[test]
-    fn compile() {
-        let mut rename = HashMap::new();
-        let number = "number".to_string();
-        rename.insert(&number, &number);
-        let t = parse("/measure/{number}").unwrap();
-        let out = t.compile(rename, quote::quote! { self });
-        let want = quote::quote! {
-            format!("{}/measure/{}",
-                self.baseurl,
-                encode_path(&number.to_string()),
-            )
-        };
-        assert_eq!(want.to_string(), out.to_string());
-    }
-
-    #[test]
-    fn compile2() {
-        let mut rename = HashMap::new();
-        let one = "one".to_string();
-        let two = "two".to_string();
-        let three = "three".to_string();
-        rename.insert(&one, &one);
-        rename.insert(&two, &two);
-        rename.insert(&three, &three);
-        let t = parse("/abc/def:{one}:jkl/{two}/a:{three}").unwrap();
-        let out = t.compile(rename, quote::quote! { self });
-        let want = quote::quote! {
-            format!("{}/abc/def:{}:jkl/{}/a:{}",
-                self.baseurl,
-                encode_path(&one.to_string()),
-                encode_path(&two.to_string()),
-                encode_path(&three.to_string()),
-            )
-        };
-        assert_eq!(want.to_string(), out.to_string());
     }
 }

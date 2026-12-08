@@ -193,9 +193,6 @@ pub fn run(args: GenToolArgs) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests;
-
 mod ops;
 
 pub(crate) use ops::*;
