@@ -354,12 +354,12 @@ impl Bundle {
         format!("{publisher}/{}", self.manifest.config.package.name)
     }
 
-    /// The bundle's `guards.json`, checked against the catalogue, with the
-    /// spenders `[onchain]` declares; without one, all its `[onchain]`
-    /// contracts compile to, under the package id `<publisher>/<name>`.
-    /// Building and publishing check this; opening a stored bundle does not,
-    /// so a new rule never locks an old release. `[onchain]` compiles even
-    /// beside a `guards.json`, so every declared `verify` is checked.
+    /// What the bundle's `[onchain]` contracts compile to, under the package
+    /// id `<publisher>/<name>`, with its `guards.json` evaluators and tables
+    /// beside them when it has one: a package can name evaluators `[onchain]`
+    /// cannot declare (a Solana program's) and still add writes. Building
+    /// and publishing check this; opening a stored bundle does not, so a new
+    /// rule never locks an old release.
     pub fn guards(&self, publisher: &str) -> Result<Option<PackageGuards>, ReleaseRejection> {
         let invalid = |e: String| ReleaseRejection::new(RejectionCode::ManifestInvalid, e);
         let id = self.id(publisher);
@@ -369,10 +369,13 @@ impl Bundle {
             .map_err(invalid)?;
         match &self.manifest.guards {
             Some(path) => {
-                let mut guards = PackageGuards::parse(&self.members[path], self.catalogue)
+                let named = PackageGuards::parse(&self.members[path], self.catalogue)
                     .map_err(|e| invalid(format!("{path}: {e:#}")))?;
-                guards.spenders = compiled.unwrap_or_default().spenders;
-                Ok(Some(guards))
+                Ok(Some(PackageGuards {
+                    evaluators: named.evaluators,
+                    tables: named.tables,
+                    ..compiled.unwrap_or_default()
+                }))
             }
             None => Ok(compiled),
         }
@@ -799,6 +802,24 @@ mod tests {
             let refused = bundle.guards("aomi").err().unwrap().message;
             assert!(refused.starts_with("verify does not check "), "{refused}");
         }
+    }
+
+    /// A `guards.json` beside `[onchain]` adds its evaluators to what the
+    /// contracts compile to; it no longer drops their writes.
+    #[test]
+    fn guards_json_keeps_the_onchain_writes_beside_its_evaluators() {
+        let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
+        let toml = std::fs::read_to_string(folder.join("aomi.toml")).unwrap();
+        let mixed = toml.replace("engine = ", "guards = \"guards.json\"\nengine = ");
+        let file = [("guards.json", r#"{"evaluators": [{"id": "svm/jupiter"}]}"#)];
+        let alone = stored_aave(&toml, &[]).guards("aomi").unwrap().unwrap();
+        let both = stored_aave(&mixed, &file).guards("aomi").unwrap().unwrap();
+        assert!(!alone.writes.is_empty());
+        assert_eq!(both.evaluators[0].id, "svm/jupiter");
+        assert_eq!(
+            (both.version, both.writes, both.spenders),
+            (alone.version, alone.writes, alone.spenders)
+        );
     }
 
     /// RV19 F14: an asset that is also an address-only entry's optional

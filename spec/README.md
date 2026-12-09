@@ -4,7 +4,7 @@ The rules Aomi judges a package by. The server (the Manager at publish, the runt
 opens a release) and `aomi build` (through `aomi-build-core`) run this same code.
 
 - `guards`: the guard rule language. `Envelope` (what a release may reach, hashed into its
-  identity), `PackageGuards` (a `guards.json`, or what `[onchain]` compiles to: evaluators,
+  identity), `PackageGuards` (what `[onchain]` compiles to, with a `guards.json`'s evaluators,
   tables, writes, instructions, spenders), the EVM and Solana rows, and their checks.
   Evaluating a transaction against them is the host's.
 - `tool_schema`: the tool parameter schema grammar model providers accept.
