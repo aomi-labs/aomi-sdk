@@ -336,7 +336,7 @@ fn reads_existing_bundle() {
 }
 
 #[test]
-fn onchain_add_from_file() {
+fn contracts_add_from_file() {
     // Listed chains take each new one.
     let package = folder(&hello().replace(
         "engine = \"^1.0\"",
@@ -355,7 +355,7 @@ fn onchain_add_from_file() {
     std::fs::write(&file, abi.to_string()).unwrap();
 
     let (added, ok) = core(&[
-        "onchain",
+        "contracts",
         "add",
         "pool",
         "--file",
@@ -387,7 +387,7 @@ fn onchain_add_from_file() {
     let file = dir.join("marinade.json");
     std::fs::write(&file, idl.to_string()).unwrap();
     let (added, ok) = core(&[
-        "onchain",
+        "contracts",
         "add",
         "staking",
         "--file",
@@ -412,7 +412,7 @@ fn onchain_add_from_file() {
     )
     .unwrap();
     let (added, ok) = core(&[
-        "onchain",
+        "contracts",
         "add",
         "gateway",
         "--lookup",
@@ -436,7 +436,7 @@ fn onchain_add_from_file() {
     for abi in [json!([]), json!(["event Supply()"])] {
         std::fs::write(&empty, abi.to_string()).unwrap();
         let (refused, ok) = core(&[
-            "onchain",
+            "contracts",
             "add",
             "empty",
             "--file",
@@ -456,7 +456,7 @@ fn onchain_add_from_file() {
     )
     .unwrap();
     let (refused, ok) = core(&[
-        "onchain",
+        "contracts",
         "add",
         "gateway",
         "--lookup",
@@ -468,7 +468,7 @@ fn onchain_add_from_file() {
     assert_eq!(refused["error"]["code"], "interface_invalid");
 
     let (refused, ok) = core(&[
-        "onchain",
+        "contracts",
         "add",
         "Pool",
         "--file",
@@ -483,14 +483,14 @@ fn onchain_add_from_file() {
 /// The stub keeps the package valid; its proposed writes and checks are
 /// valid once uncommented, and `spender` names the package's spender.
 #[test]
-fn onchain_add_writes_onchain_stub() {
+fn contracts_add_writes_contracts_stub() {
     let package = folder(&hello());
     let dir = package.path();
     let aave = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/tests/fixtures/aave/abi");
     let add = |label: &str, abi: &str, addresses: &[&str]| {
         let file = aave.join(abi);
         let mut args = vec![
-            "onchain",
+            "contracts",
             "add",
             label,
             "--file",
@@ -516,9 +516,9 @@ fn onchain_add_writes_onchain_stub() {
     // Unlisted chains stay implicit: the address keys (D19).
     assert!(!manifest.contains("chains ="), "{manifest}");
     for line in [
-        "[onchain.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\", ethereum = \"0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2\" }\n",
+        "[contracts.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\", ethereum = \"0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2\" }\n",
         "# write = [\"borrow\", \"repay\", \"repayWithATokens\", \"setUserUseReserveAsCollateral\", \"supply\", \"withdraw\"]\n",
-        "# [onchain.pool.check]\n# borrow = { onBehalfOf = \"$wallet\" }\n# repay = { onBehalfOf = \"$wallet\" }\n# supply = { onBehalfOf = \"$wallet\" }\n# withdraw = { to = \"$wallet\" }\n",
+        "# [contracts.pool.check]\n# borrow = { onBehalfOf = \"$wallet\" }\n# repay = { onBehalfOf = \"$wallet\" }\n# supply = { onBehalfOf = \"$wallet\" }\n# withdraw = { to = \"$wallet\" }\n",
     ] {
         assert!(manifest.contains(line), "{line}\n{manifest}");
     }
@@ -547,7 +547,7 @@ fn onchain_add_writes_onchain_stub() {
     assert!(ok, "{added}");
     assert_eq!(added["names"], json!(["approve", "transfer"]));
     let manifest = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
-    assert!(!manifest.contains("[onchain.usdc.check]"), "{manifest}");
+    assert!(!manifest.contains("[contracts.usdc.check]"), "{manifest}");
 
     // The author confirms every proposal.
     let confirmed: String = manifest
@@ -754,7 +754,7 @@ fn lookup_reference_round_trips_through_contracts_add() {
         let file = dir.join(format!("{label}.json"));
         std::fs::write(&file, answer.to_string()).unwrap();
         let (added, ok) = core(&[
-            "onchain",
+            "contracts",
             "add",
             label,
             "--lookup",
@@ -769,7 +769,7 @@ fn lookup_reference_round_trips_through_contracts_add() {
             .or(answer.pointer("/programs/0/reference"))
         {
             let reference = reference.as_str().unwrap();
-            assert!(reference.starts_with(&format!("[onchain.{label}]\n")));
+            assert!(reference.starts_with(&format!("[contracts.{label}]\n")));
             assert!(manifest.contains(reference), "{reference}\n{manifest}");
         }
     }
@@ -799,7 +799,7 @@ fn hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The registry's Aave fixture: two contracts and a token under `[onchain]`.
+/// The registry's Aave fixture: two contracts and a token under `[contracts]`.
 const AAVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../spec/tests/fixtures/aave");
 
 fn findings(dir: &Path) -> Value {
@@ -1015,9 +1015,9 @@ fn gen_types_match_descriptor() {
     let packed = bundle.member("descriptor.json").unwrap();
     let generated = std::fs::read(package.join("generated/descriptor.json")).unwrap();
     assert_eq!(generated, packed);
-    let types = std::fs::read_to_string(package.join("generated/onchain.ts")).unwrap();
+    let types = std::fs::read_to_string(package.join("generated/contracts.ts")).unwrap();
     let body = types
-        .split_once("export const onchain = ")
+        .split_once("export const contracts = ")
         .and_then(|(_, rest)| rest.split_once(" as const;"))
         .unwrap()
         .0;
@@ -1035,7 +1035,7 @@ fn gen_types_match_descriptor() {
             .any(|w| w["name"] == "supply")
     );
 
-    // The doctor names a stale copy once `[onchain]` changes.
+    // The doctor names a stale copy once `[contracts]` changes.
     let stale = |dir: &Path| {
         let report = findings(dir);
         report["findings"]
@@ -1070,7 +1070,7 @@ fn gen_types_match_descriptor() {
     );
     let (refused, ok) = core(&["gen", path(&text.path().join("packages/notes"))]);
     assert!(
-        !ok && refused["error"]["code"] == "onchain_missing",
+        !ok && refused["error"]["code"] == "contracts_missing",
         "{refused}"
     );
 }
@@ -1222,7 +1222,7 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
 }
 
 #[test]
-fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
+fn contracts_checks_take_lists_nonzero_warnings_and_tuple_fields() {
     use alloy_dyn_abi::{DynSolType, JsonAbiExt, Specifier};
     use aomi_spec::guards::package::TableAction;
 
@@ -1245,14 +1245,14 @@ fn onchain_checks_take_lists_nonzero_warnings_and_tuple_fields() {
     }]);
     let toml = format!(
         r#"{}
-[onchain.router]
+[contracts.router]
 address = {{ base = "{ROUTER}" }}
 write = ["swap"]
 
-[onchain.router.check]
+[contracts.router.check]
 swap = {{ "desc.dstReceiver" = "$wallet", mode = [1, 2], "routes.factory" = ["{FACTORY}", "{OTHER_FACTORY}"] }}
 
-[onchain.router.warn]
+[contracts.router.warn]
 swap = {{ "desc.minReturnAmount" = "$nonzero" }}
 "#,
         hello()
@@ -1315,11 +1315,11 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
             "$nonzero needs a scalar",
         ),
         (
-            format!("{toml}\n[onchain.router.title]\nswap = \"Swap {{desc.dstReceiver}}\""),
+            format!("{toml}\n[contracts.router.title]\nswap = \"Swap {{desc.dstReceiver}}\""),
             "must name a top-level argument",
         ),
         (
-            format!("{toml}\n[onchain.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
+            format!("{toml}\n[contracts.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
             "nonzero is reserved",
         ),
     ] {

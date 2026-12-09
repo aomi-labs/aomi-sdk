@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish = false
-description = "The hidden binary behind `aomi build`: check, test, pack, onchain and doctor with the rules the server judges packages by (aomi-spec)."
+description = "The hidden binary behind `aomi build`: check, test, pack, contracts add and doctor with the rules the server judges packages by (aomi-spec)."
 
 [dependencies]
 alloy-dyn-abi = "=1.5.7"

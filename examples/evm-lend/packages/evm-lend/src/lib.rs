@@ -1,15 +1,15 @@
-//! evm-lend: one read tool over the `[onchain.pool]` entry of aomi.toml.
+//! evm-lend: one read tool over the `[contracts.pool]` entry of aomi.toml.
 //! Staging `supply` and `withdraw` needs no code: the skill tells the
-//! model to stage them, and the host checks them against `[onchain]`.
+//! model to stage them, and the host checks them against `[contracts]`.
 
 use aomi_sdk::alloy::primitives::{Address, U256, hex};
 use aomi_sdk::alloy::sol_types::SolCall;
 use aomi_sdk::{Ctx, Family, Outcome, Result, Tool, chain, err};
 use serde_json::json;
 
-// One module per `[onchain.<label>]`: `pool::ADDRESS` and the call types of
+// One module per `[contracts.<label>]`: `pool::ADDRESS` and the call types of
 // its ABI, from the `generated/descriptor.json` that `aomi build gen` writes.
-aomi_sdk::onchain!();
+aomi_sdk::contracts!();
 
 /// Base's EVM chain id: `chain::evm` takes the number.
 const BASE: u64 = 8453;

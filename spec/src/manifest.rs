@@ -11,9 +11,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::contracts::{Contract, DESCRIPTOR, Descriptor};
 use crate::guards::Catalogue;
 use crate::icon::check_icon;
-use crate::onchain::{Contract, DESCRIPTOR, Descriptor};
 use crate::provenance::PROVENANCE;
 use crate::version::{parse_engine, parse_version};
 use crate::vocabulary::{
@@ -55,8 +55,8 @@ pub struct PackageManifest {
     pub skills: Vec<Skill>,
     /// Path of `guards.json` in the bundle (GUARDS.md §3).
     pub guards: Option<String>,
-    /// `[onchain.<label>]` sections, by label (D2).
-    pub onchain: BTreeMap<String, Contract>,
+    /// `[contracts.<label>]` sections, by label (D2).
+    pub contracts: BTreeMap<String, Contract>,
     /// The file as written, as JSON, with the default `chains`: the release
     /// row's manifest.
     pub json: Value,
@@ -76,7 +76,7 @@ pub struct Skill {
 struct Card {
     package: CardInfo,
     #[serde(default)]
-    onchain: BTreeMap<String, Contract>,
+    contracts: BTreeMap<String, Contract>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -97,7 +97,7 @@ struct CardInfo {
     #[schemars(required)]
     _engine: Option<String>,
     /// Chain names or family wildcards (`evm:*`, `svm:*`). Defaults to the
-    /// chains with an onchain address, or none for a chain-neutral package.
+    /// chains of its `[contracts]` addresses, or none for a chain-neutral package.
     #[serde(default, deserialize_with = "read_chains")]
     #[schemars(schema_with = "chains_schema")]
     chains: Option<Vec<String>>,
@@ -142,7 +142,13 @@ impl PackageManifest {
     }
 
     pub fn parse(text: &str) -> Result<Self, ReleaseRejection> {
-        let value = toml::from_str(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
+        let value: toml::Value =
+            toml::from_str(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
+        // Unknown keys are not read, so the old section name would drop the
+        // package's contracts and their checks without a word.
+        if value.get("onchain").is_some() {
+            return Err(invalid("[onchain] is now [contracts]: rename the section"));
+        }
         Self::read(value)
     }
 
@@ -212,20 +218,21 @@ impl PackageManifest {
             }
         };
         let engine = parse_engine(&engine_text)?;
-        let Card { package, onchain } = card.try_into().map_err(invalid)?;
-        if let Some(label) = onchain.keys().find(|l| !is_name(l) || *l == "wallet") {
+        let Card { package, contracts } = card.try_into().map_err(invalid)?;
+        if let Some(label) = contracts.keys().find(|l| !is_name(l) || *l == "wallet") {
             return Err(self::invalid(format!(
-                "[onchain.{label}] the label must be [a-z0-9-] and not wallet"
+                "[contracts.{label}] the label must be [a-z0-9-] and not wallet"
             )));
         }
-        if onchain.contains_key("nonzero") {
-            return Err(self::invalid("[onchain.nonzero] nonzero is reserved"));
+        if contracts.contains_key("nonzero") {
+            return Err(self::invalid("[contracts.nonzero] nonzero is reserved"));
         }
         let mut json = serde_json::to_value(&value).map_err(|e| self::invalid(e.to_string()))?;
-        // D19: without `chains`, a package's chains are its `[onchain]`
+        // D19: without `chains`, a package's chains are its `[contracts]`
         // address keys, in the release row's manifest too.
         let chains = package.chains.or_else(|| {
-            let keys: BTreeSet<&String> = onchain.values().flat_map(|c| c.address.keys()).collect();
+            let keys: BTreeSet<&String> =
+                contracts.values().flat_map(|c| c.address.keys()).collect();
             (!keys.is_empty()).then(|| keys.into_iter().cloned().collect())
         });
         if let Some(chains) = &chains {
@@ -244,22 +251,22 @@ impl PackageManifest {
             tags: package.tags,
             skills: package.skills,
             guards: package.guards,
-            onchain,
+            contracts,
             json,
         })
     }
 
     /// The bundle members the file declares, itself included: its assets,
-    /// the generated `provenance.json` and, with `[onchain]`, each interface
+    /// the generated `provenance.json` and, with `[contracts]`, each interface
     /// file and the compiled `descriptor.json`. The component is optional: a
     /// package without one has no tools.
     pub fn members(&self) -> BTreeSet<String> {
         let mut members = BTreeSet::from([MANIFEST.to_owned(), PROVENANCE.to_owned()]);
         members.extend(self.assets().map(str::to_owned));
-        if !self.onchain.is_empty() {
+        if !self.contracts.is_empty() {
             members.insert(DESCRIPTOR.to_owned());
             members.extend(
-                self.onchain
+                self.contracts
                     .iter()
                     .filter_map(|(label, contract)| contract.interface(label)),
             );
@@ -272,7 +279,7 @@ impl PackageManifest {
     /// requires it) and the interfaces of entries that are only an address,
     /// unless an asset.
     pub(crate) fn optional(&self) -> BTreeSet<String> {
-        let mut optional: BTreeSet<String> = (self.onchain.iter())
+        let mut optional: BTreeSet<String> = (self.contracts.iter())
             .filter(|(_, contract)| contract.address_only())
             .filter_map(|(label, contract)| contract.interface(label))
             .collect();
@@ -283,17 +290,17 @@ impl PackageManifest {
         optional
     }
 
-    /// The `[onchain]` sections resolved against their interfaces in
+    /// The `[contracts]` sections resolved against their interfaces in
     /// `members`; `None` without any.
     pub(crate) fn descriptor(
         &self,
         members: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Option<Descriptor>, ReleaseRejection> {
-        if self.onchain.is_empty() {
+        if self.contracts.is_empty() {
             return Ok(None);
         }
         let chains = self.chains.as_deref().unwrap_or_default();
-        Descriptor::compile(&self.onchain, chains, members)
+        Descriptor::compile(&self.contracts, chains, members)
             .map(Some)
             .map_err(invalid)
     }
@@ -556,7 +563,7 @@ impl StoredManifest<'_> {
         description.unwrap_or_default().to_owned()
     }
 
-    /// `[package] chains`, which publish fills from `[onchain]`; `None` for
+    /// `[package] chains`, which publish fills from `[contracts]`; `None` for
     /// a chain-neutral package.
     pub fn chains(&self) -> Option<Vec<String>> {
         let chains = &self.0["package"]["chains"];
@@ -667,7 +674,7 @@ mod tests {
             let wildcard = format!("{f}:*");
             for selector in [name, &wildcard] {
                 let package = |key| {
-                    manifest(&format!("chains = [{selector:?}]\n[onchain.pool]\naddress = {{ {key:?} = {address:?} }}")).unwrap()
+                    manifest(&format!("chains = [{selector:?}]\n[contracts.pool]\naddress = {{ {key:?} = {address:?} }}")).unwrap()
                 };
                 assert!(package(name).descriptor(&BTreeMap::new()).is_ok());
                 assert!(package(&wildcard).descriptor(&BTreeMap::new()).is_err());
@@ -692,7 +699,7 @@ mod tests {
         assert_eq!(StoredManifest(&old).chains(), written.chains);
         assert!(manifest("").unwrap().chains.is_none());
         let inferred = manifest(
-            "[onchain.pool]\naddress = { base = \"0x0000000000000000000000000000000000000001\" }",
+            "[contracts.pool]\naddress = { base = \"0x0000000000000000000000000000000000000001\" }",
         )
         .unwrap();
         assert_eq!(inferred.json["package"]["chains"], json!(["base"]));

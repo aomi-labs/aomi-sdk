@@ -209,7 +209,7 @@
     "Card": {
       "description": "The keys the sandbox does not read.",
       "properties": {
-        "onchain": {
+        "contracts": {
           "additionalProperties": {
             "$ref": "#/definitions/Contract"
           },
@@ -228,7 +228,7 @@
       "properties": {
         "chains": {
           "default": null,
-          "description": "Chain names or family wildcards (`evm:*`, `svm:*`). Defaults to the\nchains with an onchain address, or none for a chain-neutral package.",
+          "description": "Chain names or family wildcards (`evm:*`, `svm:*`). Defaults to the\nchains of its `[contracts]` addresses, or none for a chain-neutral package.",
           "items": {
             "enum": [
               "ethereum",
@@ -323,7 +323,7 @@
     },
     "Contract": {
       "additionalProperties": false,
-      "description": "One `[onchain.<label>]`: a contract with `abi/<label>.json` or a program\nwith `idl/<label>.json`. An entry that is only an address, such as a token\nanother entry's `approval_spender` names, needs no interface file.",
+      "description": "One `[contracts.<label>]`: a contract with `abi/<label>.json` or a program\nwith `idl/<label>.json`. An entry that is only an address, such as a token\nanother entry's `approval_spender` names, needs no interface file.",
       "properties": {
         "address": {
           "additionalProperties": {
@@ -339,7 +339,7 @@
             }
           ],
           "default": false,
-          "description": "The tokens this contract may be approved for: `true`, or by standard\nthe labels of `[onchain]` entries."
+          "description": "The tokens this contract may be approved for: `true`, or by standard\nthe labels of `[contracts]` entries."
         },
         "check": {
           "additionalProperties": {

@@ -1,15 +1,15 @@
 //! solana-stake: check an unsigned Marinade staking transaction that a venue
 //! built, then stage its instructions for review. Staking by hand needs no
-//! code: the skill stages `deposit` against `[onchain.staking]`.
+//! code: the skill stages `deposit` against `[contracts.staking]`.
 
 use aomi_sdk::svm::{Pubkey, Transaction};
 use aomi_sdk::{Ctx, Family, Outcome, Result, StageTx, Tool, chain, err};
 use serde_json::json;
 
-// One module per `[onchain.<label>]`, from `generated/descriptor.json`:
-// `staking::ADDRESS` is Marinade's program. A package with `[onchain]`
+// One module per `[contracts.<label>]`, from `generated/descriptor.json`:
+// `staking::ADDRESS` is Marinade's program. A package with `[contracts]`
 // entries and tools must compile this, or publishing refuses it.
-aomi_sdk::onchain!();
+aomi_sdk::contracts!();
 
 /// Programs a staking transaction may call besides Marinade: compute budget
 /// and the associated token account program (to create the mSOL account).

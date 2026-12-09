@@ -1,12 +1,12 @@
 ---
 name: package-builder
-description: Build, check and publish an Aomi package or agent with the `aomi build` commands. Use when asked to support a protocol or API in Aomi, scaffold a package, add a contract (ABI or IDL), add a tool, write [onchain] money checks, fix `aomi build doctor` findings, or publish, promote or roll back a release.
+description: Build, check and publish an Aomi package or agent with the `aomi build` commands. Use when asked to support a protocol or API in Aomi, scaffold a package, add a contract (ABI or IDL), add a tool, write [contracts] money checks, fix `aomi build doctor` findings, or publish, promote or roll back a release.
 ---
 
 # package-builder
 
 A package is a folder with `aomi.toml`: skills (`skills/*.md`, the model's
-instructions), optional `[onchain.<label>]` contract facts with their ABI or
+instructions), optional `[contracts.<label>]` contract facts with their ABI or
 IDL, and optional Rust tools in `src/` (built to a `wasm32-wasip2`
 component). No `src/` means a text-only package with no tools. A
 project root `aomi.toml` lists packages and agents under one publisher.
@@ -51,11 +51,11 @@ Run from the project root. `--package <name>` names a package of the root
 2. Write the skill: when to use the package, the steps, the rules. Name
    contracts by label (`pool`) and the person's address as `wallet`; never
    paste addresses into the text.
-3. `aomi build onchain add <label> <address> --chain <chain> --package <name>`
+3. `aomi build contracts add <label> <address> --chain <chain> --package <name>`
    (`--chain` takes a word such as `base` or an EVM id such as `8453`)
    fetches the ABI from Aomi's registry (`<program id>` with no `--chain` on
    Solana), or `--file <abi.json> --address <chain>=<address>`. It writes the
-   trimmed interface and an `[onchain.<label>]` stub with proposed `write`
+   trimmed interface and a `[contracts.<label>]` stub with proposed `write`
    and `check` lines as comments: uncomment only what the package stages
    and the checks you confirmed against the protocol's docs.
    - On EVM, `check.<fn>` checks an argument or tuple field (`"arg.field"`).
@@ -71,7 +71,7 @@ Run from the project root. `--package <name>` names a package of the root
 4. Text is enough for most protocols: the model stages calls with the core
    tools. Add a tool only for an off-chain API, data shaping, or calldata
    the model would get wrong: `aomi build tool add <name> --package <pkg>`,
-   then `aomi build gen --package <pkg>` and `aomi_sdk::onchain!()` in
+   then `aomi build gen --package <pkg>` and `aomi_sdk::contracts!()` in
    `src/lib.rs` to embed the descriptor. On Solana, read program addresses from
    `<label>::ADDRESS` and enable `svm` for transaction decoding. EVM
    interfaces need the SDK’s `evm` feature for typed calls such as
@@ -84,7 +84,7 @@ Run from the project root. `--package <name>` names a package of the root
    simulations, strict matching (an unrecorded request or an unused reply
    fails the case). Both runners enforce `[capabilities]` for transaction
    families and signatures. Staged transactions are checked against the package's
-   own `[onchain]` rows; checks that need Aomi's built-in rows run at
+   own `[contracts]` rows; checks that need Aomi's built-in rows run at
    publish or when staged (the report lists them). Tool logic also runs
    natively under `cargo test` with `aomi_sdk::testing::run_fixtures!`.
    `aomi build pack --out <dir>` keeps the bundles.
@@ -113,7 +113,7 @@ Run from the project root. `--package <name>` names a package of the root
 - One word, one meaning: agent, package, tool, skill. A release is immutable.
 - Names are `[a-z0-9-]`; descriptions are one sentence that starts with a
   verb and names the chains.
-- Declare `[package] chains` (or let `[onchain]` address keys imply them)
+- Declare `[package] chains` (or let `[contracts]` address keys imply them)
   and `tags` from the fixed list; publish refuses unknown words.
 - Never weaken a `check` to make a stage pass: fix the call instead.
 - Doctor in CI is not set up yet; run it before every publish.

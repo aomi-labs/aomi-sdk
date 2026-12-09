@@ -14,8 +14,8 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 - `sdk`: the `aomi-sdk` crate (the `Tool` trait, `package!`, `http`, `secrets`, `testing`) and its WIT in `sdk/wit`
 - `openapi`: the `aomi-openapi` CLI, which generates clients and tools from OpenAPI specs. See [`docs/aomi-openapi.md`](./docs/aomi-openapi.md)
 - `spec`, `sandbox`, `idl`: `aomi-spec` (the rules a package is judged by), `aomi-sandbox` (the runtime that runs it) and `aomi-idl`
-- `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, pack, onchain, doctor)
-- `macros`: `aomi_sdk::onchain!()`, typed calls from a package's `[onchain]` descriptor
+- `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, pack, contracts add, doctor)
+- `macros`: `aomi_sdk::contracts!()`, typed calls from a package's `[contracts]` descriptor
 - `sdk/examples/hello-reader`, `sdk/examples/keyed-header`: example packages
 - `examples/`: the projects the Build docs embed (`evm-lend`, `solana-stake`, `agent-project`); `scripts/examples.sh` checks them as CI does. See [`examples/README.md`](./examples/README.md)
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator and its runtime
@@ -40,9 +40,9 @@ outside this repository pins a git revision of it; see
 ```bash
 aomi build init my-project --publisher my-org   # root aomi.toml, aomi.schema.json, packages/my-project
 cd my-project
-aomi build onchain add pool 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2 --chain ethereum --package my-project
+aomi build contracts add pool 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2 --chain ethereum --package my-project
 aomi build tool add price --package my-project   # only when text is not enough
-aomi build gen --package my-project              # typed calls: aomi_sdk::onchain!()
+aomi build gen --package my-project              # typed calls: aomi_sdk::contracts!()
 aomi build doctor && aomi build test             # test: each fixtures/<case>.json in the sandbox
 aomi build publish --promote
 ```

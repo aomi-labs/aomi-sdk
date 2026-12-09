@@ -5,7 +5,7 @@ The hidden binary behind `aomi build` (`@aomi-labs/cli`; npm ships it as
 server publishes with, and runs the component in `aomi-sandbox`.
 
 Commands: `check`, `test`, `pack`, `manifest`, `init`, `new package|agent`, `tool add`,
-`onchain add`, `gen`, `doctor`. Every command prints one JSON object on stdout; a refusal prints
+`contracts add`, `gen`, `doctor`. Every command prints one JSON object on stdout; a refusal prints
 `{"error":{"code","message"}}` and exits 1.
 
 **Versions and provenance** (`sdk/wit/CONTRACT.md` §8, §14). Every package's `aomi.toml` says
@@ -35,7 +35,7 @@ including when the package has zero cases. During each case, HTTP goes to a loca
 answering from the case's exchanges (the sandbox's `test-resolve`, enabled in this binary only);
 chain reads and simulations are answered from its recorded replies; the verdict is
 `aomi_sdk::fixture::verdict`, as in `aomi_sdk::testing`. The transactions a `prepared` outcome
-stages are checked against the package's own `[onchain]` rows. For Solana instructions,
+stages are checked against the package's own `[contracts]` rows. For Solana instructions,
 set the fixture's `svm_cluster` to the wallet's active cluster. Omitting it gives the leg a
 `host` result. The report:
 

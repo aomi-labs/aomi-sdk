@@ -1,7 +1,7 @@
 //! A package's guard data (GUARDS §3): evaluators from Aomi's catalogue,
 //! with extra deployments that count only once the release is verified, and
 //! tables any package may ship. It is the package's `guards.json`, or what
-//! the registry compiles from its `[onchain]` section (D6): each write a row
+//! the registry compiles from its `[contracts]` section (D6): each write a row
 //! whose checks add to the catalogue's. [`PackageGuards::parse`] reads a
 //! `guards.json`, which names evaluators and tables only;
 //! [`PackageGuards::validate`] is the one check, run at build and publish.
@@ -18,7 +18,7 @@ use super::{Catalogue, SupportedAction};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageGuards {
-    /// [`PackageGuards::COMPILED`] on what `[onchain]` compiles to; a
+    /// [`PackageGuards::COMPILED`] on what `[contracts]` compiles to; a
     /// `guards.json` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
@@ -26,15 +26,15 @@ pub struct PackageGuards {
     pub evaluators: Vec<EvaluatorRef>,
     #[serde(default)]
     pub tables: Vec<GuardTable>,
-    /// `[onchain]` EVM writes, each with its checks and native-value
+    /// `[contracts]` EVM writes, each with its checks and native-value
     /// policy. In a chat where the release is verified they add to the
     /// catalogue at their deployment and selector, and vouch for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<SupportedAction>,
-    /// `[onchain]` Solana instructions by cluster, the same way.
+    /// `[contracts]` Solana instructions by cluster, the same way.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub instructions: BTreeMap<String, Vec<SvmAction>>,
-    /// The token approvals `[onchain]` declares. In a chat where the release
+    /// The token approvals `[contracts]` declares. In a chat where the release
     /// is verified each adds its pair to the known spenders, and limits no
     /// other approval.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -175,7 +175,7 @@ impl PackageGuards {
     /// `guards.json` checked against the catalogue: known evaluator ids named
     /// once, deployments a built-in evaluator accepts, unique table ids and
     /// tables that resolve. Writes, instructions and spenders come only from
-    /// `[onchain]`.
+    /// `[contracts]`.
     pub fn parse(bytes: &[u8], catalogue: &dyn Catalogue) -> anyhow::Result<Self> {
         let guards: Self = serde_json::from_slice(bytes)?;
         anyhow::ensure!(
@@ -190,7 +190,7 @@ impl PackageGuards {
     }
 
     /// The stored guards of a release of `package` (`<publisher>/<name>`).
-    /// What `[onchain]` compiles to, alone or beside a `guards.json`, must be
+    /// What `[contracts]` compiles to, alone or beside a `guards.json`, must be
     /// this build's format, each row's guard id under the package id: rows
     /// compiled before (C1's evaluator-wide `verify`, ids without the
     /// publisher, rows without `verify`) cannot be told apart from rows that
@@ -201,7 +201,7 @@ impl PackageGuards {
         package: &str,
     ) -> anyhow::Result<Self> {
         let guards: Self = serde_json::from_value(value)?;
-        let compiled = !envelope["onchain"].is_null() && envelope["guards"].is_null();
+        let compiled = !envelope["contracts"].is_null() && envelope["guards"].is_null();
         let rows = !(guards.writes.is_empty() && guards.instructions.is_empty());
         let prefix = format!("{package}/");
         let mut ids = (guards.writes.iter().map(|row| &row.guard_id)).chain(
@@ -216,7 +216,7 @@ impl PackageGuards {
                 || (guards.version == Some(Self::COMPILED)
                     && (!compiled || guards.evaluators.is_empty())
                     && ids.all(|id| id.starts_with(&prefix))),
-            "guards compiled from [onchain] by an older build; publish the release again"
+            "guards compiled from [contracts] by an older build; publish the release again"
         );
         Ok(guards)
     }
@@ -319,11 +319,11 @@ mod tests {
     use super::*;
     use crate::guards::EvaluatorIds;
 
-    /// Rows `[onchain]` compiled beside a `guards.json` are held to this
+    /// Rows `[contracts]` compiled beside a `guards.json` are held to this
     /// build's format, as they are alone; evaluators alone are not.
     #[test]
     fn rows_beside_a_guards_json_must_be_this_builds() {
-        let envelope = json!({"onchain": {"contracts": {}}, "guards": "guards.json"});
+        let envelope = json!({"contracts": {"descriptor": "d", "interfaces": {}, "chains": []}, "guards": "guards.json"});
         let row = json!({
             "protocol": "aomi/bridge", "action": "send", "chainId": 1,
             "target": "0x1111111111111111111111111111111111111111",

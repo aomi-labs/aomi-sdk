@@ -1,7 +1,7 @@
 //! The rules Aomi judges a package by, public so a builder runs the same
 //! checks the server does:
 //!
-//! - [`guards`]: the guard rule language (envelope, `guards.json`, `[onchain]`
+//! - [`guards`]: the guard rule language (envelope, `guards.json`, `[contracts]`
 //!   rows) and its checks; evaluating a transaction is the host's.
 //! - [`tool_schema`]: the tool parameter schema grammar model providers accept.
 //! - [`vocabulary`]: the chain and tag words an `aomi.toml` may use.
@@ -24,11 +24,11 @@ mod agent;
 #[cfg(feature = "release")]
 mod bundle;
 #[cfg(feature = "release")]
+mod contracts;
+#[cfg(feature = "release")]
 mod icon;
 #[cfg(feature = "release")]
 mod manifest;
-#[cfg(feature = "release")]
-mod onchain;
 #[cfg(feature = "release")]
 mod provenance;
 #[cfg(feature = "release")]
@@ -56,12 +56,12 @@ pub use bundle::{
     ToolAudience,
 };
 #[cfg(feature = "release")]
-pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot};
-#[cfg(feature = "release")]
-pub use onchain::{
+pub use contracts::{
     Approvals, Check, Contract, Deployment, Descriptor, Expect, Position, TokenOwner, Tokens,
     Write, is_address,
 };
+#[cfg(feature = "release")]
+pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot};
 #[cfg(feature = "release")]
 pub use provenance::{BUNDLE_FORMAT, BuiltBy, PROVENANCE, Provenance};
 

@@ -1,4 +1,4 @@
-//! Contract facts (D2): the `[onchain.<label>]` sections of `aomi.toml`,
+//! Contract facts (D2): the `[contracts.<label>]` sections of `aomi.toml`,
 //! each beside its interface file (D3), and the one `descriptor.json` they
 //! compile to at pack time. Everything downstream reads the descriptor.
 
@@ -21,7 +21,7 @@ use crate::vocabulary::{CHAINS, wildcard_family, word};
 
 pub(crate) const DESCRIPTOR: &str = "descriptor.json";
 
-/// One `[onchain.<label>]`: a contract with `abi/<label>.json` or a program
+/// One `[contracts.<label>]`: a contract with `abi/<label>.json` or a program
 /// with `idl/<label>.json`. An entry that is only an address, such as a token
 /// another entry's `approval_spender` names, needs no interface file.
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
@@ -34,7 +34,7 @@ pub struct Contract {
     #[serde(default)]
     pub write: Vec<String>,
     /// The tokens this contract may be approved for: `true`, or by standard
-    /// the labels of `[onchain]` entries.
+    /// the labels of `[contracts]` entries.
     #[serde(default)]
     pub approval_spender: Approvals,
     /// The writes that may carry native value.
@@ -127,7 +127,7 @@ pub struct TokenOwner {
     pub token_owner: String,
 }
 
-/// `descriptor.json`: every `[onchain]` contract resolved against its
+/// `descriptor.json`: every `[contracts]` entry resolved against its
 /// interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -271,7 +271,7 @@ impl Contract {
         }
     }
 
-    /// The `[onchain.<label>]` head with `address`, as a lookup returns it
+    /// The `[contracts.<label>]` head with `address`, as a lookup returns it
     /// for an author to paste and `contracts add` writes it.
     pub fn reference(label: &str, address: &BTreeMap<String, String>) -> String {
         let address: Vec<_> = address
@@ -279,7 +279,7 @@ impl Contract {
             .map(|(chain, address)| format!("{chain} = {address:?}"))
             .collect();
         format!(
-            "[onchain.{label}]\naddress = {{ {} }}\n",
+            "[contracts.{label}]\naddress = {{ {} }}\n",
             address.join(", ")
         )
     }
@@ -311,17 +311,19 @@ impl Descriptor {
     /// labels, chains (inside `chains`), addresses, writes, checks and
     /// `verify` are checked here, so a typo fails the build.
     pub(crate) fn compile(
-        onchain: &BTreeMap<String, Contract>,
+        contracts: &BTreeMap<String, Contract>,
         chains: &[String],
         members: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, String> {
-        let mut contracts = BTreeMap::new();
-        for (label, contract) in onchain {
-            let deployment = Deployment::compile(label, contract, onchain, chains, members)
-                .map_err(|e| format!("[onchain.{label}] {e}"))?;
-            contracts.insert(label.clone(), deployment);
+        let mut deployments = BTreeMap::new();
+        for (label, contract) in contracts {
+            let deployment = Deployment::compile(label, contract, contracts, chains, members)
+                .map_err(|e| format!("[contracts.{label}] {e}"))?;
+            deployments.insert(label.clone(), deployment);
         }
-        Ok(Self { contracts })
+        Ok(Self {
+            contracts: deployments,
+        })
     }
 
     /// The file pack writes, its interfaces in `members`: RFC 8785 JSON, so
@@ -437,7 +439,7 @@ impl Descriptor {
             let approvals = d.approval_spender.each();
             if d.family == Family::Svm && !approvals.is_empty() {
                 return Err(format!(
-                    "[onchain.{label}] approval_spender is for EVM contracts"
+                    "[contracts.{label}] approval_spender is for EVM contracts"
                 ));
             }
             for (standard, token) in approvals {
@@ -458,7 +460,7 @@ impl Descriptor {
             for write in &d.writes {
                 let unsupported = |check: &Check| {
                     format!(
-                        "[onchain.{label}] check {}.{}: a guard cannot check this yet",
+                        "[contracts.{label}] check {}.{}: a guard cannot check this yet",
                         write.name, check.name
                     )
                 };
@@ -490,7 +492,7 @@ impl Descriptor {
                             continue;
                         }
                         let cluster = cluster(chain)
-                            .ok_or_else(|| format!("[onchain.{label}] {chain} has no cluster"))?;
+                            .ok_or_else(|| format!("[contracts.{label}] {chain} has no cluster"))?;
                         let rows = guards.instructions.entry(cluster.into()).or_default();
                         rows.push(SvmAction {
                             protocol: package.to_owned(),
@@ -564,7 +566,7 @@ impl Descriptor {
                     let blocks = checks.iter().any(|check| check.action.is_block());
                     if blocks && catalogue.shared_transfer(chain_id, address, selector) {
                         return Err(format!(
-                            "[onchain.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse everyone's transfers of it; remove it",
+                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse everyone's transfers of it; remove it",
                             write.name
                         ));
                     }
@@ -573,7 +575,7 @@ impl Descriptor {
                         && catalogue.has_row(chain_id, address, selector)
                     {
                         return Err(format!(
-                            "[onchain.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse every other approval of it; remove it and declare the spender on its own entry: approval_spender = {{ erc20 = [\"{label}\"] }}",
+                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse every other approval of it; remove it and declare the spender on its own entry: approval_spender = {{ erc20 = [\"{label}\"] }}",
                             write.name
                         ));
                     }
@@ -934,7 +936,7 @@ impl Deployment {
     fn compile(
         label: &str,
         contract: &Contract,
-        onchain: &BTreeMap<String, Contract>,
+        contracts: &BTreeMap<String, Contract>,
         chains: &[String],
         members: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Self, String> {
@@ -977,9 +979,9 @@ impl Deployment {
         };
         for (_, token) in contract.approval_spender.each() {
             let Some(token) = token else { continue };
-            let entry = onchain
+            let entry = contracts
                 .get(token)
-                .ok_or_else(|| format!("approval_spender {token} is not an [onchain] label"))?;
+                .ok_or_else(|| format!("approval_spender {token} is not a [contracts] label"))?;
             if !entry.address.keys().any(|c| address.contains_key(c)) {
                 return Err(format!("approval_spender {token} shares no chain with it"));
             }
@@ -1036,7 +1038,7 @@ impl Deployment {
                     let slot = found.slot(arg).ok_or_else(|| {
                         format!("{key} {name}: {arg} is not one of its arguments")
                     })?;
-                    slot.accepts(expect, &contract.address, onchain)
+                    slot.accepts(expect, &contract.address, contracts)
                         .map_err(|e| format!("{key} {name}.{arg}: {e}"))?;
                     if checks
                         .iter()
@@ -1405,16 +1407,16 @@ impl Slot {
         &self,
         expect: &Expect,
         address: &BTreeMap<String, String>,
-        onchain: &BTreeMap<String, Contract>,
+        contracts: &BTreeMap<String, Contract>,
     ) -> Result<(), String> {
         let reference = |text: &str| -> Result<bool, String> {
             let Some(target) = text.strip_prefix('$') else {
                 return Ok(false);
             };
             if target != "wallet" {
-                let contract = onchain
+                let contract = contracts
                     .get(target)
-                    .ok_or_else(|| format!("{text} names no [onchain] label"))?;
+                    .ok_or_else(|| format!("{text} names no [contracts] label"))?;
                 if let Some(chain) = address.keys().find(|c| !contract.address.contains_key(*c)) {
                     return Err(format!("{text} has no address on {chain}"));
                 }
@@ -1440,7 +1442,7 @@ impl Slot {
                     if matches!(option, Expect::TokenOwner(_) | Expect::Any(_)) {
                         return Err("a list holds values, not token_owner or lists".into());
                     }
-                    self.accepts(option, address, onchain)?;
+                    self.accepts(option, address, contracts)?;
                 }
                 return Ok(());
             }
@@ -1570,8 +1572,8 @@ mod tests {
             ))
             .unwrap();
             let compile = |contract| {
-                let onchain = [("token".to_owned(), contract)].into();
-                Descriptor::compile(&onchain, &["base".into()], &members)?.guards(
+                let contracts = [("token".to_owned(), contract)].into();
+                Descriptor::compile(&contracts, &["base".into()], &members)?.guards(
                     "local/demo",
                     &members,
                     &SharedToken,

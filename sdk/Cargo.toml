@@ -9,7 +9,7 @@ description = "Guest SDK for Aomi packages (aomi:package@1.0.0 WebAssembly compo
 
 [features]
 default = []
-# Typed EVM calls in `onchain!()` and `chain::evm(id).at(view).provider()`, an alloy `RootProvider`
+# Typed EVM calls in `contracts!()` and `chain::evm(id).at(view).provider()`, an alloy `RootProvider`
 # over the host's `evm-read`; the alloy crates as `aomi_sdk::alloy`.
 evm = [
     "aomi-sdk-macros/evm",

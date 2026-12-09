@@ -1,5 +1,5 @@
-//! `aomi_sdk::onchain!()`: typed calls for the contracts a package's
-//! `[onchain]` sections describe, read from the `generated/descriptor.json`
+//! `aomi_sdk::contracts!()`: typed calls for the contracts a package's
+//! `[contracts]` sections describe, read from the `generated/descriptor.json`
 //! that `aomi build gen` writes.
 
 use std::path::{Path, PathBuf};
@@ -10,13 +10,13 @@ use quote::quote;
 use serde_json::Value;
 use sha2::Digest;
 
-/// One module per `[onchain.<label>]`, named after the label with `-` as
+/// One module per `[contracts.<label>]`, named after the label with `-` as
 /// `_`: `ADDRESS`, the deployments by chain name, and on EVM the call types
 /// of the writes and reads the descriptor lists (`pool::supplyCall`). The
 /// argument is the package folder relative to the crate's `Cargo.toml`;
 /// the crate's own folder by default.
 #[proc_macro]
-pub fn onchain(input: TokenStream) -> TokenStream {
+pub fn contracts(input: TokenStream) -> TokenStream {
     let folder = match input.is_empty() {
         true => String::new(),
         false => syn::parse_macro_input!(input as syn::LitStr).value(),
@@ -47,7 +47,7 @@ fn expand(folder: &str) -> Result<Tokens, String> {
     let mut modules = Vec::new();
     for (label, contract) in contracts {
         let module: syn::Ident = syn::parse_str(&label.replace('-', "_"))
-            .map_err(|_| format!("[onchain.{label}] is not a Rust name; rename the label"))?;
+            .map_err(|_| format!("[contracts.{label}] is not a Rust name; rename the label"))?;
         let address =
             contract["address"]
                 .as_object()
@@ -142,7 +142,7 @@ fn evm(file: &Path, label: &str, contract: &Value) -> Result<Tokens, String> {
 #[cfg(not(feature = "evm"))]
 fn evm(_: &Path, label: &str, _: &Value) -> Result<Tokens, String> {
     Err(format!(
-        "[onchain.{label}] has an EVM interface; enable the aomi-sdk `evm` feature"
+        "[contracts.{label}] has an EVM interface; enable the aomi-sdk `evm` feature"
     ))
 }
 

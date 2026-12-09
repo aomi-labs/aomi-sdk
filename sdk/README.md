@@ -25,7 +25,7 @@ serde_json = "1"
 aomi-sdk 8 is not on crates.io yet (the newest there is 7.0.0), so `aomi-sdk = "8"` does not
 resolve: pin a git revision. This one is the revision Aomi's runtime and its own packages
 (`aomi-labs/packages`) use; `aomi build tool add` writes the revision its `aomi-build-core` was
-built from. Add `features = ["evm"]` for typed EVM calls (`onchain!()`) or `["svm"]` for Solana.
+built from. Add `features = ["evm"]` for typed EVM calls (`contracts!()`) or `["svm"]` for Solana.
 Once 8.x is on crates.io, `aomi-sdk = "8"` works.
 
 ```rust
@@ -71,7 +71,7 @@ code. See the two examples:
 | `http::{get, post, put, patch, delete}` | `.query/.header/.json/.body`, `.send().await`; `Response::{status, headers, bytes, text, json, record}` |
 | `secrets::{has, hmac_sha256, reveal}` | slots from `aomi.toml`; values stay in the host unless `reveal = true` |
 | `chain::evm(id)` | `call`, `balance`, `code`, `nonce`, `block_number`, `receipt`, `transaction`, `read`, `.at(View)`; feature `evm`: `.provider()`, an alloy `RootProvider` over the same reads (a "pending" block argument reads as "latest"; alloy crates re-exported as `aomi_sdk::alloy`) |
-| `onchain!()` | a module per `[onchain.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, plus typed EVM calls with feature `evm`, `pool::supplyCall { .. }.abi_encode()` |
+| `contracts!()` | a module per `[contracts.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, plus typed EVM calls with feature `evm`, `pool::supplyCall { .. }.abi_encode()` |
 | `chain::svm(cluster)` | `account`, `balance`, `token_accounts`, `signatures`, `transaction`, `read` |
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
@@ -120,7 +120,7 @@ their recorded replies, and its exact outcome (`data`, `prepared` for a stage ou
 [`schema/fixture-v1.schema.json`](./schema/fixture-v1.schema.json). The same
 file runs natively under `cargo test` and as the compiled component in the real
 sandbox (`aomi build test`, which also checks staged transactions against the
-package's `[onchain]` rows).
+package's `[contracts]` rows).
 
 With feature `testing` in the package's dev-dependencies, a case is one line:
 

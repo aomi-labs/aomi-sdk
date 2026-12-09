@@ -4,7 +4,7 @@
 //! re-pack (the checks that need Aomi's built-in guard rows run at publish); `manifest` reads a
 //! package's name, or a project's packages and agents, without packing.
 //! `init`, `new` and `tool add` write the files an author starts from;
-//! `onchain add` writes an ABI or IDL into a package; `gen` writes what its
+//! `contracts add` writes an ABI or IDL into a package; `gen` writes what its
 //! code reads of its release. `doctor` checks a project locally. `test`
 //! runs a package's fixture cases on its component in the sandbox.
 //!
@@ -48,7 +48,7 @@ enum Command {
     /// on its component in the sandbox, against the recorded HTTP, chain
     /// and simulation replies, after packing and checking it as `check`
     /// does. Staged transactions are checked against the package's own
-    /// `[onchain]` rows.
+    /// `[contracts]` rows.
     Test {
         folder: PathBuf,
         /// The built component, in place of the folder's `package.wasm`.
@@ -78,8 +78,8 @@ enum Command {
     New(New),
     #[command(subcommand)]
     Tool(ToolCommand),
-    /// Write `generated/descriptor.json` and `generated/onchain.ts` from a
-    /// package's `[onchain]` sections.
+    /// Write `generated/descriptor.json` and `generated/contracts.ts` from a
+    /// package's `[contracts]` sections.
     Gen {
         #[arg(default_value = ".")]
         package: PathBuf,
@@ -93,7 +93,7 @@ enum Command {
         out: PathBuf,
     },
     #[command(subcommand)]
-    Onchain(Onchain),
+    Contracts(Contracts),
     /// Check a project (root `aomi.toml`) or one package folder locally.
     Doctor {
         #[arg(default_value = ".")]
@@ -128,9 +128,9 @@ enum ToolCommand {
 }
 
 #[derive(Subcommand)]
-enum Onchain {
+enum Contracts {
     /// Add an ABI (EVM) or IDL (Solana) to a package, as `abi/<label>.json`
-    /// or `idl/<label>.json`, with an `[onchain.<label>]` entry.
+    /// or `idl/<label>.json`, with a `[contracts.<label>]` entry.
     #[command(group = clap::ArgGroup::new("source").required(true))]
     Add {
         label: String,
@@ -267,7 +267,7 @@ impl Command {
                     "out": out,
                 }))
             }
-            Self::Onchain(Onchain::Add {
+            Self::Contracts(Contracts::Add {
                 label,
                 file,
                 lookup,

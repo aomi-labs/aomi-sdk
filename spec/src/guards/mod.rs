@@ -4,7 +4,7 @@
 //! is the host's.
 //!
 //! - [`Envelope`]: the capability envelope, whose hash identifies a release.
-//! - [`PackageGuards`]: a package's `guards.json`, or what `[onchain]`
+//! - [`PackageGuards`]: a package's `guards.json`, or what `[contracts]`
 //!   compiles to: evaluators, tables, writes, instructions and spenders.
 //! - [`SupportedAction`] / [`svm::SvmAction`]: one EVM or Solana row.
 //! - [`Catalogue`]: the questions the checks ask of the built-in rows.
@@ -18,8 +18,8 @@ pub mod table;
 
 pub use catalogue::{Catalogue, EVALUATORS, EvaluatorIds, Evaluators, evaluators, is_evaluator};
 pub use envelope::{
-    Domain, Envelope, Family, Onchain, SecretEncoding, SecretOwner, Signature, SignatureKind, Slot,
-    SlotUse,
+    Contracts, Domain, Envelope, Family, SecretEncoding, SecretOwner, Signature, SignatureKind,
+    Slot, SlotUse,
 };
 pub use evm::{ArgCheck, DeploymentDescriptors, SupportedAction};
 pub use package::PackageGuards;
