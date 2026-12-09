@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use aomi_sandbox::Sandbox;
-use aomi_spec::{BuiltBy, Bundle, EvaluatorIds, Provenance};
+use aomi_spec::{BuiltBy, Bundle, EvaluatorIds, Provenance, TokenRegistry};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -96,7 +96,7 @@ fn upload(members: &[(&str, &[u8])]) -> Vec<u8> {
 async fn manager_publish(tar: &[u8]) -> Value {
     let checked = match Bundle::from_tar(tar, &EvaluatorIds) {
         Ok(bundle) => bundle
-            .check(&Sandbox::new().unwrap(), "local")
+            .check(&Sandbox::new().unwrap(), "local", &TokenRegistry::default())
             .await
             .map(|c| c.release),
         Err(rejection) => Err(rejection),
@@ -1315,10 +1315,6 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
             "$nonzero needs a scalar",
         ),
         (
-            format!("{toml}\n[onchain.router.title]\nswap = \"Swap {{desc.dstReceiver}}\""),
-            "must name a top-level argument",
-        ),
-        (
             format!("{toml}\n[onchain.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
             "nonzero is reserved",
         ),
@@ -1328,5 +1324,162 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
             panic!("expected {message}");
         };
         assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+}
+
+/// RV-SDK2 9: `check` holds token entries against the registry, never
+/// skipping them; `test` reads `--tokens` the same way (TD-SDK9).
+#[test]
+fn check_and_test_need_the_registry_for_token_entries() {
+    let package = |name: &str, token: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = format!(
+            "[package]\nname = \"{name}\"\ndescription = \"Coins.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\nskills = [{{ id = \"coin\", path = \"skills/coin.md\", description = \"Coin.\" }}]\n{token}"
+        );
+        std::fs::write(dir.path().join("aomi.toml"), toml).unwrap();
+        std::fs::create_dir_all(dir.path().join("skills")).unwrap();
+        std::fs::write(dir.path().join("skills/coin.md"), "Coins.").unwrap();
+        dir
+    };
+    let tokens = package(
+        "tokens",
+        "[onchain.usdc]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\ntoken = { symbol = \"USDC\", name = \"USD Coin\", decimals = 6 }\n",
+    );
+    let coin = package(
+        "coin",
+        "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"USDC\", name = \"Mine\", decimals = 6 }\n",
+    );
+    for command in ["check", "test"] {
+        let (refused, ok) = core(&[command, path(coin.path())]);
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(!ok, "{refused}");
+        for says in ["none was given", "Build API", "offline, pass --tokens"] {
+            assert!(message.contains(says), "{says}: {message}");
+        }
+        let (refused, ok) = core(&[command, path(coin.path()), "--tokens", path(tokens.path())]);
+        assert!(
+            !ok && refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("reads as"),
+            "{refused}"
+        );
+        // RV-SDK3 (RV-SDK2 9): the native coins are the SDK's, here as on the
+        // host.
+        let ether = package(
+            "ether",
+            "[onchain.coin]\naddress = { base = \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }\ntoken = { symbol = \"ETH\", name = \"Mine\", decimals = 18 }\n",
+        );
+        let (refused, ok) = core(&[command, path(ether.path()), "--tokens", path(tokens.path())]);
+        assert!(
+            !ok && refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("native coin ETH"),
+            "{refused}"
+        );
+        // The registry passes against itself; a package without tokens needs none.
+        let (checked, ok) = core(&[
+            command,
+            path(tokens.path()),
+            "--tokens",
+            path(tokens.path()),
+        ]);
+        assert!(ok, "{checked}");
+        let plain = package("plain", "");
+        let (checked, ok) = core(&[command, path(plain.path())]);
+        assert!(ok, "{checked}");
+    }
+}
+
+/// RV-SDK-DOCS 1: a Rust package folder checked without its component would
+/// pack as text-only and list none of its tools. `check`, `pack` and `test`
+/// refuse it; with the component, the release lists its tools.
+#[test]
+fn a_rust_package_is_never_checked_without_its_component() {
+    let package = folder(&hello());
+    let out = package.path().join("out.tar");
+    // Cargo reads the legacy `[project]` header as `[package]`.
+    for header in ["package", "project"] {
+        std::fs::write(
+            package.path().join("Cargo.toml"),
+            format!("[{header}]\nname = \"hello-reader\"\n"),
+        )
+        .unwrap();
+        for args in [
+            vec!["check", path(package.path())],
+            vec!["pack", path(package.path()), "--out", path(&out)],
+            vec!["test", path(package.path())],
+        ] {
+            let (refused, ok) = core(&args);
+            assert!(!ok, "{args:?}: {refused}");
+            assert_eq!(
+                refused["error"]["code"], "component_missing",
+                "{args:?}: {refused}"
+            );
+            let message = refused["error"]["message"].as_str().unwrap();
+            for says in ["Cargo.toml", "--wasm", "aomi build pack"] {
+                assert!(message.contains(says), "{says}: {message}");
+            }
+        }
+    }
+    let wasm = Path::new(FIXTURES).join("hello_reader.wasm");
+    let (checked, ok) = core(&["check", path(package.path()), "--wasm", path(&wasm)]);
+    assert!(ok, "{checked}");
+    assert_eq!(checked["release"]["tools"][0]["name"], "price", "{checked}");
+}
+
+/// RV-SDK10 2: a virtual workspace `Cargo.toml` (no `[package]`) beside a
+/// text-only package defines no crate, so `check`, `pack` and `test` read
+/// the folder as text-only rather than asking for a component.
+#[test]
+fn a_virtual_workspace_manifest_is_not_a_rust_package() {
+    let package = folder(&hello());
+    std::fs::write(
+        package.path().join("Cargo.toml"),
+        "[workspace]\nmembers = []\n",
+    )
+    .unwrap();
+    let out = package.path().join("out.tar");
+    for args in [
+        vec!["check", path(package.path())],
+        vec!["pack", path(package.path()), "--out", path(&out)],
+        vec!["test", path(package.path())],
+    ] {
+        let (report, ok) = core(&args);
+        assert!(ok, "{args:?}: {report}");
+    }
+}
+
+/// RV-SDK-DOCS 1: a `--tokens` registry with no owned token deployments
+/// (a wrong path, an ordinary package) would leave every name unchecked.
+#[test]
+fn a_registry_without_tokens_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = dir.path().join("tokens");
+    std::fs::create_dir_all(registry.join("skills")).unwrap();
+    std::fs::write(registry.join("skills/t.md"), "T.").unwrap();
+    std::fs::write(
+        registry.join("aomi.toml"),
+        "[package]\nname = \"tokens\"\ndescription = \"T.\"\nversion = \"1.0.0\"\nengine = \"^1.1\"\nchains = [\"base\"]\nskills = [{ id = \"t\", path = \"skills/t.md\", description = \"T.\" }]\n[onchain.pool]\naddress = { base = \"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\" }\n",
+    )
+    .unwrap();
+    let plain = folder(&hello());
+    let wasm = Path::new(FIXTURES).join("hello_reader.wasm");
+    for command in ["check", "test"] {
+        let (refused, ok) = core(&[
+            command,
+            path(plain.path()),
+            "--wasm",
+            path(&wasm),
+            "--tokens",
+            path(&registry),
+        ]);
+        assert!(!ok, "{command}: {refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("no token deployments"),
+            "{command}: {message}"
+        );
     }
 }

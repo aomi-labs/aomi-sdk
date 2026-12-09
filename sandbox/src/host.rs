@@ -1,5 +1,5 @@
-//! The world's own imports: `secrets`, `chain`, `simulation` and `log`. Checks run
-//! here; values, reads and simulations come from [`crate::HostServices`].
+//! The world's own imports: `secrets`, `chain`, `simulation`, `log` and `trace`.
+//! Checks run here; values, reads and simulations come from [`crate::HostServices`].
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::Sha256;
 
 use crate::bindings::aomi::package::types::{ChainFamily, HostError};
-use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace};
 use crate::sandbox::{Call, CallState};
 use crate::{
     Chain, Error, ErrorCode, ReadReply, SecretEncoding, SecretOwner, SimRequest, SimResult, View,
@@ -369,5 +369,71 @@ impl continuation::Host for CallState {
             self.call.services.continuation_signed_transaction().await
         };
         self.answer(result)
+    }
+}
+
+impl trace::Host for CallState {
+    /// Keeps the summary as set; the call bounds and redacts it when it returns, once every
+    /// secret it touches is known.
+    async fn set(&mut self, summary: trace::Summary) {
+        *self.call.trace.lock().unwrap() = Some(summary.into());
+    }
+}
+
+impl From<trace::Summary> for crate::trace::Summary {
+    fn from(s: trace::Summary) -> Self {
+        use crate::trace::{
+            AddressTag, CountTag, Detail, MarketTag, Quoted, State, Tag, TextTag, TokenRef,
+        };
+        let token = |t: trace::TokenRef| TokenRef {
+            chain: t.chain,
+            query: t.query,
+        };
+        let tag = |tag| match tag {
+            trace::Tag::Chain(chain) => Tag::Chain(chain),
+            trace::Tag::Token(t) => Tag::Token(token(t)),
+            trace::Tag::Quoted(q) => Tag::Quoted(Quoted {
+                token: token(q.token),
+                amount: q.amount,
+                reported: q.reported,
+            }),
+            trace::Tag::Text(t) => Tag::Text(TextTag {
+                glyph: t.glyph,
+                text: t.text,
+            }),
+            trace::Tag::Market(m) => Tag::Market(MarketTag {
+                name: m.name,
+                side: m.side,
+                size: m.size,
+            }),
+            trace::Tag::Count(c) => Tag::Count(CountTag {
+                n: c.n,
+                noun: c.noun,
+            }),
+            trace::Tag::Address(a) => Tag::Address(AddressTag {
+                chain: a.chain,
+                address: a.address,
+            }),
+            trace::Tag::Status(state) => Tag::Status(match state {
+                trace::State::Pending => State::Pending,
+                trace::State::Open => State::Open,
+                trace::State::Partial => State::Partial,
+                trace::State::Filled => State::Filled,
+                trace::State::Delivered => State::Delivered,
+                trace::State::Canceled => State::Canceled,
+                trace::State::Failed => State::Failed,
+                trace::State::Sandbox => State::Sandbox,
+            }),
+        };
+        Self {
+            glyph: s.glyph,
+            tags: s.tags.into_iter().map(tag).collect(),
+            details: (s.details.into_iter())
+                .map(|d| Detail {
+                    label: d.label,
+                    value: d.value,
+                })
+                .collect(),
+        }
     }
 }

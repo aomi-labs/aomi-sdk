@@ -36,8 +36,17 @@ impl ToolDef {
     }
 }
 
-/// Deserializes `args`, runs `T` and maps the outcome to its WIT form.
+/// Deserializes `args`, runs `T` and maps the outcome to its WIT form; with
+/// feature `trace`, then hands the outcome's trace summary to the host.
 pub async fn call<T: Tool>(args: &str, ctx: &Ctx) -> Result<WitOutcome> {
     let args = serde_json::from_str(args).map_err(|e| err("invalid_args", e.to_string()))?;
-    T::run(args, ctx).await?.wit()
+    let outcome = T::run(args, ctx).await?;
+    #[cfg(feature = "trace")]
+    let trace = outcome.trace.clone();
+    let wit = outcome.wit()?;
+    #[cfg(feature = "trace")]
+    if let Some(summary) = &trace {
+        crate::trace::emit(summary);
+    }
+    Ok(wit)
 }

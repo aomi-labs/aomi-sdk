@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::guards::Catalogue;
-use crate::icon::check_icon;
-use crate::onchain::{Contract, DESCRIPTOR, Descriptor};
+use crate::icon::{Icon, check_icon};
+use crate::onchain::{Contract, DESCRIPTOR, Descriptor, TokenEntry};
 use crate::provenance::PROVENANCE;
 use crate::version::{parse_engine, parse_version};
 use crate::vocabulary::{
@@ -55,10 +55,14 @@ pub struct PackageManifest {
     pub skills: Vec<Skill>,
     /// Path of `guards.json` in the bundle (GUARDS.md §3).
     pub guards: Option<String>,
-    /// `[onchain.<label>]` sections, by label (D2).
+    /// `[onchain.<label>]` sections, by label (D2), with those of the
+    /// `[package] onchain` file.
     pub onchain: BTreeMap<String, Contract>,
-    /// The file as written, as JSON, with the default `chains`: the release
-    /// row's manifest.
+    /// `[package] onchain`: the file more `[onchain]` sections are in.
+    pub onchain_file: Option<String>,
+    /// The file as written, as JSON, with the default `chains` and the
+    /// `[package] onchain` file's sections in `onchain` (and no `[package]
+    /// onchain`): the release row's manifest.
     pub json: Value,
 }
 
@@ -108,6 +112,10 @@ struct CardInfo {
     skills: Vec<Skill>,
     /// Path of `guards.json`.
     guards: Option<String>,
+    /// Path of a TOML file of more `[onchain.<label>]` sections, such as
+    /// `onchain.toml`, read as if written here.
+    #[serde(rename = "onchain")]
+    _onchain: Option<String>,
 }
 
 impl PackageManifest {
@@ -141,9 +149,31 @@ impl PackageManifest {
         Ok(named.package.name)
     }
 
+    /// Reads an `aomi.toml` without a `[package] onchain` file.
     pub fn parse(text: &str) -> Result<Self, ReleaseRejection> {
-        let value = toml::from_str(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
-        Self::read(value)
+        Self::parse_in(text, &|_| None)
+    }
+
+    /// Reads an `aomi.toml` whose `[package] onchain` file `file` gives (by
+    /// path, `None` when it is missing): its folder's or bundle's.
+    pub fn parse_in(
+        text: &str,
+        file: &dyn Fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<Self, ReleaseRejection> {
+        let mut value: toml::Value =
+            toml::from_str(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
+        let included = (value.get("package").and_then(|p| p.get("onchain")))
+            .map(|path| path.as_str().map(str::to_owned))
+            .map(|path| {
+                path.ok_or_else(|| invalid("[package] onchain is a path, such as \"onchain.toml\""))
+            })
+            .transpose()?;
+        if let Some(path) = &included {
+            include(&mut value, path, file)?;
+        }
+        let mut manifest = Self::read(value)?;
+        manifest.onchain_file = included;
+        Ok(manifest)
     }
 
     /// The manifest a release row stores (its [`PackageManifest::json`]).
@@ -213,6 +243,10 @@ impl PackageManifest {
         };
         let engine = parse_engine(&engine_text)?;
         let Card { package, onchain } = card.try_into().map_err(invalid)?;
+        let mut value = value;
+        if let Some(package) = value.get_mut("package").and_then(toml::Value::as_table_mut) {
+            package.remove("onchain");
+        }
         if let Some(label) = onchain.keys().find(|l| !is_name(l) || *l == "wallet") {
             return Err(self::invalid(format!(
                 "[onchain.{label}] the label must be [a-z0-9-] and not wallet"
@@ -220,6 +254,20 @@ impl PackageManifest {
         }
         if onchain.contains_key("nonzero") {
             return Err(self::invalid("[onchain.nonzero] nonzero is reserved"));
+        }
+        // Checked before packing reads any file.
+        for (label, path) in onchain
+            .iter()
+            .filter_map(|(l, c)| Some((l, c.interface.as_ref()?)))
+        {
+            let path_ok = check_path(path).is_ok()
+                && path.ends_with(".json")
+                && ![DESCRIPTOR, PROVENANCE].contains(&path.as_str());
+            if !path_ok {
+                return Err(self::invalid(format!(
+                    "[onchain.{label}] interface {path:?} is a .json file in the package, such as \"abi/{label}.json\""
+                )));
+            }
         }
         let mut json = serde_json::to_value(&value).map_err(|e| self::invalid(e.to_string()))?;
         // D19: without `chains`, a package's chains are its `[onchain]`
@@ -245,6 +293,7 @@ impl PackageManifest {
             skills: package.skills,
             guards: package.guards,
             onchain,
+            onchain_file: None,
             json,
         })
     }
@@ -269,17 +318,20 @@ impl PackageManifest {
 
     /// The declared members the bundle may lack: `provenance.json` (a
     /// release stored before versioning has none; the release check
-    /// requires it) and the interfaces of entries that are only an address,
-    /// unless an asset.
+    /// requires it) and the default interfaces of entries that are only an
+    /// address, unless another entry or an asset needs the file.
     pub(crate) fn optional(&self) -> BTreeSet<String> {
-        let mut optional: BTreeSet<String> = (self.onchain.iter())
-            .filter(|(_, contract)| contract.address_only())
+        let (address_only, needed): (Vec<_>, Vec<_>) = (self.onchain.iter())
+            .partition(|(_, contract)| contract.address_only() && contract.interface.is_none());
+        let needed: BTreeSet<String> = (needed.into_iter())
             .filter_map(|(label, contract)| contract.interface(label))
+            .chain(self.assets().map(str::to_owned))
+            .collect();
+        let mut optional: BTreeSet<String> = (address_only.into_iter())
+            .filter_map(|(label, contract)| contract.interface(label))
+            .filter(|path| !needed.contains(path))
             .collect();
         optional.insert(PROVENANCE.to_owned());
-        for path in self.assets() {
-            optional.remove(path);
-        }
         optional
     }
 
@@ -292,19 +344,90 @@ impl PackageManifest {
         if self.onchain.is_empty() {
             return Ok(None);
         }
+        self.check_features()?;
         let chains = self.chains.as_deref().unwrap_or_default();
-        Descriptor::compile(&self.onchain, chains, members)
+        Descriptor::compile(&self.onchain, chains, members, self.admits_1_0())
             .map(Some)
             .map_err(invalid)
     }
 
-    /// The icon, skill and guards paths.
+    /// The icon, skill, guards and `[package] onchain` paths, then every
+    /// other icon.
     fn assets(&self) -> impl Iterator<Item = &str> {
         self.icon
             .as_deref()
             .into_iter()
             .chain(self.skills.iter().map(|skill| skill.path.as_str()))
             .chain(self.guards.as_deref())
+            .chain(self.onchain_file.as_deref())
+            .chain(self.icons().map(|(icon, _)| icon))
+    }
+
+    /// The contract, token and tool icons (CONTRACT.md §17), each with its
+    /// role.
+    fn icons(&self) -> impl Iterator<Item = (&str, Icon)> {
+        fn own(c: &Contract) -> Option<&str> {
+            match &c.token {
+                Some(TokenEntry::Own(own)) => own.icon.as_deref(),
+                _ => None,
+            }
+        }
+        (self.onchain.values())
+            .flat_map(|c| {
+                let contract = c.icon.as_deref().map(|icon| (icon, Icon::Mark));
+                contract
+                    .into_iter()
+                    .chain(own(c).map(|icon| (icon, Icon::Token)))
+            })
+            .chain(
+                (self.config.tools.values()).filter_map(|t| Some((t.icon.as_deref()?, Icon::Mark))),
+            )
+    }
+
+    /// Whether a 1.0 host could run the release: `engine` admits a version
+    /// below 1.1.
+    pub(crate) fn admits_1_0(&self) -> bool {
+        crate::version::admits_below(&self.engine, &semver::Version::new(1, 1, 0))
+    }
+
+    /// The first key `aomi:package` 1.0 does not have, as written
+    /// (CONTRACT.md §17).
+    fn key_1_1(&self) -> Option<String> {
+        if self.onchain_file.is_some() {
+            return Some("[package] onchain".into());
+        }
+        let sections = |key: &str| self.json[key].as_object().into_iter().flatten();
+        for (label, section) in sections("onchain") {
+            let key = ["name", "icon", "token", "interface"]
+                .into_iter()
+                .find(|key| section.get(key).is_some());
+            if let Some(key) = key {
+                return Some(format!("[onchain.{label}] {key}"));
+            }
+        }
+        (sections("tools"))
+            .find(|(_, section)| section.get("icon").is_some())
+            .map(|(name, _)| format!("[tools.{name}] icon"))
+    }
+
+    /// No 1.1 key under an engine a 1.0 host could run, and no 1.0 title
+    /// under one it could not: the model words every title.
+    fn check_features(&self) -> Result<(), ReleaseRejection> {
+        if let Some(key) = self.key_1_1().filter(|_| self.admits_1_0()) {
+            return Err(ReleaseRejection::new(
+                RejectionCode::EngineInvalid,
+                format!(
+                    "{key} needs aomi:package 1.1, and engine {} admits 1.0: write engine = \"^1.1\"",
+                    self.engine_text
+                ),
+            ));
+        }
+        match self.onchain.iter().find(|(_, c)| !c.title.is_empty()) {
+            Some((label, _)) if !self.admits_1_0() => Err(invalid(format!(
+                "[onchain.{label}] title: the model words titles; remove it"
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// What a release packed or published now must say: `engine`, not an
@@ -343,6 +466,7 @@ impl PackageManifest {
         // The imports are held against `engine` when the component is
         // checked; opening needs only that this host serves the range.
         crate::version::check_engine(&self.engine, &self.engine_text, &[])?;
+        self.check_features()?;
         self.config
             .validate()
             .map_err(|e| invalid(e.message.clone()))?;
@@ -365,7 +489,7 @@ impl PackageManifest {
             check_path(path).map_err(invalid)?;
             if [MANIFEST, COMPONENT, DESCRIPTOR, PROVENANCE].contains(&path) {
                 return Err(invalid(format!(
-                    "an icon, skill or guards file cannot be {path}"
+                    "an icon, skill, guards or onchain file cannot be {path}"
                 )));
             }
         }
@@ -396,8 +520,14 @@ impl PackageManifest {
         {
             return Err(invalid(format!("{path} is not in the bundle")));
         }
-        if let Some(icon) = &self.icon {
-            check_icon(icon, &members[icon]).map_err(|e| invalid(format!("icon {icon}: {e}")))?;
+        let library = match self.admits_1_0() {
+            true => Icon::Library,
+            false => Icon::Mark,
+        };
+        let package = self.icon.as_deref().map(|icon| (icon, library));
+        for (icon, role) in package.into_iter().chain(self.icons()) {
+            check_icon(icon, &members[icon], role)
+                .map_err(|e| invalid(format!("icon {icon}: {e}")))?;
         }
         for skill in &self.skills {
             std::str::from_utf8(&members[&skill.path])
@@ -524,6 +654,48 @@ fn invalid(message: impl Into<String>) -> ReleaseRejection {
     ReleaseRejection::new(RejectionCode::ManifestInvalid, message)
 }
 
+/// Merges the `[onchain]` sections of `[package] onchain` file `path`
+/// into `value`: a `.toml` file of only `[onchain.<label>]` tables, no
+/// label also in `aomi.toml`.
+fn include(
+    value: &mut toml::Value,
+    path: &str,
+    file: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<(), ReleaseRejection> {
+    check_path(path).map_err(invalid)?;
+    if !path.ends_with(".toml") || path == MANIFEST {
+        return Err(invalid(format!(
+            "[package] onchain {path:?} is a .toml file other than {MANIFEST}"
+        )));
+    }
+    let bytes = file(path).ok_or_else(|| invalid(format!("{path} is not in the bundle")))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid(format!("{path} is not UTF-8")))?;
+    let mut table: toml::Table =
+        toml::from_str(text).map_err(|e| invalid(format!("{path}: {e}")))?;
+    if let Some(key) = table.keys().find(|k| *k != "onchain") {
+        return Err(invalid(format!(
+            "{path}: {key} is not [onchain.<label>]; only [onchain] sections go in it"
+        )));
+    }
+    let Some(toml::Value::Table(sections)) = table.remove("onchain") else {
+        return Err(invalid(format!("{path}: no [onchain.<label>] sections")));
+    };
+    let root = (value.as_table_mut())
+        .ok_or_else(|| invalid(format!("{MANIFEST}: not a table")))?
+        .entry("onchain")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let root = (root.as_table_mut()).ok_or_else(|| invalid("onchain is not a table"))?;
+    for (label, section) in sections {
+        if root.contains_key(&label) {
+            return Err(invalid(format!(
+                "[onchain.{label}] is in both {MANIFEST} and {path}"
+            )));
+        }
+        root.insert(label, section);
+    }
+    Ok(())
+}
+
 /// A release row's stored manifest ([`PackageManifest::json`]) as the
 /// Library, Build and agent publishing read it. It never validates: a key
 /// that is missing or not of its type reads as empty and an entry that does
@@ -589,6 +761,11 @@ impl StoredManifest<'_> {
 
     pub fn limits(&self) -> Map<String, Value> {
         self.0["limits"].as_object().cloned().unwrap_or_default()
+    }
+
+    /// `[tools.<short>] icon`: the path of its rows' icon in the bundle.
+    pub fn tool_icon(&self, short: &str) -> Option<String> {
+        self.0["tools"][short]["icon"].as_str().map(str::to_owned)
     }
 
     /// Whether tool `short` (its short name) writes: its `[tools.<short>]

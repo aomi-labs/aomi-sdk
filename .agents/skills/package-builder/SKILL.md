@@ -1,6 +1,6 @@
 ---
 name: package-builder
-description: Build, check and publish an Aomi package or agent with the `aomi build` commands. Use when asked to support a protocol or API in Aomi, scaffold a package, add a contract (ABI or IDL), add a tool, write [onchain] money checks, fix `aomi build doctor` findings, or publish, promote or roll back a release.
+description: Build, check and publish an Aomi package or agent with the `aomi build` commands. Use when asked to support a protocol or API in Aomi, scaffold a package, add a contract (ABI or IDL), add a tool, write [onchain] money checks, name contracts and tokens, fix `aomi build doctor` findings, or publish, promote or roll back a release.
 ---
 
 # package-builder
@@ -88,7 +88,33 @@ Run from the project root. `--package <name>` names a package of the root
    publish or when staged (the report lists them). Tool logic also runs
    natively under `cargo test` with `aomi_sdk::testing::run_fixtures!`.
    `aomi build pack --out <dir>` keeps the bundles.
-7. `aomi build publish [--package <name>] [--agent <name>] [--promote]`
+7. Names and tokens (`sdk/wit/CONTRACT.md` §17; needs `engine = "^1.1"`).
+   Packages set no titles: the model words them (a tool call's topic, a
+   staged transaction's description). Wording advice for the model goes in
+   the skill, as prose.
+   - Name contracts (`name = "Aave pool"`, one label per address): the
+     host's fallback when a call has no title. Several entries may share one
+     interface file: `interface = "abi/atoken.json"` (default
+     `abi/<label>.json`, `idl/<label>.json` on Solana; a `.json` path inside
+     the package).
+   - Tokens: `token = "aomi/tokens"` (shared ones, from Aomi's `aomi/tokens`
+     registry package; ask Aomi to add a missing one; with token entries
+     `aomi build check` reads the live registry from Build with the builder
+     key, or `--tokens <aomi/tokens folder>`) or `token = { symbol, name,
+     decimals, icon, tags }` (the protocol's own; ASCII symbol, neither symbol
+     nor name reading as a registry ticker, name or native coin; `tags` any of
+     `usd-stable`, `policy`, `wrapped`, `bridged`).
+   - Icons: monochrome static SVG shapes (`mask`/`clip-path` only
+     `url(#id)`), token icons at most 8 KB; a faithful monochrome mark, never
+     an invented glyph. Approval covers contract and token entries and icon
+     bytes. Long lists go in `[package] onchain = "onchain.toml"` (same
+     schema).
+8. Trace rows (optional; `sdk/wit/CONTRACT.md` §18; feature `trace`, needs
+   `engine = "^1.2"`): `Outcome::data(..).trace(Trace::new().chain(..).token(..)
+   .detail(..))`, the two or three tags that matter and the facts a person wants.
+   Never moved amounts, wallets or titles; `quoted` only for the venue's quote.
+   Each fixture's `trace` field asserts it.
+9. `aomi build publish [--package <name>] [--agent <name>] [--promote]`
    with a builder key (`AOMI_BUILDER_KEY` or `--key-file`). Then
    `aomi build releases <package|agent> <name>`,
    `aomi build promote <kind> <name> <number>` (rolling back is promoting

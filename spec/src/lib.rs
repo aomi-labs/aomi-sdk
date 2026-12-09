@@ -43,7 +43,7 @@ pub use aomi_sandbox::SERVED;
 pub use aomi_sandbox::WORLD;
 pub use guards::{Catalogue, EvaluatorIds};
 pub use semver;
-pub use vocabulary::{CHAINS, TAGS};
+pub use vocabulary::{CHAINS, NATIVE_COINS, TAGS, TOKEN_TAGS};
 
 #[cfg(feature = "release")]
 pub use agent::{
@@ -59,8 +59,8 @@ pub use bundle::{
 pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot};
 #[cfg(feature = "release")]
 pub use onchain::{
-    Approvals, Check, Contract, Deployment, Descriptor, Expect, Position, TokenOwner, Tokens,
-    Write, is_address,
+    Approvals, Check, Contract, Decimals, Deployment, Descriptor, Expect, OwnToken, Position,
+    TOKEN_REGISTRY, TokenEntry, TokenOwner, TokenRegistry, Tokens, Write, is_address,
 };
 #[cfg(feature = "release")]
 pub use provenance::{BUNDLE_FORMAT, BuiltBy, PROVENANCE, Provenance};

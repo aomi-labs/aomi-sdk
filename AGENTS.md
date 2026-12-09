@@ -6,12 +6,14 @@ themselves live in the packages repository.
 ## Structure
 
 - `sdk`: the `aomi-sdk` crate (`Tool`, `package!`, `http`, `secrets`, `chain`, `simulation`,
-  `svm`, `fixture`, `testing`; features `evm`, `svm`, `fixture`, `testing`).
+  `svm`, `fixture`, `testing`, `trace`; features `evm`, `svm`, `trace`, `fixture`, `testing`).
 - `openapi`: the `aomi-openapi` crate and binary.
 - `spec`, `sandbox`, `idl`, `build-core`: `aomi-spec`, `aomi-sandbox`, `aomi-idl` and the
   `aomi-build-core` binary behind `aomi build` (`test` runs fixture cases in the sandbox).
-- `sdk/wit`: the `aomi:package@1.0.0` contract. It is byte-identical to the host's copy and a
-  test pins its digest; change it only together with the host.
+- `sdk/wit`: the `aomi:package@1.2.0` contract. It is byte-identical to the host's copy and a
+  test pins its digest; change it only together with the host. `sdk/wit-1.1` is the frozen
+  1.1.0 contract the SDK builds against without feature `trace`; a test holds it to `sdk/wit`
+  minus `trace`.
 - `macros`: `aomi-sdk-macros`, the `onchain!()` macro.
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator behind
   `aomi-openapi gen-client` and the runtime its clients use; `progenitor-client/fixture`

@@ -17,12 +17,24 @@ const STATE_CAP: usize = 16 * 1024;
 /// What a tool returns. A builder misuse or a serialization failure is kept
 /// and surfaces as the tool's error when the call returns.
 #[derive(Debug)]
-pub struct Outcome(Result<WitOutcome>);
+pub struct Outcome {
+    result: Result<WitOutcome>,
+    #[cfg(feature = "trace")]
+    pub(crate) trace: Option<crate::bindings::aomi::package::trace::Summary>,
+}
 
 impl Outcome {
+    fn new(result: Result<WitOutcome>) -> Self {
+        Self {
+            result,
+            #[cfg(feature = "trace")]
+            trace: None,
+        }
+    }
+
     /// JSON for the model (or, for a direct tool, the channel).
     pub fn data(value: impl Serialize) -> Self {
-        Self(json(&value).map(|value| {
+        Self::new(json(&value).map(|value| {
             WitOutcome::Data(DataReply {
                 value,
                 attachments: Vec::new(),
@@ -44,7 +56,7 @@ impl Outcome {
     /// Transactions for the core staging lanes; add them with [`Outcome::tx`]
     /// and say what to call after one with [`Outcome::then`].
     pub fn stage(summary: impl Serialize) -> Self {
-        Self(json(&summary).map(|summary| {
+        Self::new(json(&summary).map(|summary| {
             WitOutcome::Prepared(PreparedReply {
                 summary,
                 txs: Vec::new(),
@@ -79,7 +91,7 @@ impl Outcome {
 
     /// One signature request; [`Outcome::then`] is required.
     pub fn sign(summary: impl Serialize, request: SignRequest) -> Self {
-        Self(json(&summary).map(|summary| {
+        Self::new(json(&summary).map(|summary| {
             WitOutcome::Sign(SignReply {
                 summary,
                 request,
@@ -142,10 +154,19 @@ impl Outcome {
         })
     }
 
+    /// The call's trace summary (feature `trace`, engine `^1.2`): sent to the host only
+    /// when the call returns this outcome without an error; a later one replaces it. On
+    /// `stage` and `sign` outcomes the host shows only its details.
+    #[cfg(feature = "trace")]
+    pub fn trace(mut self, trace: crate::Trace) -> Self {
+        self.trace = Some(trace.0);
+        self
+    }
+
     /// The WIT outcome, or the first error a builder kept.
     #[doc(hidden)]
     pub fn wit(self) -> Result<WitOutcome> {
-        let o = self.0?;
+        let o = self.result?;
         if let WitOutcome::Sign(s) = &o
             && s.then.tool.is_empty()
         {
@@ -154,8 +175,9 @@ impl Outcome {
         Ok(o)
     }
 
-    fn edit(self, f: impl FnOnce(&mut WitOutcome) -> Result<()>) -> Self {
-        Self(self.0.and_then(|mut o| f(&mut o).map(|()| o)))
+    fn edit(mut self, f: impl FnOnce(&mut WitOutcome) -> Result<()>) -> Self {
+        self.result = self.result.and_then(|mut o| f(&mut o).map(|()| o));
+        self
     }
 }
 

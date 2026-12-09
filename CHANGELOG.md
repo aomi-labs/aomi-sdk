@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 8.2.0
+
+`aomi-sdk`, `aomi-sandbox`, `aomi-spec` and `aomi-build-core`. The contract is
+`aomi:package@1.2.0` (`sdk/wit/CONTRACT.md` §16, §18): the `trace` interface, a package's own
+description of a call for the person's trace. Components built for 1.0 and 1.1 link unchanged.
 
 ### Changed
 
@@ -12,12 +16,76 @@
 
 ### Added
 
+- WIT `interface trace { set: func(summary: summary) }`: a glyph, tags (`chain`, `token`,
+  `quoted`, `text`, `market`, `count`, `address`, `status`) and detail lines.
+- `aomi-sdk` feature `trace`: `aomi_sdk::Trace` and `Outcome::trace`, sent with `trace.set`
+  only when the tool returns the outcome without an error. Without the feature the SDK builds
+  against the frozen 1.1.0 contract (`sdk/wit-1.1/`); with it a package needs
+  `engine = "^1.2"`.
+- `aomi_sandbox::trace::Summary` (the host's JSON form) and `CallOutput.trace`: the last
+  summary of a call that returns an outcome, at most 8 tags and 16 details, every string
+  redacted against every secret the call touched (injected ones too) and cut to 256 bytes; a
+  longer `quoted` amount drops its tag. `aomi_sandbox::trace::redactor` builds that redaction.
+- Fixtures: a `trace` field, the summary a case must set; both runners check it.
+
+### Changed
+
+- `aomi_sandbox::SERVED = ["1.2.0"]`; the WIT package is `aomi:package@1.2.0`.
+- `aomi_sdk::fixture::verdict` takes the expected and the set trace summary.
+- Feature `fixture` of `aomi-sdk` depends on `aomi-sandbox` (without its runtime).
+
+## 8.1.0
+
+`aomi-sdk`, `aomi-sdk-macros`, `aomi-spec`, `aomi-sandbox` and `aomi-build-core`. The contract is
+`aomi:package@1.1.0` (`sdk/wit/CONTRACT.md` §16, §17): `continuation.signed-transaction`, and
+names, interfaces and tokens. Components built for 1.0 link unchanged, and a manifest that uses a
+1.1 key needs `engine = "^1.1"`. The model words every title; packages declare none.
+
+### Added
+
+- `continuation.signed-transaction` (WIT `continuation` interface,
+  `aomi_sandbox::HostServices::continuation_signed_transaction`): the signed
+  payload of the call's resolved venue-broadcast commit while it awaits
+  broadcast. A prepared transaction leg may set `"broadcaster": "venue"` when
+  it carries a `follow-up`.
+- `svm`: decode Solana v1 (SIMD-0385) transactions, and resolve a v1 config
+  into compute budget instructions. `chain.svm-read` also allows
+  getMultipleAccounts, getTokenLargestAccounts, getTokenSupply, getSlot,
+  getBlock and getProgramAccounts, with SDK helpers for each.
 - EVM `[onchain]` checks accept lists such as `mode = [1, 2]`, tuple fields
   such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also
   matches a left-padded `bytes32` recipient. `warn.<fn>` reports mismatches
   without blocking. Solana keeps its existing scalar `"$wallet"` and
   `token_owner` checks. Existing compiled single-value blocking checks
   keep their serialized form.
+- `[onchain.<label>]`: `name` (at most 32 characters), `icon` (a monochrome SVG, checked as the
+  package icon), `interface` (a shared or renamed `.json` ABI or IDL in the package; default
+  `abi/<label>.json`, `idl/<label>.json` on Solana) and `token` (`"aomi/tokens"` for a token
+  Aomi's registry names, or `{ symbol, name, decimals, icon?, underlying?, tags? }` for the
+  package's own; decimals one number or per chain; `tags` from `aomi_spec::TOKEN_TAGS`:
+  `usd-stable`, `policy`, `wrapped`, `bridged`).
+- `[package] onchain = "onchain.toml"`: more `[onchain]` sections in a file of the same schema,
+  merged; a label in both is refused. The release row's manifest holds the merged sections.
+- `[tools.<name>] icon`.
+- Token checks: `TokenRegistry::of(<aomi/tokens descriptor>)`, `Descriptor::check_tokens`,
+  `Bundle::check_tokens`; `Bundle::check` takes the registry (`aomi-build-core check --tokens`).
+  Under 1.1 no two `[onchain]` labels share an address.
+- Icons: every 1.1 icon is static SVG shapes (an element and attribute allowlist); token icons
+  at most 8 KB. The envelope's `onchain.icons` binds each contract and token icon's sha256.
+- A new release holds every Solana write's argument types to resolving, whatever the engine.
+
+### Changed
+
+- `aomi_sandbox::SERVED = ["1.1.0"]`; the WIT package is `aomi:package@1.1.0`.
+- A 1.1 key needs an engine no 1.0 host could run (`^1.0.1` is refused too).
+- `Descriptor::review(label, chain, data, value, wallet)` and `review_ix(label, accounts, data,
+  wallet)` return the decoded call only (no heading, no package name, no lookup); a Solana
+  instruction whose arguments do not decode shows their raw bytes.
+- 1.0's write titles (`[onchain.<label>.title]`) still pack into `descriptor.json` as written where
+  a 1.0 host could run the package, so a 1.0 package repacks to the same descriptor and its stored
+  rows load; nothing reads them. Under 1.1 they are refused.
+- `pack` refuses a member whose real path (symlinked parent directories included) leaves the package.
+- `descriptor.json` carries `name`, `icon` and `token` when set.
 
 ### Fixed
 

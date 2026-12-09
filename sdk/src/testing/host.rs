@@ -40,6 +40,8 @@ pub(crate) trait Host {
     fn http(&self, request: Outbound) -> Result<Response, Error>;
     fn log(&self, level: Level, message: &str);
     fn signed_transaction(&self) -> Result<Option<String>, HostError>;
+    #[cfg(feature = "trace")]
+    fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary);
 }
 
 thread_local! {
@@ -125,4 +127,12 @@ pub(crate) fn log(level: Level, message: &str) {
 
 pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {
     installed("continuation.signed-transaction").signed_transaction()
+}
+
+/// With no mock, a trace summary is dropped.
+#[cfg(feature = "trace")]
+pub(crate) fn trace(summary: &crate::bindings::aomi::package::trace::Summary) {
+    if let Some(host) = current() {
+        host.trace(summary);
+    }
 }

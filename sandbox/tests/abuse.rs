@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 const ABUSE: &[u8] = include_bytes!("fixtures/abuse.wasm");
 const CONTRACT2: &[u8] = include_bytes!("fixtures/abuse-contract2.wasm");
 const BAD_MANIFEST: &[u8] = include_bytes!("fixtures/abuse-bad-manifest.wasm");
+/// The guest before `trace`, built against aomi:package@1.1.0.
+const ABUSE_1_1: &[u8] = include_bytes!("fixtures/abuse-1.1.wasm");
 
 const HOSTS: &str = r#"
 [package]
@@ -344,6 +346,64 @@ async fn backend_view_refusal_reaches_the_package() {
     let args = json!({ "method": "eth_getTransactionReceipt" });
     let result = call(&sandbox, &module, "evm_read", args, &[]).await;
     assert_eq!(code(result), ErrorCode::ViewUnsupported);
+}
+
+#[tokio::test]
+async fn trace_keeps_the_last_summary_bounded_and_redacted() {
+    let sandbox = Sandbox::new().unwrap();
+    let config = format!(
+        "{HOSTS}\n[[secrets]]\nname = \"KEY\"\nowner = \"builder\"\nhosts = [\"api.one.test\"]\nreveal = true\n"
+    );
+    let module = module(&sandbox, &config).await;
+    let secrets = [("KEY", "s3cret")];
+    let args = json!({ "slot": "KEY" });
+    let output = call(&sandbox, &module, "trace", args, &secrets).await;
+    let output = output.unwrap();
+    let trace = output.trace.clone().unwrap();
+    assert_eq!(data(output), json!("traced"));
+    assert_eq!(trace.glyph.unwrap().len(), aomi_sandbox::trace::TEXT_BYTES);
+    assert_eq!(trace.tags.len(), aomi_sandbox::trace::TAGS);
+    assert_eq!(trace.details.len(), aomi_sandbox::trace::DETAILS);
+    assert_eq!(trace.details[0].value, "is [redacted]");
+
+    let args = json!({ "slot": "KEY", "fail": true });
+    let output = call(&sandbox, &module, "trace", args, &secrets).await;
+    let output = output.unwrap();
+    assert!(output.result.is_err());
+    assert_eq!(output.trace, None);
+}
+
+/// An upstream that echoes an injected secret, copied into a detail, is redacted too.
+#[tokio::test]
+async fn trace_redacts_an_injected_secret() {
+    let (sandbox, _) = mocked().await;
+    let config = format!(
+        "{HOSTS}\n[[secrets]]\nname = \"KEY\"\nowner = \"builder\"\nhosts = [\"api.one.test\"]\nquery = \"key\"\n"
+    );
+    let module = module(&sandbox, &config).await;
+    let args = json!({ "url": "https://api.one.test/echo" });
+    let output = call(&sandbox, &module, "trace", args, &[("KEY", "inj3cted")])
+        .await
+        .unwrap();
+    let detail = &output.trace.unwrap().details[0];
+    assert_eq!(detail.label, "echo");
+    assert_eq!(detail.value, r#"{"path":"/echo?key=[redacted]"}"#);
+}
+
+/// A component built for an older 1.x minor links and runs unchanged.
+#[tokio::test]
+async fn a_1_1_component_still_runs() {
+    let sandbox = Sandbox::new().unwrap();
+    let config: PackageConfig = toml::from_str(HOSTS).unwrap();
+    let module = PackageModule::new(&sandbox, ABUSE_1_1, config, "abuse".into())
+        .await
+        .unwrap();
+    let args = json!({ "method": "eth_chainId" });
+    let output = call(&sandbox, &module, "evm_read", args, &[])
+        .await
+        .unwrap();
+    assert_eq!(output.trace, None);
+    assert_eq!(data(output), json!("\"0x1\""));
 }
 
 #[tokio::test]

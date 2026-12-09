@@ -1,7 +1,7 @@
 //! # aomi-sdk
 //!
 //! The guest SDK for Aomi packages. A package is a WebAssembly component for
-//! the `aomi:package@1.0.0` world (contract version 1), built for
+//! the `aomi:package@1.x` world (contract version 1; 1.2.0 with feature `trace`), built for
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
@@ -46,11 +46,25 @@ pub mod simulation;
 pub mod svm;
 pub mod testing;
 mod tool;
+#[cfg(feature = "trace")]
+pub mod trace;
 
+/// The WIT bindings. Feature `trace` builds against `wit/` (1.2.0); without it the SDK
+/// builds against `wit-1.1/`, the frozen 1.1.0 contract, so a package that sets no trace
+/// imports 1.1.0 and still runs on a 1.1 host.
 #[doc(hidden)]
 pub mod bindings {
+    #[cfg(feature = "trace")]
     wit_bindgen::generate!({
         path: "wit",
+        world: "%package",
+        generate_all,
+        pub_export_macro: true,
+        default_bindings_module: "aomi_sdk::bindings",
+    });
+    #[cfg(not(feature = "trace"))]
+    wit_bindgen::generate!({
+        path: "wit-1.1",
         world: "%package",
         generate_all,
         pub_export_macro: true,
@@ -75,6 +89,8 @@ pub mod log {
 pub use ctx::Continuation;
 pub use outcome::Outcome;
 pub use tool::Tool;
+#[cfg(feature = "trace")]
+pub use trace::Trace;
 pub use types::{Chain, Erc191Domain, SignRequest, SvmMessageDomain, Wallet, WalletKind};
 
 // The contract's types under the names packages use. Each is the WIT record

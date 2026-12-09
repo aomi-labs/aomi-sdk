@@ -1,7 +1,7 @@
 # aomi-sdk
 
 The guest SDK for Aomi packages. A package is a WebAssembly component for the
-`aomi:package@1.0.0` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
+`aomi:package@1.x` world (major 1, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
 contract and its version rules in [`wit/CONTRACT.md`](wit/CONTRACT.md)), built for
 `wasm32-wasip2`. A package's `aomi.toml` names its own `version` and the `engine` range of
 `aomi:package` versions it works with. The backend runs each call on a fresh sandboxed
@@ -76,6 +76,51 @@ code. See the two examples:
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
 | `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
+| `Outcome::trace(Trace::new().chain(..).token(..).detail(..))` (feature `trace`) | the package's own description of the call for the person's trace; below |
+
+## Names and tokens
+
+The model words every title a person sees. `aomi.toml` names the package's contracts and tokens
+(`sdk/wit/CONTRACT.md` §17; `engine = "^1.1"`), which the host shows beside them:
+
+```toml
+[onchain.pool]
+name = "Aave pool"
+address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
+write = ["supply"]
+
+[onchain.ausdc]
+address = { base = "0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB" }
+interface = "abi/atoken.json"   # shared with other aTokens
+token = { symbol = "aUSDC", name = "Aave USDC", decimals = 6, tags = ["usd-stable"] }
+```
+
+## Trace summaries
+
+With feature `trace` (`aomi:package@1.2.0`, `wit/CONTRACT.md` §18), a tool may describe its call
+for the person's trace. It needs `engine = "^1.2"` in `aomi.toml`: the feature alone makes the
+component import 1.2.0, which 1.1 hosts refuse. Without the feature nothing changes.
+
+```toml
+aomi-sdk = { version = "8", features = ["trace"] }
+```
+
+```rust
+use aomi_sdk::{Outcome, Trace, trace::{Market, State, TokenRef}};
+
+Outcome::data(&vaults).trace(
+    Trace::new().chain("base").token("USDC").text("Vaults").detail("SparkLend", "$2.58B · Lending"),
+)
+// also: .quoted(TokenRef::on("base", "WETH"), "0.0548"), .reported("USDC", "100"),
+// .glyph("vault"), .glyph_text(glyph, text), .market(Market::new("BTC-USD").side("Long")),
+// .count(12, "vaults"), .address(addr), .status(State::Filled)
+```
+
+The host sends it on only when the tool returns that outcome without an error (a later
+`.trace` replaces it), resolves every chain, token and address itself, and shortens every
+string; on `stage` and `sign` outcomes it shows only the details. Never put moved amounts,
+wallets or titles in it: the host derives those. A fixture's `trace` field is the summary the
+case must set.
 
 ## Host imports and outcomes
 
@@ -84,7 +129,8 @@ host provides and checks:
 
 - `wasi:http/outgoing-handler`: HTTPS to hosts listed in `aomi.toml` `[network]`, with
   declared secret slots injected and every reply recorded. Use `http`.
-- `secrets`, `chain`, `simulation`, `log`: the modules of the same names.
+- `secrets`, `chain`, `simulation`, `log`: the modules of the same names; `trace` (1.2):
+  `Outcome::trace`.
 - WASI clocks, random and the `cli` interfaces Rust std links; the environment is empty and
   stdout and stderr are discarded.
 
@@ -114,8 +160,8 @@ body)` an HTTP reply to decode.
 
 A fixture (`packages/<name>/fixtures/<case>.json`) is one tool call: its
 arguments, the HTTP exchanges, chain reads and simulations it must make with
-their recorded replies, and its exact outcome (`data`, `prepared` for a stage outcome, `sign`,
-`error` or a host refusal). The format is `aomi_sdk::fixture` (feature
+their recorded replies, its exact outcome (`data`, `prepared` for a stage outcome, `sign`,
+`error` or a host refusal) and, with feature `trace`, the `trace` summary it sets. The format is `aomi_sdk::fixture` (feature
 `fixture`), version 1, with its JSON Schema in
 [`schema/fixture-v1.schema.json`](./schema/fixture-v1.schema.json). The same
 file runs natively under `cargo test` and as the compiled component in the real

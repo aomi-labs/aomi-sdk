@@ -35,6 +35,41 @@ pub const CHAINS: [(&str, Family, Option<u64>); 25] = [
     ("solana", Family::Svm, None),
 ];
 
+/// The native coins of [`CHAINS`], `(chain, symbol, name)`: what no
+/// package's own token may read as on that chain, held by the release check
+/// the host runs and `aomi-build-core check` alike (CONTRACT.md §17). A
+/// chain whose fees are paid in a token, or not listed, reserves none.
+pub const NATIVE_COINS: [(&str, &str, &str); 24] = [
+    ("ethereum", "ETH", "Ether"),
+    ("sepolia", "ETH", "Ether"),
+    ("arbitrum", "ETH", "Ether"),
+    ("optimism", "ETH", "Ether"),
+    ("polygon", "POL", "Polygon Ecosystem Token"),
+    ("polygon", "MATIC", "Polygon"),
+    ("base", "ETH", "Ether"),
+    ("megaeth", "ETH", "Ether"),
+    ("robinhood", "ETH", "Ether"),
+    ("robinhood-testnet", "ETH", "Ether"),
+    ("monad", "MON", "Monad"),
+    ("monad-testnet", "MON", "Monad"),
+    ("arc", "USDC", "USD Coin"),
+    ("arc-testnet", "USDC", "USD Coin"),
+    ("unifi-testnet", "ETH", "Ether"),
+    ("bsc", "BNB", "BNB"),
+    ("gnosis", "XDAI", "xDAI"),
+    ("unichain", "ETH", "Ether"),
+    ("zksync-era", "ETH", "Ether"),
+    ("worldchain", "ETH", "Ether"),
+    ("hyperevm", "HYPE", "Hype"),
+    ("avalanche", "AVAX", "Avalanche"),
+    ("katana", "ETH", "Ether"),
+    ("solana", "SOL", "Solana"),
+];
+
+/// An own token's `tags`: a dollar stablecoin, a policy (permissioned)
+/// token, a wrapped native coin, a bridged copy of another chain's token.
+pub const TOKEN_TAGS: [&str; 4] = ["usd-stable", "policy", "wrapped", "bridged"];
+
 /// `[package] tags`: what a package is for, used by selectors and the
 /// Library filter.
 pub const TAGS: [&str; 13] = [
@@ -177,6 +212,18 @@ mod tests {
         ] {
             assert_eq!(chain_label(chain), label);
         }
+    }
+
+    /// RV-SDK4 C4: every chain names its native coin, but the chains
+    /// whose fees are paid in a token.
+    #[test]
+    fn every_chain_with_a_native_coin_reserves_it() {
+        const FEE_TOKEN: [&str; 2] = ["stable", "tempo"];
+        for (name, ..) in CHAINS {
+            let listed = NATIVE_COINS.iter().any(|(chain, ..)| *chain == name);
+            assert_eq!(listed, !FEE_TOKEN.contains(&name), "{name}");
+        }
+        assert!(NATIVE_COINS.contains(&("unifi-testnet", "ETH", "Ether")));
     }
 
     #[cfg(feature = "release")]

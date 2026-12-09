@@ -1,6 +1,6 @@
 [package]
 name = "aomi-spec"
-version = "8.0.0"
+version = "8.2.0"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -22,7 +22,7 @@ release = [
 ]
 
 [dependencies]
-aomi-sandbox = { path = "../sandbox", version = "8.0.0", default-features = false }
+aomi-sandbox = { path = "../sandbox", version = "8.2.0", default-features = false }
 alloy-dyn-abi = { version = "=1.5.7", features = ["eip712"] }
 alloy-json-abi = "=1.5.7"
 alloy-primitives = { version = "=1.5.7", default-features = false, features = ["serde"] }
@@ -43,9 +43,15 @@ toml = { version = "0.8", optional = true }
 wasmparser = { version = "0.261", default-features = false, features = ["std", "component-model"], optional = true }
 
 [dev-dependencies]
+# tests/onchain.rs: a stored release's bundle, rebuilt with one member swapped.
+tar = "0.4"
 tempfile = "3"
 tokio = { version = "1.47.0", features = ["full"] }
 
 [[test]]
 name = "schema"
+required-features = ["release"]
+
+[[test]]
+name = "onchain"
 required-features = ["release"]

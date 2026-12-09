@@ -16,7 +16,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::bindings::aomi::package::types::{Outcome, SignRequest};
-use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace};
 use crate::bindings::{Package, PackagePre};
 use crate::http::{Egress, HttpLedger, Pacer, Resolver};
 use crate::{
@@ -54,12 +54,14 @@ pub struct PackageModule {
     manifest: Manifest,
 }
 
-/// A call's result: the package's outcome or its own tool error, plus every HTTP
-/// record of the call (what `prepared-tx.evidence` refers to).
+/// A call's result: the package's outcome or its own tool error, every HTTP
+/// record of the call (what `prepared-tx.evidence` refers to), and the last
+/// summary the package set with `trace.set` (1.2), bounded; none on an error.
 #[derive(Debug)]
 pub struct CallOutput {
     pub result: Result<Outcome, ToolError>,
     pub records: Vec<HttpRecord>,
+    pub trace: Option<crate::trace::Summary>,
 }
 
 /// Store data of one call.
@@ -90,6 +92,7 @@ pub(crate) struct Call {
     pub resolve: Arc<Resolver>,
     pub secrets: tokio::sync::Mutex<HashMap<String, Option<String>>>,
     pub ledger: Mutex<HttpLedger>,
+    pub trace: Mutex<Option<crate::trace::Summary>>,
     failure: Mutex<Option<Error>>,
     redactions: Mutex<Vec<String>>,
 }
@@ -181,6 +184,7 @@ impl Sandbox {
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)
     }
 
@@ -260,14 +264,25 @@ impl Sandbox {
             )
             .await?;
         let records = std::mem::take(&mut *call.ledger.lock().unwrap()).records;
+        let mut trace = call.trace.lock().unwrap().take();
         let result = match result {
             Ok(outcome) => Ok(outcome.check(&module.limits)?),
-            Err(error) => Err(ToolError {
-                message: call.redact(&error.message),
-                code: error.code,
-            }),
+            Err(error) => {
+                trace = None;
+                Err(ToolError {
+                    message: call.redact(&error.message),
+                    code: error.code,
+                })
+            }
         };
-        Ok(CallOutput { result, records })
+        if let Some(summary) = trace.take() {
+            trace = Some(summary.bounded(crate::trace::redactor(call.accessed().await)));
+        }
+        Ok(CallOutput {
+            result,
+            records,
+            trace,
+        })
     }
 
     fn scope(
@@ -290,6 +305,7 @@ impl Sandbox {
             resolve: self.resolve.clone(),
             secrets: Default::default(),
             ledger: Default::default(),
+            trace: Default::default(),
             failure: Default::default(),
             redactions: Default::default(),
         })
@@ -567,6 +583,12 @@ impl Call {
             .unwrap()
             .get_or_insert_with(|| error.clone());
         error
+    }
+
+    /// Every secret value the call fetched: injected, signed with, checked or revealed.
+    pub async fn accessed(&self) -> Vec<String> {
+        let secrets = self.secrets.lock().await;
+        secrets.values().flatten().cloned().collect()
     }
 
     pub fn reveal(&self, value: &str) {

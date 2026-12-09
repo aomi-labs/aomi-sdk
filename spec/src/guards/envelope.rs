@@ -46,6 +46,11 @@ pub struct Onchain {
     pub interfaces: BTreeMap<String, String>,
     /// `[package] chains`, with wildcards encoded as bare family words in the hash.
     pub chains: Vec<String>,
+    /// sha256 (hex) of each contract and token icon, by path: the marks a
+    /// person trusts are approved with the table that names them. Left out
+    /// of the JSON when there are none, so older releases hash as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub icons: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +288,7 @@ mod tests {
                     descriptor: "descriptor".into(),
                     interfaces: BTreeMap::new(),
                     chains: vec![chain.into()],
+                    icons: BTreeMap::new(),
                 }),
             )
         };

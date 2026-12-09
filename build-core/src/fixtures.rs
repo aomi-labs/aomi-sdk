@@ -24,6 +24,7 @@ use aomi_sandbox::bindings::aomi::package::types::{
     ChainFamily, ContinuationData, PreparedReply, SignReply, SignRequest, StageKind, Wallet,
     WalletKind,
 };
+use aomi_sandbox::trace::Summary;
 use aomi_sandbox::{
     CallContext, CallOutput, Capabilities, Chain, Error, ErrorCode, HostServices, Outcome,
     PackageConfig, PackageModule, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult, View,
@@ -32,7 +33,6 @@ use aomi_sdk::fixture::{
     self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
 };
 use aomi_spec::guards::PackageGuards;
-use aomi_spec::{Bundle, EvaluatorIds};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -48,6 +48,7 @@ fn host_checks() -> Value {
             "evaluator deployments compared with Aomi's built-in rows",
             "blocking [onchain] checks on transfers and approvals of catalogue tokens",
             "verify coverage: whether builtin/evm|svm/<protocol> covers each verify write",
+            "[onchain] token entries against the live aomi/tokens release (locally: against --tokens)",
         ],
         "stage": [
             "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [onchain] write declares",
@@ -61,11 +62,18 @@ fn host_checks() -> Value {
 
 /// Runs the cases of the package at `folder` (all of them, or the stems in
 /// `only`) on its component: `wasm`, else `folder/package.wasm`. The package
-/// is packed and checked as `check` does first.
-pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
-    let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
+/// is packed and checked as `check` does first, its token entries against
+/// the `aomi/tokens` folder or bundle at `tokens`.
+pub async fn run(
+    folder: &Path,
+    wasm: Option<&Path>,
+    only: &[String],
+    tokens: Option<&Path>,
+) -> Result<Value, Refusal> {
+    let bundle = crate::pack(folder, wasm)?;
+    let registry = crate::token_registry(tokens, &bundle)?;
     let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-    let checked = bundle.check(&sandbox, "local").await?;
+    let checked = bundle.check(&sandbox, "local", &registry).await?;
     let cases = cases(folder, only)?;
     let name = bundle.manifest().config.package.name.clone();
     let package = match bundle.wasm() {
@@ -223,10 +231,12 @@ impl Package {
             )
             .await;
         mock.task.abort();
-        let (observed, records) = observe(output, &self.config.capabilities)?;
+        let (observed, records, traced) = observe(output, &self.config.capabilities)?;
         verdict(
             &fixture.expect,
             &observed,
+            fixture.trace.as_ref(),
+            traced.as_ref(),
             &replies.lock().unwrap(),
             &exchanges.lock().unwrap(),
             records,
@@ -292,24 +302,24 @@ fn context(fixture: &Fixture, chains: Vec<AgentChain>) -> CallContext {
 }
 
 /// What the call produced, in the form a fixture's `expect` is written in,
-/// and its HTTP record count.
+/// its HTTP record count and the trace summary it set.
 fn observe(
     output: Result<CallOutput, Error>,
     capabilities: &Capabilities,
-) -> Result<(Observed, usize), String> {
+) -> Result<(Observed, usize, Option<Summary>), String> {
     let refused = |e: Error| Observed::Refused {
         code: e.code.as_str().to_owned(),
         message: e.message,
     };
     let out = match output {
         Ok(out) => out,
-        Err(e) => return Ok((refused(e), 0)),
+        Err(e) => return Ok((refused(e), 0, None)),
     };
     let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|e| e.to_string());
     if let Ok(outcome) = &out.result
         && let Err(e) = outcome.check_capabilities(capabilities)
     {
-        return Ok((refused(e), out.records.len()));
+        return Ok((refused(e), out.records.len(), None));
     }
     let observed = match &out.result {
         Ok(Outcome::Data(reply)) => Observed::Data(parse(&reply.value)?),
@@ -320,7 +330,7 @@ fn observe(
             message: e.message.clone(),
         },
     };
-    Ok((observed, out.records.len()))
+    Ok((observed, out.records.len(), out.trace))
 }
 
 fn json_text(text: &str) -> Result<Value, String> {
@@ -729,8 +739,9 @@ mod tests {
             let output = CallOutput {
                 result: Ok(outcome),
                 records: vec![],
+                trace: None,
             };
-            let (actual, _) = observe(Ok(output), &capabilities).unwrap();
+            let (actual, ..) = observe(Ok(output), &capabilities).unwrap();
             assert!(matches!(actual, Observed::Refused {code: actual, ..} if actual == code));
         }
     }

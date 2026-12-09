@@ -3,14 +3,17 @@ name = "evm-lend"
 display_name = "Lend on Base"
 description = "Supply to or withdraw from Aave V3 on Base, and read a position."
 version = "1.0.0"
-engine = "^1.0"
+# ^1.1: the contract name below (aomi:package 1.1).
+engine = "^1.1"
 # The package inherits its chain from the pool address below.
 tags = ["lending"]
 skills = [{ id = "evm-lend", path = "skills/evm-lend.md", description = "Supply to or withdraw from Aave V3 on Base, and read a position." }]
 
 # Aave V3's pool on Base. Its ABI is abi/pool.json (written by
 # `aomi build onchain add pool --chain base 0xA238…`).
+# `name` is what a person sees for the contract; the model words titles.
 [onchain.pool]
+name = "Aave pool"
 address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
 write = ["supply", "withdraw"]
 # Token approvals may name the pool as spender.
@@ -20,8 +23,3 @@ approval_spender = true
 [onchain.pool.check]
 supply = { onBehalfOf = "$wallet" }
 withdraw = { to = "$wallet" }
-
-# What the person sees on the review card.
-[onchain.pool.title]
-supply = "Supply {asset}"
-withdraw = "Withdraw {asset}"
