@@ -190,11 +190,11 @@ impl PackageGuards {
     }
 
     /// The stored guards of a release of `package` (`<publisher>/<name>`).
-    /// What `[onchain]` compiles to must be this build's format, each row's
-    /// guard id under the package id: rows compiled before (C1's
-    /// evaluator-wide `verify`, ids without the publisher, rows without
-    /// `verify`) cannot be told apart from rows that check alone, so they
-    /// fail closed until the release is published again.
+    /// What `[onchain]` compiles to, alone or beside a `guards.json`, must be
+    /// this build's format, each row's guard id under the package id: rows
+    /// compiled before (C1's evaluator-wide `verify`, ids without the
+    /// publisher, rows without `verify`) cannot be told apart from rows that
+    /// check alone, so they fail closed until the release is published again.
     pub fn stored(
         value: serde_json::Value,
         envelope: &serde_json::Value,
@@ -202,6 +202,7 @@ impl PackageGuards {
     ) -> anyhow::Result<Self> {
         let guards: Self = serde_json::from_value(value)?;
         let compiled = !envelope["onchain"].is_null() && envelope["guards"].is_null();
+        let rows = !(guards.writes.is_empty() && guards.instructions.is_empty());
         let prefix = format!("{package}/");
         let mut ids = (guards.writes.iter().map(|row| &row.guard_id)).chain(
             guards
@@ -211,9 +212,9 @@ impl PackageGuards {
                 .map(|row| &row.guard_id),
         );
         anyhow::ensure!(
-            !compiled
+            !(compiled || rows)
                 || (guards.version == Some(Self::COMPILED)
-                    && guards.evaluators.is_empty()
+                    && (!compiled || guards.evaluators.is_empty())
                     && ids.all(|id| id.starts_with(&prefix))),
             "guards compiled from [onchain] by an older build; publish the release again"
         );
@@ -317,6 +318,27 @@ mod tests {
 
     use super::*;
     use crate::guards::EvaluatorIds;
+
+    /// Rows `[onchain]` compiled beside a `guards.json` are held to this
+    /// build's format, as they are alone; evaluators alone are not.
+    #[test]
+    fn rows_beside_a_guards_json_must_be_this_builds() {
+        let envelope = json!({"onchain": {"contracts": {}}, "guards": "guards.json"});
+        let row = json!({
+            "protocol": "aomi/bridge", "action": "send", "chainId": 1,
+            "target": "0x1111111111111111111111111111111111111111",
+            "selector": "12345678", "minWords": 1, "recipientWords": [],
+            "skillId": "aomi/bridge", "guardId": "aomi/bridge/diamond",
+        });
+        let evaluators = json!([{ "id": "evm/lifi" }]);
+        let stored = |guards| PackageGuards::stored(guards, &envelope, "aomi/bridge");
+        assert!(stored(json!({"evaluators": evaluators})).is_ok());
+        assert!(
+            stored(json!({"version": 1, "evaluators": evaluators, "writes": [row.clone()]}))
+                .is_ok()
+        );
+        assert!(stored(json!({"evaluators": evaluators, "writes": [row]})).is_err());
+    }
 
     fn deployment(hash: Option<&str>) -> serde_json::Value {
         let mut row = json!({

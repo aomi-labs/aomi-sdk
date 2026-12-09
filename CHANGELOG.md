@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- A package with a `guards.json` and `[onchain]` contracts now keeps what the
+  contracts compile to (writes, instructions, spenders) beside the
+  evaluators and tables the `guards.json` names. Before, only the spenders
+  were kept and the writes were dropped. Stored rows beside a `guards.json`
+  are held to the compiled format, as rows alone are.
+
 ### Added
 
 - EVM `[onchain]` checks accept lists such as `mode = [1, 2]`, tuple fields
