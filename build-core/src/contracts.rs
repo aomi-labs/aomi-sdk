@@ -1,6 +1,6 @@
-//! `onchain add`: one trimmed interface file per contract (D3), an ABI on
+//! `contracts add`: one trimmed interface file per contract (D3), an ABI on
 //! EVM and an IDL on Solana, from a file or from Aomi's contract lookup
-//! (D14), and an `[onchain.<label>]` stub beside it (D2) with the checks the
+//! (D14), and a `[contracts.<label>]` stub beside it (D2) with the checks the
 //! ABI names suggest, as comments the author confirms.
 
 use std::collections::BTreeMap;
@@ -93,7 +93,7 @@ impl Interface {
     }
 
     /// Writes the interface file under `package` and appends an
-    /// `[onchain.<label>]` stub with `address` to its `aomi.toml`, adding the
+    /// `[contracts.<label>]` stub with `address` to its `aomi.toml`, adding the
     /// chains to `[package] chains` when it lists them (else they follow from
     /// the address keys, D19). Returns the file's path and the function or
     /// instruction names.
@@ -124,10 +124,10 @@ impl Interface {
         let mut doc: DocumentMut = text
             .parse()
             .map_err(|e| Refusal::new("manifest_invalid", format!("aomi.toml: {e}")))?;
-        if doc.get("onchain").and_then(|t| t.get(label)).is_some() {
+        if doc.get("contracts").and_then(|t| t.get(label)).is_some() {
             return Err(Refusal::new(
                 "label_exists",
-                format!("[onchain.{label}] is already in aomi.toml"),
+                format!("[contracts.{label}] is already in aomi.toml"),
             ));
         }
         let (dir, family, json, writes, proposals) = match self {
@@ -291,7 +291,7 @@ fn key(name: &str) -> String {
     }
 }
 
-/// The `[onchain.<label>]` table: the deployments, and the proposed writes
+/// The `[contracts.<label>]` table: the deployments, and the proposed writes
 /// and checks as comments.
 fn stub(
     label: &str,
@@ -301,12 +301,12 @@ fn stub(
 ) -> String {
     let writes: Vec<_> = writes.iter().map(|w| format!("{w:?}")).collect();
     let mut stub = format!(
-        "\n{}# Proposed by aomi build onchain add: uncomment the writes this package\n# stages and the money checks you confirm.\n# write = [{}]\n",
+        "\n{}# Proposed by aomi build contracts add: uncomment the writes this package\n# stages and the money checks you confirm.\n# write = [{}]\n",
         Contract::reference(label, address),
         writes.join(", ")
     );
     if !proposals.is_empty() {
-        stub += &format!("#\n# [onchain.{label}.check]\n");
+        stub += &format!("#\n# [contracts.{label}.check]\n");
         for line in proposals {
             stub += &format!("# {line}\n");
         }

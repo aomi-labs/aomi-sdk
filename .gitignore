@@ -14,5 +14,5 @@
 
 # Examples: `aomi build gen` writes both; descriptor.json is committed (the
 # build reads it, as in the packages repo), the TypeScript copy is not.
-/examples/*/packages/*/generated/onchain.ts
+/examples/*/packages/*/generated/contracts.ts
 /examples/*/aomi.schema.json

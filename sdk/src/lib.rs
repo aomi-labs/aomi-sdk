@@ -111,7 +111,7 @@ pub mod alloy {
     pub use alloy_sol_types as sol_types;
 }
 
-pub use aomi_sdk_macros::onchain;
+pub use aomi_sdk_macros::contracts;
 
 /// The `aomi:package` major this SDK implements; `describe()` reports it
 /// as the manifest's `contract`. `[package] engine` in `aomi.toml` is the

@@ -1,6 +1,6 @@
 //! The package's own guard rows over the transactions a fixture case
 //! stages: what the host's guard assessment checks of a package's
-//! `[onchain]` writes, approval spenders and instructions, where no
+//! `[contracts]` writes, approval spenders and instructions, where no
 //! built-in row or chain state is needed. Everything else is the host's
 //! (see `host_checks` in the report).
 //!
@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
 
 pub struct Legs<'a> {
-    /// The release's guards: `guards.json`, or what `[onchain]` compiles to.
+    /// The release's guards: `guards.json`, or what `[contracts]` compiles to.
     pub guards: Option<&'a PackageGuards>,
     /// The case's wallets: who `$wallet` is.
     pub evm_wallet: Option<&'a str>,
@@ -113,7 +113,7 @@ impl Legs<'_> {
                 let stage = tx["stage"].as_str().unwrap_or_default();
                 let leg = match (self.guards, stage) {
                     (None, _) => Leg::host(
-                        "the package declares no [onchain] rows: Aomi's built-in rows decide when staged",
+                        "the package declares no [contracts] rows: Aomi's built-in rows decide when staged",
                     ),
                     (Some(guards), "evm-stage-tx") => self.evm(guards, &tx["args"]),
                     (Some(guards), "svm-stage-ix") => self.svm(guards, &tx["args"]),
@@ -156,7 +156,7 @@ impl Legs<'_> {
             return self.write(row, &data, value);
         }
         Leg::host(format!(
-            "no [onchain] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows or evaluators decide when staged",
+            "no [contracts] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows or evaluators decide when staged",
             hex::encode(selector)
         ))
     }
@@ -295,7 +295,7 @@ impl Legs<'_> {
                 .peekable();
             if matching.peek().is_none() {
                 leg.host.push(format!(
-                    "instruction {i} ({program}): no [onchain] write; Aomi's built-in rows decide when staged"
+                    "instruction {i} ({program}): no [contracts] write; Aomi's built-in rows decide when staged"
                 ));
                 continue;
             }

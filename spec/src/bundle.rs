@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::guards::{
-    Catalogue, Domain, Envelope, Onchain, PackageGuards, Signature, Slot, SlotUse,
+    Catalogue, Contracts, Domain, Envelope, PackageGuards, Signature, Slot, SlotUse,
 };
 use crate::tool_schema::{normalize_tool_schema, tool_schema_provider_error, with_wallet_arg};
 use aomi_sandbox::bindings::aomi::package::types::{ToolAudience as WitAudience, ToolDef};
@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::contracts::{DESCRIPTOR, Descriptor};
 use crate::manifest::{COMPONENT, MANIFEST};
-use crate::onchain::{DESCRIPTOR, Descriptor};
 use crate::provenance::{BuiltBy, PROVENANCE, Provenance};
 use crate::{PackageManifest, RejectionCode, ReleaseRejection, check_path};
 
@@ -76,7 +76,7 @@ impl Release {
 
 /// What the runtime reads from the release row instead of opening the
 /// bundle: each skill's text by its declared path, and the compiled
-/// `[onchain]` descriptor whole (the archived `descriptor.json` leaves out
+/// `[contracts]` descriptor whole (the archived `descriptor.json` leaves out
 /// what the review reads).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
@@ -319,7 +319,7 @@ impl Bundle {
         self.member(COMPONENT)
     }
 
-    /// The compiled `[onchain]` sections; `None` without any.
+    /// The compiled `[contracts]` sections; `None` without any.
     pub fn descriptor(&self) -> Option<&Descriptor> {
         self.descriptor.as_ref()
     }
@@ -354,9 +354,9 @@ impl Bundle {
         format!("{publisher}/{}", self.manifest.config.package.name)
     }
 
-    /// What the bundle's `[onchain]` contracts compile to, under the package
+    /// What the bundle's `[contracts]` entries compile to, under the package
     /// id `<publisher>/<name>`, with its `guards.json` evaluators and tables
-    /// beside them when it has one: a package can name evaluators `[onchain]`
+    /// beside them when it has one: a package can name evaluators `[contracts]`
     /// cannot declare (a Solana program's) and still add writes. Building
     /// and publishing check this; opening a stored bundle does not, so a new
     /// rule never locks an old release.
@@ -382,7 +382,7 @@ impl Bundle {
     }
 
     /// The capability envelope this bundle declares (GUARDS.md A2). With
-    /// `[onchain]` it also holds the verification boundary (D6): the
+    /// `[contracts]` it also holds the verification boundary (D6): the
     /// descriptor, the interface files and the chains. The row stores
     /// [`Bundle::bound_envelope`].
     pub fn envelope(&self) -> Envelope {
@@ -432,7 +432,7 @@ impl Bundle {
             .guards
             .as_ref()
             .map(|path| self.members[path].as_slice());
-        let onchain = self.descriptor.as_ref().map(|descriptor| Onchain {
+        let contracts = self.descriptor.as_ref().map(|descriptor| Contracts {
             descriptor: sha256(&self.members[DESCRIPTOR]),
             interfaces: descriptor
                 .contracts
@@ -454,7 +454,7 @@ impl Bundle {
             config.capabilities.transactions.iter().copied(),
             signatures,
             guards,
-            onchain,
+            contracts,
         )
     }
 
@@ -542,7 +542,7 @@ impl Bundle {
         Ok(CheckedRelease { release, module })
     }
 
-    /// A component built with `aomi_sdk::onchain!()` carries the sha256 of
+    /// A component built with `aomi_sdk::contracts!()` carries the sha256 of
     /// the `descriptor.json` it compiled from. It must be this bundle's, or
     /// its calls target contracts the release no longer describes. Returns
     /// whether the component carries one.
@@ -600,7 +600,7 @@ impl Bundle {
 fn stale_descriptor() -> ReleaseRejection {
     ReleaseRejection::new(
         RejectionCode::ManifestInvalid,
-        "the component was not compiled from this descriptor.json with aomi_sdk::onchain!(): run aomi build gen, then build again",
+        "the component was not compiled from this descriptor.json with aomi_sdk::contracts!(): run aomi build gen, then build again",
     )
 }
 
@@ -804,10 +804,10 @@ mod tests {
         }
     }
 
-    /// A `guards.json` beside `[onchain]` adds its evaluators to what the
+    /// A `guards.json` beside `[contracts]` adds its evaluators to what the
     /// contracts compile to; it no longer drops their writes.
     #[test]
-    fn guards_json_keeps_the_onchain_writes_beside_its_evaluators() {
+    fn guards_json_keeps_the_contracts_writes_beside_its_evaluators() {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
         let toml = std::fs::read_to_string(folder.join("aomi.toml")).unwrap();
         let mixed = toml.replace("engine = ", "guards = \"guards.json\"\nengine = ");
@@ -831,7 +831,7 @@ mod tests {
             .unwrap()
             .members;
         let toml = String::from_utf8(members[MANIFEST].clone()).unwrap()
-            + "\n[onchain.spare]\naddress = { base = \"0x4444444444444444444444444444444444444444\" }\n";
+            + "\n[contracts.spare]\naddress = { base = \"0x4444444444444444444444444444444444444444\" }\n";
         for key in ["guards", "icon"] {
             let toml = toml.replace(
                 "engine = ",

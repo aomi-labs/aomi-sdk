@@ -2,9 +2,27 @@
 
 ## Unreleased
 
+### Changed (breaking)
+
+- The `aomi.toml` section `[onchain.<label>]` is now `[contracts.<label>]`.
+  Each table describes one contract or Solana program, and the code
+  already called it a contract. There is no alias: `aomi.toml` with
+  `[onchain]` is refused with `[onchain] is now [contracts]: rename the
+  section`. With it, `aomi_sdk::onchain!()` is `aomi_sdk::contracts!()`,
+  `aomi-build-core onchain add` is `contracts add`, `aomi build gen` writes
+  `generated/contracts.ts` (`export const contracts`) and its refusal code
+  is `contracts_missing`. `PackageManifest::onchain` is
+  `PackageManifest::contracts`, and the release envelope's `onchain` key
+  and `aomi_spec::guards::Onchain` are `contracts` and `Contracts`.
+- A release with the section hashes to a new envelope. A release
+  published before this change no longer opens on a host built with it:
+  its archived `aomi.toml` is refused and its stored envelope no longer
+  matches its hash. Publish every such package again, then approve it
+  again. Releases without the section hash as before.
+
 ### Changed
 
-- A package with a `guards.json` and `[onchain]` contracts now keeps what the
+- A package with a `guards.json` and `[contracts]` entries now keeps what the
   contracts compile to (writes, instructions, spenders) beside the
   evaluators and tables the `guards.json` names. Before, only the spenders
   were kept and the writes were dropped. Stored rows beside a `guards.json`
@@ -12,7 +30,7 @@
 
 ### Added
 
-- EVM `[onchain]` checks accept lists such as `mode = [1, 2]`, tuple fields
+- EVM `[contracts]` checks accept lists such as `mode = [1, 2]`, tuple fields
   such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also
   matches a left-padded `bytes32` recipient. `warn.<fn>` reports mismatches
   without blocking. Solana keeps its existing scalar `"$wallet"` and

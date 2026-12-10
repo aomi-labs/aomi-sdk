@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// Hosts, secret slots with owner, use and hosts, transaction families,
-/// signature capabilities, the guards file digest, the `[onchain]`
+/// signature capabilities, the guards file digest, the `[contracts]`
 /// boundary and the hash of what the release derives from them. Every list is sorted by canonical JSON without repeats, so order
 /// in `aomi.toml` does not count; the description, skills, pacing and limits
 /// are not part of it.
@@ -24,10 +24,10 @@ pub struct Envelope {
     pub signatures: Vec<Signature>,
     /// sha256 (hex) of the guards file.
     pub guards: Option<String>,
-    /// Left out of the JSON for a release without `[onchain]`, so it hashes
+    /// Left out of the JSON for a release without `[contracts]`, so it hashes
     /// as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub onchain: Option<Onchain>,
+    pub contracts: Option<Contracts>,
     /// sha256 (hex) of the canonical `{descriptor, guards}` the release row
     /// stores and both readers act on: its compiled guards and its typed
     /// descriptor ([`Envelope::derive`]). Left out of the JSON for a release
@@ -36,10 +36,10 @@ pub struct Envelope {
     pub derived: Option<String>,
 }
 
-/// The verification boundary of a release with `[onchain]` (D6): what the
+/// The verification boundary of a release with `[contracts]` (D6): what the
 /// host and the Commit Service evaluate, not the bytes it was written in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Onchain {
+pub struct Contracts {
     /// sha256 (hex) of the compiled `descriptor.json`.
     pub descriptor: String,
     /// sha256 (hex) of each interface file's canonical JSON, by path.
@@ -109,7 +109,7 @@ impl Envelope {
         transactions: impl IntoIterator<Item = Family>,
         signatures: impl IntoIterator<Item = Signature>,
         guards: Option<&[u8]>,
-        onchain: Option<Onchain>,
+        contracts: Option<Contracts>,
     ) -> Self {
         let secrets = secrets.into_iter().map(|slot| Slot {
             hosts: set(slot.hosts),
@@ -126,15 +126,15 @@ impl Envelope {
             transactions: set(transactions),
             signatures: set(signatures),
             guards: guards.map(|bytes| hex::encode(Sha256::digest(bytes))),
-            onchain: onchain.map(|onchain| Onchain {
+            contracts: contracts.map(|contracts| Contracts {
                 // Hashed in the old bare spelling, so stored approvals still match.
-                chains: set(onchain.chains.into_iter().map(|chain| {
+                chains: set(contracts.chains.into_iter().map(|chain| {
                     match wildcard_family(&chain) {
                         Some(f) => word(f).to_owned(),
                         None => chain,
                     }
                 })),
-                ..onchain
+                ..contracts
             }),
             derived: None,
         }
@@ -160,7 +160,7 @@ impl Envelope {
 
     /// The derived hash of a release stored as `(hash, json)` with `guards`
     /// and `descriptor`, once its JSON is that hash (`sha256:<hex>`) and
-    /// binds exactly them. A release that declares guards or `[onchain]`
+    /// binds exactly them. A release that declares guards or `[contracts]`
     /// must bind them: rows stored before the hash fail closed until the
     /// release is published again.
     pub fn bound(
@@ -176,7 +176,8 @@ impl Envelope {
         let derived = Self::derive(guards, descriptor);
         anyhow::ensure!(
             envelope.derived == derived
-                && (derived.is_some() || (envelope.guards.is_none() && envelope.onchain.is_none())),
+                && (derived.is_some()
+                    || (envelope.guards.is_none() && envelope.contracts.is_none())),
             "the release's guards or descriptor are not the ones its envelope binds; publish it again"
         );
         Ok(derived)
@@ -215,7 +216,7 @@ impl Envelope {
     /// signature kind is approved; each slot has an approved slot of the same
     /// name, owner and use whose hosts cover its own; each signature's domains
     /// and primary types are within an approved one of its kind; the guards
-    /// file, the `[onchain]` boundary and the derived hash are the same.
+    /// file, the `[contracts]` boundary and the derived hash are the same.
     pub fn within(&self, approved: &Self) -> bool {
         let subset = |ours: &[String], theirs: &[String]| ours.iter().all(|x| theirs.contains(x));
         let slots = self.secrets.iter().all(|slot| {
@@ -241,7 +242,7 @@ impl Envelope {
                 .all(|family| approved.transactions.contains(family))
             && signatures
             && self.guards == approved.guards
-            && self.onchain == approved.onchain
+            && self.contracts == approved.contracts
             && self.derived == approved.derived
     }
 }
@@ -279,7 +280,7 @@ mod tests {
                 [],
                 [],
                 None,
-                Some(Onchain {
+                Some(Contracts {
                     descriptor: "descriptor".into(),
                     interfaces: BTreeMap::new(),
                     chains: vec![chain.into()],
@@ -287,7 +288,7 @@ mod tests {
             )
         };
         let old = envelope("evm");
-        assert_eq!(old.json()["onchain"]["chains"], json!(["evm"]));
+        assert_eq!(old.json()["contracts"]["chains"], json!(["evm"]));
         assert_eq!(old.hash(), envelope("evm:*").hash());
         assert_eq!(envelope("svm").hash(), envelope("svm:*").hash());
         let approved = format!("sha256:{}", old.hash());

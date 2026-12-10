@@ -5,8 +5,8 @@ project, as `aomi build init` leaves it: a root `aomi.toml` and `packages/<name>
 
 | Example | What it shows |
 |---|---|
-| `evm-lend/` | A package with `[onchain]` money checks on Base (Aave V3 pool) and one Rust tool (`position`) that reads through `onchain!()` and `chain::evm`. Three fixtures. |
-| `solana-stake/` | A package with an Anchor IDL (Marinade) and `[onchain]` account checks, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
+| `evm-lend/` | A package with `[contracts]` money checks on Base (Aave V3 pool) and one Rust tool (`position`) that reads through `contracts!()` and `chain::evm`. Three fixtures. |
+| `solana-stake/` | A package with an Anchor IDL (Marinade) and `[contracts]` account checks, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
 | `agent-project/` | A project with one text-only package and an agent that `extends = "aomi/main"`. |
 
 Run one as a builder would:
@@ -28,10 +28,10 @@ package needs the git revision instead, as in [`sdk/README.md`](../sdk/README.md
 checkout's `aomi-build-core`.
 
 Notes:
-- `generated/descriptor.json` is committed: `onchain!()` compiles it, and publishing refuses a
+- `generated/descriptor.json` is committed: `contracts!()` compiles it, and publishing refuses a
   component built from another one. `aomi build gen` rewrites it from `aomi.toml`;
-  `generated/onchain.ts` is not committed.
-- A package with `[onchain]` entries and tools must compile `aomi_sdk::onchain!()`.
+  `generated/contracts.ts` is not committed.
+- A package with `[contracts]` entries and tools must compile `aomi_sdk::contracts!()`.
   `solana-stake` uses `staking::ADDRESS` and enables `svm` to decode transactions.
 - `solana-stake/.../idl/staking.json` is Marinade's IDL as curated in the packages repo. The
   fixture transaction was built with `@solana/web3.js` 1.98.4: an unsigned legacy transaction with

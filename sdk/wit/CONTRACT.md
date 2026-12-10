@@ -189,7 +189,7 @@ Each package folder has `aomi.toml`; the project root lists `[[packages]] path` 
 | `[capabilities] transactions` | no | `["evm"]`, `["svm"]` or both; needed for `prepared` |
 | `[[capabilities.signatures]]` | no | needed for `sign` |
 | `[tools.<name>]` | no | per-tool settings such as `writes` |
-| `[onchain.<label>]` | no | contracts and programs the package calls, with their checks |
+| `[contracts.<label>]` | no | contracts and programs the package calls, with their checks |
 | `[limits]` | no | §9 |
 
 ```toml

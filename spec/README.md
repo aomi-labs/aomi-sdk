@@ -4,14 +4,14 @@ The rules Aomi judges a package by. The server (the Manager at publish, the runt
 opens a release) and `aomi build` (through `aomi-build-core`) run this same code.
 
 - `guards`: the guard rule language. `Envelope` (what a release may reach, hashed into its
-  identity), `PackageGuards` (what `[onchain]` compiles to, with a `guards.json`'s evaluators,
+  identity), `PackageGuards` (what `[contracts]` compiles to, with a `guards.json`'s evaluators,
   tables, writes, instructions, spenders), the EVM and Solana rows, and their checks.
   Evaluating a transaction against them is the host's.
 - `tool_schema`: the tool parameter schema grammar model providers accept.
 - `vocabulary`: the chain and tag words an `aomi.toml` may use.
 - Default feature `release`: the package and root `aomi.toml` validators, the deterministic
   bundle (`Bundle::pack`, `Bundle::open`), the release check (`Bundle::check`, which loads the
-  component in `aomi-sandbox`) and `[onchain]` descriptors.
+  component in `aomi-sandbox`) and `[contracts]` descriptors.
 
 ## Chain scope
 
@@ -20,7 +20,7 @@ Use `evm:*` for all EVM chains the host serves and `svm:*` for all Solana chains
 serves. Existing files and releases may also use `evm` and `svm`. Library and Build
 can use `vocabulary::chain_label` to display either spelling.
 
-A package that omits `chains` takes the chain names of its `[onchain]` addresses.
+A package that omits `chains` takes the chain names of its `[contracts]` addresses.
 With no addresses it is chain-neutral. Addresses always use concrete names.
 Transaction permissions still take families, for example `transactions = ["svm"]`.
 

@@ -6,7 +6,7 @@
 //! recorded replies; nothing reaches the network. A case passes when
 //! [`aomi_sdk::fixture::verdict`] holds, the same judgment the native mock
 //! host in `aomi_sdk::testing` makes, and the transactions a `prepared`
-//! outcome stages meet the package's own `[onchain]` rows ([`crate::legs`]).
+//! outcome stages meet the package's own `[contracts]` rows ([`crate::legs`]).
 //!
 //! A file in `fixtures/` without both `tool` and `expect` is not a case
 //! (codec samples and other unit-test data sit there too).
@@ -46,11 +46,11 @@ fn host_checks() -> Value {
     json!({
         "publish": [
             "evaluator deployments compared with Aomi's built-in rows",
-            "blocking [onchain] checks on transfers and approvals of catalogue tokens",
+            "blocking [contracts] checks on transfers and approvals of catalogue tokens",
             "verify coverage: whether builtin/evm|svm/<protocol> covers each verify write",
         ],
         "stage": [
-            "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [onchain] write declares",
+            "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [contracts] write declares",
             "approval token standards from the host catalogue and other verified packages; approvals of any catalogue ERC-20 (approval_spender = true)",
             "Solana token-account owners (token_owner checks)",
             "signature chain scope, signer and continuation",
@@ -92,7 +92,7 @@ pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<
         let report = match package.run(value).await {
             Ok(legs) if legs.iter().any(|leg| leg["result"] == "fail") => json!({
                 "case": case, "result": "fail",
-                "message": "a staged transaction fails the package's [onchain] rows",
+                "message": "a staged transaction fails the package's [contracts] rows",
                 "legs": legs,
             }),
             Ok(legs) if legs.is_empty() => json!({ "case": case, "result": "pass" }),
@@ -175,7 +175,7 @@ struct Package {
 }
 
 impl Package {
-    /// Runs one case; `Ok` holds the staged transactions' `[onchain]` checks.
+    /// Runs one case; `Ok` holds the staged transactions' `[contracts]` checks.
     async fn run(&self, value: Value) -> Result<Vec<Value>, String> {
         let fixture = Fixture::from_value(value)?;
         let mut config = self.config.clone();

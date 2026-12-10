@@ -22,7 +22,7 @@ pub struct SupportedAction {
     pub function: Option<alloy_json_abi::Function>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_code_hash: Option<String>,
-    /// A package's `[onchain]` write (D6): checks that add to what the
+    /// A package's `[contracts]` write (D6): checks that add to what the
     /// catalogue finds at the same deployment and selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<Vec<ArgCheck>>,

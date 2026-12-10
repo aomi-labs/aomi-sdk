@@ -1,4 +1,4 @@
-//! `onchain!()` turns the descriptor `aomi build gen` writes into call
+//! `contracts!()` turns the descriptor `aomi build gen` writes into call
 //! types: the selector and addresses are the descriptor's.
 #![cfg(feature = "evm")]
 
@@ -6,7 +6,7 @@ use aomi_sdk::alloy::primitives::{Address, U256, address};
 use aomi_sdk::alloy::sol_types::SolCall;
 use serde_json::Value;
 
-aomi_sdk::onchain!("tests/fixtures/aave");
+aomi_sdk::contracts!("tests/fixtures/aave");
 
 fn descriptor() -> Value {
     let text = include_str!("fixtures/aave/generated/descriptor.json");
@@ -14,7 +14,7 @@ fn descriptor() -> Value {
 }
 
 #[test]
-fn onchain_macro_encodes_described_call() {
+fn contracts_macro_encodes_described_call() {
     let wallet = address!("00000000000000000000000000000000000000aa");
     let usdc = address!("a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48");
     let call = pool::supplyCall {
@@ -57,7 +57,7 @@ fn onchain_macro_encodes_described_call() {
 /// The build carries the sha256 of the descriptor it compiled from, which
 /// the publish check compares with the release's own.
 #[test]
-fn onchain_macro_marks_its_descriptor() {
+fn contracts_macro_marks_its_descriptor() {
     use sha2::Digest;
     let descriptor = include_bytes!("fixtures/aave/generated/descriptor.json");
     let mark = format!(
