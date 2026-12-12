@@ -152,8 +152,8 @@ fn skill_handoff_message(name: &str) -> String {
         "no spec found for `{name}` from any source.\n\n\
          If you know the spec's URL, retry with --from-url:\n\n  \
          aomi-openapi gen-specs {name} --from-url https://example.com/openapi.json\n\n\
-         Otherwise, draft one from docs via the `aomi-package-client-api-gen` skill in Claude Code:\n\n  \
-         /aomi-package-client-api-gen {name} <docs-url>\n\n\
+         Otherwise, draft one from docs via the `aomi-package` skill in Claude Code:\n\n  \
+         /aomi-package draft OpenAPI for {name} <docs-url>\n\n\
          The skill will produce packages/{name}/openapi.yaml from the name's docs."
     )
 }

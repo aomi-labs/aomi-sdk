@@ -60,7 +60,7 @@ Tries, in order: well-known paths on the platform's API origin, the
 `swagger.json`. `--source` picks one; `--from-url <URL>` fetches a spec directly.
 
 When nothing is found, draft the spec from the platform's docs with the
-[`aomi-package-client-api-gen`](../.agents/skills/aomi-package-client-api-gen/SKILL.md) skill.
+[`aomi-package`](https://github.com/aomi-labs/product-mono/blob/main/.agents/skills/aomi-package/openapi/guide.md) skill.
 
 ## (2) `gen-client`
 

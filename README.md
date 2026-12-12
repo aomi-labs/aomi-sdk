@@ -25,8 +25,7 @@ The runtime and loader are not in this repository.
 
 ## Build a package
 
-The `aomi` CLI (npm) runs the loop; the `package-builder` coding-assistant skill in
-`.agents/skills/package-builder` walks a coding agent through it.
+The `aomi` CLI (npm) runs the loop; the [aomi-package guide](https://github.com/aomi-labs/product-mono/tree/main/.agents/skills/aomi-package) walks a coding agent through it.
 
 ```bash
 npm install -g @aomi-labs/cli@2.0.1   # or @next; npm's `latest` is still 0.2.0, which has no `aomi build`
