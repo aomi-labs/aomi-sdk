@@ -68,7 +68,7 @@ fn snake_case(name: &str) -> String {
     out
 }
 
-fn namespaced(namespace: &str, name: &str) -> [u8; 8] {
+pub(crate) fn namespaced(namespace: &str, name: &str) -> [u8; 8] {
     let mut hasher = Sha256::new();
     hasher.update(namespace.as_bytes());
     hasher.update(b":");
