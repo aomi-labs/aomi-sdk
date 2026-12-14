@@ -745,26 +745,31 @@ impl Descriptor {
         symbol: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
         let d = self.contracts.get(label)?;
-        // The longest declared discriminator the data starts with.
-        let (write, body) = d
+        let program = d.address.get("solana")?;
+        // A descriptor retains only the package's declared writes.
+        let instructions: Vec<_> = d
             .writes
             .iter()
-            .filter_map(|w| {
-                Some((
-                    w,
-                    data.strip_prefix(hex::decode(&w.selector[2..]).ok()?.as_slice())?,
-                ))
+            .filter_map(|write| {
+                let prefix = hex::decode(write.selector.strip_prefix("0x")?).ok()?;
+                Some(serde_json::json!({
+                    "name": write.name, "discriminator": prefix, "args": write.args,
+                }))
             })
-            .min_by_key(|(_, body)| body.len())?;
-        // The walker decodes an account's fields; the args are one.
+            .collect();
         let idl = Idl::from_value(serde_json::json!({
-            "name": label, "version": "0",
-            "accounts": [{ "name": "args", "type": { "kind": "struct", "fields": write.args } }],
-            "types": d.types,
-        }));
-        let decoded = idl
-            .ok()
-            .and_then(|idl| aomi_idl::decode_account_fields(&idl, "args", body).ok());
+            "address": program, "name": label, "version": "0",
+            "instructions": instructions, "types": d.types,
+        }))
+        .ok()?;
+        let decoder = aomi_idl::Decoder {
+            idls: &[idl],
+            wrappers: &[],
+        };
+        let ix = decoder.decode_instruction(program, &[], data);
+        let name = ix.name?;
+        let write = d.writes.iter().find(|write| write.name == name)?;
+        let decoded = ix.args;
         let args: Vec<_> = decoded
             .iter()
             .flat_map(Value::as_object)
@@ -1314,14 +1319,17 @@ impl Interface {
                 let discriminator = idl
                     .instruction_discriminator(name)
                     .ok_or_else(|| format!("instruction {name} has no discriminator"))?;
-                let mut accounts = Vec::new();
-                flatten(&instruction.accounts, &mut accounts);
-                let accounts = accounts.into_iter().enumerate().map(|(i, name)| Slot {
-                    name,
-                    at: Position::Account(i),
-                    path: Vec::new(),
-                    kind: Kind::Account,
-                });
+                let accounts =
+                    instruction
+                        .account_roles()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, role)| Slot {
+                            name: role.name,
+                            at: Position::Account(i),
+                            path: Vec::new(),
+                            kind: Kind::Account,
+                        });
                 let args = instruction.args.as_array().into_iter().flatten();
                 let args = args.enumerate().map(|(i, arg)| Slot {
                     name: arg["name"].as_str().unwrap_or_default().to_owned(),
@@ -1487,16 +1495,6 @@ impl Slot {
     }
 }
 
-/// The IDL accounts in order, composite groups inlined.
-fn flatten(accounts: &Value, out: &mut Vec<String>) {
-    for account in accounts.as_array().into_iter().flatten() {
-        match account.get("accounts") {
-            Some(inner) => flatten(inner, out),
-            None => out.push(account["name"].as_str().unwrap_or_default().to_owned()),
-        }
-    }
-}
-
 /// Whether `value` is a whole address of `family`: `0x` and 40 hex digits,
 /// or base58 of 32 bytes.
 pub fn is_address(family: Family, value: &str) -> bool {
@@ -1550,6 +1548,53 @@ mod tests {
         fn verifies_ix(&self, id: &str, program: &str, data: &[u8]) -> bool {
             EvaluatorIds.verifies_ix(id, program, data)
         }
+    }
+
+    #[test]
+    fn reviews_only_declared_instructions_and_keeps_a_failed_decode_visible() {
+        let contract: Contract = toml::from_str(
+            r#"
+            address = { solana = "11111111111111111111111111111111" }
+            write = ["short", "long"]
+            check.long = { authority = "$wallet" }
+        "#,
+        )
+        .unwrap();
+        let idl = serde_json::json!({
+            "name": "demo", "version": "1", "instructions": [
+                {"name":"short", "discriminator":[1], "args":[]},
+                {"name":"long", "discriminator":[1,2], "args":[{"name":"amount","type":"u8"}],
+                 "accounts":[{"name":"group","accounts":[{"name":"authority","signer":true}]}]},
+                {"name":"other", "discriminator":[3], "args":[]}
+            ]
+        });
+        let descriptor = Descriptor::compile(
+            &[("demo".into(), contract)].into(),
+            &["solana".into()],
+            &[("idl/demo.json".into(), serde_json::to_vec(&idl).unwrap())].into(),
+        )
+        .unwrap();
+        let review = |data: &[u8]| {
+            descriptor.review_ix(
+                "local/example",
+                "demo",
+                &["payer".into()],
+                data,
+                "payer",
+                &|_| None,
+            )
+        };
+        assert!(
+            review(&[1, 2, 7])
+                .unwrap()
+                .contains("demo.long(amount: 7, authority: wallet); integers in base units")
+        );
+        assert!(
+            review(&[1, 2])
+                .unwrap()
+                .contains("demo.long(authority: wallet); arguments not decoded")
+        );
+        assert_eq!(review(&[3]), None);
     }
 
     #[test]

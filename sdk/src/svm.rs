@@ -18,6 +18,10 @@ use serde_json::Value;
 use crate::chain::Svm;
 use crate::{Error, Result, err};
 
+/// IDL parsing and instruction decoding (feature `svm-idl`).
+#[cfg(feature = "svm-idl")]
+pub use aomi_idl as idl;
+
 /// The most bytes a legacy or v0 transaction may have: one packet.
 const PACKET_SIZE: usize = 1232;
 /// The first byte of a v1 transaction: the version prefix, not a signature count.
@@ -594,6 +598,23 @@ pub struct Instruction {
     pub data: Vec<u8>,
 }
 
+#[cfg(feature = "svm-idl")]
+impl Instruction {
+    /// Decode this resolved instruction without fetching any accounts.
+    pub fn decode(&self, decoder: &idl::Decoder<'_>) -> idl::DecodedInstruction {
+        let accounts: Vec<_> = self
+            .accounts
+            .iter()
+            .map(|a| idl::AccountMeta {
+                pubkey: a.pubkey.to_string(),
+                is_signer: a.is_signer,
+                is_writable: a.is_writable,
+            })
+            .collect();
+        decoder.decode_instruction(&self.program_id.to_string(), &accounts, &self.data)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct AccountMeta {
     pub pubkey: Pubkey,
@@ -730,6 +751,33 @@ mod tests {
             json!([ALT, { "encoding": "base64" }]),
             reply,
         );
+    }
+
+    #[cfg(feature = "svm-idl")]
+    #[test]
+    fn resolved_transfers_decode_without_rpc() {
+        let system = idl::Idl::from_value(json!({
+            "name": "system", "version": "1", "address": "11111111111111111111111111111111",
+            "framework": "native", "instructions": [{
+                "name": "transfer", "native_discriminator": [2,0,0,0],
+                "accounts": [{"name": "from"}, {"name": "to"}],
+                "args": [{"name": "lamports", "type": "u64"}]
+            }]
+        }))
+        .unwrap();
+        let decoder = idl::Decoder {
+            idls: &[system],
+            wrappers: &[],
+        };
+        for wire in [LEGACY_TX, V1_MINIMAL_TX] {
+            let tx = Transaction::from_base64(wire).unwrap();
+            let instructions = tx.message.instructions(&[]).unwrap();
+            let ix = instructions.last().unwrap().decode(&decoder);
+            assert_eq!(ix.args, Some(json!({"lamports": 5000})));
+            assert_eq!(ix.accounts[0].meta.pubkey, PAYER);
+            assert!(ix.accounts[0].meta.is_signer && ix.accounts[0].meta.is_writable);
+            assert_eq!(ix.accounts[1].role.as_ref().unwrap().name, "to");
+        }
     }
 
     #[test]

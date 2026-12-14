@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0",
+  "name": "s_controller",
+  "metadata": {
+    "origin": "shank",
+    "address": "5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx"
+  },
+  "instructions": [
+    {
+      "name": "SyncSolValue",
+      "discriminant": {
+        "type": "u8",
+        "value": 0
+      },
+      "args": [
+        {"name": "lst_index", "type": "u32"}
+      ],
+      "accounts": [
+        {"name": "lst_mint", "isMut": false, "isSigner": false},
+        {"name": "pool_state", "isMut": true, "isSigner": false},
+        {"name": "lst_state_list", "isMut": true, "isSigner": false},
+        {"name": "pool_reserves", "isMut": false, "isSigner": false}
+      ]
+    }
+  ]
+}

@@ -74,8 +74,44 @@ code. See the two examples:
 | `contracts!()` | a module per `[contracts.<label>]` from `generated/descriptor.json` (`aomi build gen`): `ADDRESS` by chain, plus typed EVM calls with feature `evm`, `pool::supplyCall { .. }.abi_encode()` |
 | `chain::svm(cluster)` | `account`, `balance`, `token_accounts`, `signatures`, `transaction`, `read` |
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
-| `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
+| `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0/v1 decode. `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
+| `svm::Instruction::decode(&decoder)` (feature `svm-idl`) | decode one resolved instruction with Anchor or Shank IDLs supplied by the caller |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
+
+## Decode Solana instructions
+
+Enable `svm-idl` on a revision that provides it. This includes `svm`. The
+default and `svm` builds leave the IDL decoder out.
+
+```rust
+use aomi_sdk::svm::{Table, Transaction, idl::{DecodedInstruction, Decoder, Idl}};
+
+fn decode(bytes: &[u8], tables: &[Table], idls: &[Idl])
+    -> aomi_sdk::Result<Vec<DecodedInstruction>>
+{
+    let tx = Transaction::decode(bytes)?;
+    let instructions = tx.message.instructions(tables)?;
+    let decoder = Decoder { idls, wrappers: &[] };
+    Ok(instructions.iter().map(|ix| ix.decode(&decoder)).collect())
+}
+```
+
+Parse each IDL with `Idl::from_json_slice`. Set `idl.address` for a legacy
+IDL that omits its program ID. Supply v0 lookup tables in message order.
+This path performs no RPC. Hosts can call `aomi_idl::Decoder::decode_instruction`
+directly with a program ID, resolved account metadata and instruction bytes.
+
+The longest matching prefix wins. Unknown or ambiguous instructions keep
+their data and account metadata with status `undecoded`. A malformed body
+also keeps the matched name. Each account's `meta` contains transaction
+privileges and `role` contains the IDL declaration when available.
+
+For a wrapper, supply an `idl::Wrapper` with the outer program and instruction
+name, inner program ID and first forwarded account index. Declare only the
+outer arguments in its IDL. The decoder passes the remaining bytes to the
+inner program and reports each layer's status separately. For example,
+Rise Flight's proxy forwards accounts starting at index 6 and its inner
+instruction follows the eight-byte discriminator.
 
 ## Host imports and outcomes
 

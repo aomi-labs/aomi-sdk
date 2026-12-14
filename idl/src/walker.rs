@@ -89,6 +89,7 @@ struct Cursor<'a> {
     offset: usize,
     /// A field whose length the data decides was read.
     sized_by_data: bool,
+    depth: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -97,6 +98,7 @@ impl<'a> Cursor<'a> {
             buf,
             offset: 0,
             sized_by_data: false,
+            depth: 0,
         }
     }
 
@@ -233,6 +235,17 @@ fn lookup_type<'a>(idl: &'a Idl, name: &str) -> Option<&'a Value> {
 
 /// The core dispatch — match a `type_node` against the next bytes.
 fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+    // A recursive defined type may refer to itself without consuming bytes.
+    if cur.depth >= 64 {
+        return Err(WalkError::Unsupported("IDL nesting exceeds 64".into()));
+    }
+    cur.depth += 1;
+    let result = walk_node(idl, cur, type_node);
+    cur.depth -= 1;
+    result
+}
+
+fn walk_node(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
     // String primitives: "u8", "bool", "string", "publicKey", ...
     if let Some(prim) = type_node.as_str() {
         return walk_primitive(cur, prim);
@@ -344,6 +357,21 @@ fn walk_struct(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, W
         .and_then(|f| f.as_array())
         .ok_or_else(|| WalkError::BadTypeNode("struct missing fields[]".to_string()))?;
 
+    walk_fields(idl, cur, fields)
+}
+
+/// A wrapper's declared fields precede the inner instruction bytes.
+pub(crate) fn decode_args<'a>(
+    idl: &Idl,
+    args: &[Value],
+    body: &'a [u8],
+) -> Result<(Value, &'a [u8]), WalkError> {
+    let mut cur = Cursor::new(body);
+    let value = walk_fields(idl, &mut cur, args)?;
+    Ok((value, &body[cur.offset..]))
+}
+
+fn walk_fields(idl: &Idl, cur: &mut Cursor<'_>, fields: &[Value]) -> Result<Value, WalkError> {
     let mut out = Map::with_capacity(fields.len());
     for field in fields {
         let name = field
@@ -415,20 +443,7 @@ fn walk_option(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, 
 fn walk_vec(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
     cur.sized_by_data = true;
     let n = cur.take_u32_le("Vec len")? as usize;
-    // The length is untrusted: an item is at least a byte.
-    if n > cur.remaining() {
-        return Err(WalkError::EndOfBuffer {
-            what: "Vec items",
-            offset: cur.offset,
-            need: n,
-            have: cur.remaining(),
-        });
-    }
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        out.push(walk(idl, cur, inner)?);
-    }
-    Ok(Value::Array(out))
+    walk_items(idl, cur, inner, n, "Vec items")
 }
 
 fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, WalkError> {
@@ -445,8 +460,28 @@ fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, Wal
     let inner = &pair[0];
     let n = pair[1]
         .as_u64()
-        .ok_or_else(|| WalkError::BadTypeNode("array length not a number".to_string()))?
-        as usize;
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| WalkError::BadTypeNode("invalid array length".into()))?;
+    walk_items(idl, cur, inner, n, "array items")
+}
+
+fn walk_items(
+    idl: &Idl,
+    cur: &mut Cursor<'_>,
+    inner: &Value,
+    n: usize,
+    what: &'static str,
+) -> Result<Value, WalkError> {
+    // Neither a data length nor an IDL array length should drive an
+    // unbounded allocation. Supported collection items occupy at least a byte.
+    if n > cur.remaining() {
+        return Err(WalkError::EndOfBuffer {
+            what,
+            offset: cur.offset,
+            need: n,
+            have: cur.remaining(),
+        });
+    }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
         out.push(walk(idl, cur, inner)?);

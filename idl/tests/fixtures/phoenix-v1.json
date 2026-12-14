@@ -1,0 +1,49 @@
+{
+  "version": "0.2.4",
+  "name": "phoenix_v1",
+  "metadata": {
+    "origin": "shank",
+    "address": "PhoeNiXZ8ByJGLkxNfZRnkUfjvmuYqLR89jjFHGqdXY"
+  },
+  "instructions": [
+    {
+      "name": "DepositFunds",
+      "accounts": [
+        {"name": "phoenixProgram", "isMut": false, "isSigner": false},
+        {"name": "logAuthority", "isMut": false, "isSigner": false},
+        {"name": "market", "isMut": true, "isSigner": false},
+        {"name": "trader", "isMut": false, "isSigner": true},
+        {"name": "seat", "isMut": false, "isSigner": false},
+        {"name": "baseAccount", "isMut": true, "isSigner": false},
+        {"name": "quoteAccount", "isMut": true, "isSigner": false},
+        {"name": "baseVault", "isMut": true, "isSigner": false},
+        {"name": "quoteVault", "isMut": true, "isSigner": false},
+        {"name": "tokenProgram", "isMut": false, "isSigner": false}
+      ],
+      "args": [
+        {
+          "name": "depositFundsParams",
+          "type": {
+            "defined": "DepositParams"
+          }
+        }
+      ],
+      "discriminant": {
+        "type": "u8",
+        "value": 13
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "DepositParams",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {"name": "quoteLotsToDeposit", "type": "u64"},
+          {"name": "baseLotsToDeposit", "type": "u64"}
+        ]
+      }
+    }
+  ]
+}
