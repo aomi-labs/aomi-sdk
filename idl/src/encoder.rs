@@ -149,7 +149,7 @@ pub fn encode_instruction(
 ///   `defined` refs) is `Unsupported` until someone verifies its bincode
 ///   layout. Wrong bytes on a money path are strictly worse than a typed
 ///   error the agent can route around.
-fn encode_value_native(
+pub(crate) fn encode_value_native(
     out: &mut Vec<u8>,
     type_node: &Value,
     value: &Value,

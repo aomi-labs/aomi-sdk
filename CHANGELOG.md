@@ -33,7 +33,10 @@
 - `aomi_idl::Decoder` decodes resolved Solana instructions with Anchor
   and Shank IDLs, variable-length prefixes and explicit wrapper layouts.
   Packages can opt in with `aomi-sdk` feature `svm-idl` and call
-  `svm::Instruction::decode`. Unknown instructions keep their raw data.
+  `svm::Instruction::decode`. Portable `ProgramSchema` layouts support
+  candidate replay, native tags and checked encoding against verified
+  deployments. `Message::wire_instructions` resolves the original body
+  with caller-supplied lookup tables.
 
 - EVM `[contracts]` checks accept lists such as `mode = [1, 2]`, tuple fields
   such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also

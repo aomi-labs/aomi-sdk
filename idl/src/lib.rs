@@ -7,6 +7,8 @@ pub mod decoder;
 pub mod discriminator;
 pub mod encoder;
 pub mod envelope;
+pub mod schema;
+pub use schema::*;
 pub mod types;
 pub mod walker;
 

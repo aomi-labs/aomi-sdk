@@ -1,12 +1,12 @@
 //! Decode resolved Solana instructions with caller-supplied IDLs.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Idl, IdlInstruction, walker::decode_args};
 
 /// One resolved transaction account. The message determines these privileges.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountMeta {
     pub pubkey: String,
     pub is_signer: bool,
@@ -146,7 +146,7 @@ impl Decoder<'_> {
                 let Some(prefix) = ix.prefix(idl.framework) else {
                     continue;
                 };
-                if prefix.len() >= longest && data.starts_with(&prefix) {
+                if !prefix.is_empty() && prefix.len() >= longest && data.starts_with(&prefix) {
                     matched = (prefix.len() > longest).then_some((idl, ix));
                     longest = prefix.len();
                 }

@@ -1,6 +1,7 @@
-//! Solana transactions, decoded in the guest: legacy, v0 and v1 (SIMD-0385)
-//! messages, with v0 address lookup tables read through
-//! `chain::svm(..).account` and resolved into plain instructions. A v1
+//! Solana transactions for native hosts and guests. [`Transaction::decode`]
+//! and [`Message::wire_instructions`] split legacy, v0 and v1 messages with
+//! caller-supplied tables and no I/O. Guests may use [`Message::resolve`]
+//! to fetch v0 tables. A v1
 //! message has no tables; its compute budget rides in [`TransactionConfig`],
 //! which resolving turns back into compute budget instructions. Every length and index is checked; a
 //! malformed transaction is `svm_tx_invalid`, a bad lookup table
@@ -446,6 +447,26 @@ impl Message {
     /// message's lookup tables in its own order. A v1 message's config comes
     /// first, as [`TransactionConfig::budget`] instructions.
     pub fn instructions(&self, tables: &[Table]) -> Result<Vec<Instruction>> {
+        let body = self.wire_instructions(tables)?;
+        // v1 takes its budget from the config only. Body budget instructions
+        // are inert, and staging them would override the config.
+        let budget = compute_budget_program();
+        Ok(self
+            .config
+            .budget()
+            .into_iter()
+            .chain(
+                body.into_iter()
+                    .filter(|ix| self.version != Version::V1 || ix.program_id != budget),
+            )
+            .collect())
+    }
+
+    /// Resolve exactly the instructions present on the wire, in order, using
+    /// caller-supplied lookup tables. Leaves v1 config separate and preserves
+    /// inert body instructions for inspection. Performs no chain reads.
+    pub fn wire_instructions(&self, tables: &[Table]) -> Result<Vec<Instruction>> {
+        self.check()?;
         if tables.len() != self.lookups.len()
             || tables
                 .iter()
@@ -515,18 +536,7 @@ impl Message {
                 data: ix.data.clone(),
             })
         });
-        // v1 takes its budget from the config only; budget instructions in
-        // its body are inert, and staged they would override the config.
-        let budget = compute_budget_program();
-        let inert = |ix: &Result<Instruction>| {
-            self.version == Version::V1 && ix.as_ref().is_ok_and(|ix| ix.program_id == budget)
-        };
-        self.config
-            .budget()
-            .into_iter()
-            .map(Ok)
-            .chain(resolved.filter(|ix| !inert(ix)))
-            .collect()
+        resolved.collect()
     }
 
     /// Reads the lookup tables through `svm` and resolves the instructions.
@@ -560,7 +570,7 @@ impl Table {
             )));
         }
         let (addresses, rest) = entries.as_chunks::<32>();
-        if !rest.is_empty() {
+        if !rest.is_empty() || addresses.len() > 256 {
             return Err(bad(format!("{} entry bytes", entries.len())));
         }
         Ok(Self {
@@ -602,16 +612,32 @@ pub struct Instruction {
 impl Instruction {
     /// Decode this resolved instruction without fetching any accounts.
     pub fn decode(&self, decoder: &idl::Decoder<'_>) -> idl::DecodedInstruction {
-        let accounts: Vec<_> = self
-            .accounts
+        decoder.decode_instruction(
+            &self.program_id.to_string(),
+            &self.idl_accounts(),
+            &self.data,
+        )
+    }
+
+    /// Apply portable schemas without fetching any accounts.
+    pub fn decode_schema(&self, schemas: &[idl::ProgramSchema]) -> idl::SchemaDecode {
+        idl::decode_instruction(
+            schemas,
+            &self.program_id.to_string(),
+            &self.idl_accounts(),
+            &self.data,
+        )
+    }
+
+    fn idl_accounts(&self) -> Vec<idl::AccountMeta> {
+        self.accounts
             .iter()
             .map(|a| idl::AccountMeta {
                 pubkey: a.pubkey.to_string(),
                 is_signer: a.is_signer,
                 is_writable: a.is_writable,
             })
-            .collect();
-        decoder.decode_instruction(&self.program_id.to_string(), &accounts, &self.data)
+            .collect()
     }
 }
 
@@ -772,7 +798,11 @@ mod tests {
         for wire in [LEGACY_TX, V1_MINIMAL_TX] {
             let tx = Transaction::from_base64(wire).unwrap();
             let instructions = tx.message.instructions(&[]).unwrap();
+            let schema = idl::ProgramSchema::from_idl(&decoder.idls[0]).unwrap();
+            let decoded = instructions.last().unwrap().decode_schema(&[schema]);
+            assert_eq!(decoded.status, idl::SchemaStatus::Decoded);
             let ix = instructions.last().unwrap().decode(&decoder);
+            assert_eq!(decoded.args, ix.args);
             assert_eq!(ix.args, Some(json!({"lamports": 5000})));
             assert_eq!(ix.accounts[0].meta.pubkey, PAYER);
             assert!(ix.accounts[0].meta.is_signer && ix.accounts[0].meta.is_writable);
@@ -788,11 +818,15 @@ mod tests {
         assert_eq!(message.version, Version::V0);
         assert_eq!(message.fee_payer(), &key(PAYER));
         assert_eq!(message.lookups[0].table, key(ALT));
+        let table = Table::decode(key(ALT), &STANDARD.decode(ALT_DATA).unwrap()).unwrap();
+        let pure = message.wire_instructions(&[table]).unwrap();
+        assert!(message.wire_instructions(&[]).is_err());
 
         expect_table(table_account(TABLE_PROGRAM, ALT_DATA));
         let ixs = ready(message.resolve(&svm("mainnet-beta"))).unwrap();
         fake::done();
 
+        assert_eq!(pure, ixs);
         assert_eq!(ixs.len(), 2);
         assert_eq!(
             ixs[0].program_id,
@@ -947,6 +981,12 @@ mod tests {
         // ignores it in v1, so only the config's budget and the transfer stay.
         let mut message = Transaction::from_base64(V1_TX).unwrap().message;
         message.keys[4] = key(COMPUTE_BUDGET_PROGRAM);
+        let wire = message.wire_instructions(&[]).unwrap();
+        assert_eq!(wire.len(), message.instructions.len());
+        assert!(
+            wire.iter()
+                .any(|ix| ix.program_id == key(COMPUTE_BUDGET_PROGRAM))
+        );
         let ixs = message.instructions(&[]).unwrap();
         assert_eq!(ixs.len(), 5);
         assert_eq!(ixs[4].program_id, key("11111111111111111111111111111111"));

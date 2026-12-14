@@ -90,6 +90,8 @@ struct Cursor<'a> {
     /// A field whose length the data decides was read.
     sized_by_data: bool,
     depth: usize,
+    native: bool,
+    nodes_left: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -99,6 +101,8 @@ impl<'a> Cursor<'a> {
             offset: 0,
             sized_by_data: false,
             depth: 0,
+            native: false,
+            nodes_left: usize::MAX,
         }
     }
 
@@ -239,6 +243,10 @@ fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, Wal
     if cur.depth >= 64 {
         return Err(WalkError::Unsupported("IDL nesting exceeds 64".into()));
     }
+    if cur.nodes_left == 0 {
+        return Err(WalkError::Unsupported("instruction expansion limit".into()));
+    }
+    cur.nodes_left -= 1;
     cur.depth += 1;
     let result = walk_node(idl, cur, type_node);
     cur.depth -= 1;
@@ -331,7 +339,13 @@ fn walk_primitive(cur: &mut Cursor<'_>, prim: &str) -> Result<Value, WalkError> 
         }
         "string" => {
             cur.sized_by_data = true;
-            let len = cur.take_u32_le("string len")? as usize;
+            let len = if cur.native {
+                let bytes = cur.take(8, "native string len")?;
+                usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap()))
+                    .map_err(|_| WalkError::BadTypeNode("native string length overflow".into()))?
+            } else {
+                cur.take_u32_le("string len")? as usize
+            };
             let bytes = cur.take(len, "string body")?;
             Ok(Value::String(String::from_utf8(bytes.to_vec())?))
         }
@@ -367,6 +381,16 @@ pub(crate) fn decode_args<'a>(
     body: &'a [u8],
 ) -> Result<(Value, &'a [u8]), WalkError> {
     let mut cur = Cursor::new(body);
+    // Arrays of zero-sized structs can expand without consuming input.
+    cur.nodes_left = 65_536;
+    cur.native = idl.framework == crate::Framework::Native;
+    if cur.native
+        && args
+            .iter()
+            .any(|field| !field["type"].is_string() || field["type"] == "bytes")
+    {
+        return Err(WalkError::Unsupported("native composite argument".into()));
+    }
     let value = walk_fields(idl, &mut cur, args)?;
     Ok((value, &body[cur.offset..]))
 }
@@ -474,7 +498,7 @@ fn walk_items(
 ) -> Result<Value, WalkError> {
     // Neither a data length nor an IDL array length should drive an
     // unbounded allocation. Supported collection items occupy at least a byte.
-    if n > cur.remaining() {
+    if n > cur.remaining() || n > cur.nodes_left {
         return Err(WalkError::EndOfBuffer {
             what,
             offset: cur.offset,

@@ -113,6 +113,51 @@ inner program and reports each layer's status separately. For example,
 Rise Flight's proxy forwards accounts starting at index 6 and its inner
 instruction follows the eight-byte discriminator.
 
+### Portable schemas and replay
+
+Use `aomi_sdk::svm::idl` in a guest or `aomi_idl` directly on a host.
+`ProgramSchema::from_idl(&idl)` imports a candidate. Alternatively, deserialize
+a schema from JSON and complete it as evidence becomes available.
+
+```json
+{
+  "program_id": "11111111111111111111111111111111",
+  "format": "native",
+  "provenance": "candidate",
+  "evidence_refs": ["sample-1"],
+  "unconfirmed_fields": ["accounts"],
+  "instructions": [{
+    "name": "transfer", "prefix": [2,0,0,0], "data_len": 12,
+    "args": [{"name": "amount", "type": "u64"}],
+    "accounts": null, "remaining": null
+  }]
+}
+```
+
+- `args` and `accounts` are unknown when omitted or null. Use `[]` for zero.
+  Each account has a name, signer and writable requirements, and an optional
+  flag. Optional slots can be omitted at the end. Anchor also accepts the
+  program ID as a placeholder. Set `remaining` to allow or forbid extra slots.
+  Actual transaction privileges can exceed the declared minimum.
+- `anchor`, `shank` and `prefix` use explicit prefix bytes and Borsh arguments.
+  `native` supports fixed-width integers, booleans, public keys and strings
+  with a little-endian u64 length. For a wrapper, supply
+  `"wrapper":{"inner_program_id":"…","account_offset":6,"data_offset":8}`.
+  Offsets start at zero. The data offset must follow the outer arguments.
+- `Transaction::decode(bytes)?.message.wire_instructions(tables)?` returns the
+  original body with v1 config separate. Call `ix.decode_schema(&schemas)` or
+  `idl::decode_instruction(&schemas, program_id, accounts, data)`. An unmatched
+  prefix is `undecoded`, a longest-prefix tie is `ambiguous`, and a recognized
+  but incomplete or inconsistent layout is `partial`. Inspect `reasons` and
+  each nested result. Wrappers stop after eight levels.
+- `idl::replay_candidate(&schema, accounts, data)` reports structural results.
+  Even a `decoded` result grants no trust. The host must select the deployment
+  independently and supply a verified schema from its registry to
+  `idl::encode_checked(&schema, &trusted, name, &args, accounts)`. Never use
+  request JSON as the trusted argument. Encoding requires identical schemas,
+  a nonempty deployment identifier and evidence references, no unconfirmed
+  fields and exact replay of the named instruction. Wrappers are decode-only.
+
 ## Host imports and outcomes
 
 The contract is [`wit/package.wit`](wit/package.wit). A package imports only what the
