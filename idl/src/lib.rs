@@ -3,10 +3,12 @@
 //! [`Decoder::decode_instruction`] decodes a resolved instruction using
 //! Anchor or Shank IDLs and optional [`Wrapper`] layouts.
 
+pub mod accounts;
 pub mod decoder;
 pub mod discriminator;
 pub mod encoder;
 pub mod envelope;
+pub mod events;
 pub mod schema;
 pub use schema::*;
 pub mod types;
