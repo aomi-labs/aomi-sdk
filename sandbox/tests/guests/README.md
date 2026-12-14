@@ -3,7 +3,7 @@
 `abuse/` (package `sandbox-abuse-guest`) is a hostile package that calls the raw
 `aomi:package` WIT through `wit-bindgen` 0.63, with no SDK. Its tool name picks the
 behaviour (`loop`, `memory`, `big`, `get`, `get_all`, `prepared_big`, `hmac`,
-`reveal`, `evm_read`, and the direct tool `card`, which answers text, a button and a PNG).
+`reveal`, `evm_read`, `trace`, and the direct tool `card`, which answers text, a button and a PNG).
 It is a member of the aomi-sdk workspace.
 
 The tests load the committed builds in `../fixtures/`. Rebuild the affected variants after changing
@@ -23,6 +23,14 @@ cargo build -p sandbox-abuse-guest --target wasm32-wasip2 --release --features d
 # copy the same file to sandbox/tests/fixtures/describe-http.wasm
 ```
 
+`svm-reader/` (package `sandbox-svm-reader-guest`) is a position reader built with aomi-sdk's
+`svm` feature alone (no EVM). Rebuild it after changing the SDK's reader glue or `wit/`:
+
+```sh
+cargo build -p sandbox-svm-reader-guest --target wasm32-wasip2 --release
+# copy target/wasm32-wasip2/release/sandbox_svm_reader_guest.wasm to sandbox/tests/fixtures/svm_reader.wasm
+```
+
 `../fixtures/hello_reader.wasm` and `keyed_header.wasm` (with their `*.aomi.toml`) are the
-aomi-sdk examples `sdk/examples/hello-reader` and `keyed-header` at aomi-sdk commit `539e35e`.
+aomi-sdk examples `sdk/examples/hello-reader` and `keyed-header` as of the reader door with `discover` (contract 2.0).
 Rebuild: `cargo build -p <example> --target wasm32-wasip2 --release`, then copy `<example>.wasm` and the example's `aomi.toml`.

@@ -1,0 +1,16 @@
+package:
+  name: keyed-header
+  display_name: keyed-header
+  description: "Jupiter token prices with the builder's API key."
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+permissions:
+  http: [api.jup.ag]
+  secrets:
+    - description: "Jupiter API key from portal.jup.ag"
+      header: x-api-key
+      hosts: [api.jup.ag]
+      name: JUPITER_API_KEY
+      owner: builder
+      required: false

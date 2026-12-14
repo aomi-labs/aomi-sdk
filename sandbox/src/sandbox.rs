@@ -15,8 +15,8 @@ use wasmtime::{
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::bindings::aomi::package::types::{Outcome, SignRequest};
-use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation};
+use crate::bindings::aomi::package::types::{Item, Outcome, Position, ReadContext, SignRequest};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace};
 use crate::bindings::{Package, PackagePre};
 use crate::http::{Egress, HttpLedger, Pacer, Resolver};
 use crate::{
@@ -54,12 +54,14 @@ pub struct PackageModule {
     manifest: Manifest,
 }
 
-/// A call's result: the package's outcome or its own tool error, plus every HTTP
-/// record of the call (what `prepared-tx.evidence` refers to).
+/// A call's result: the package's outcome or its own tool error, every HTTP
+/// record of the call (what `prepared-tx.evidence` refers to), and the last
+/// summary the package set with `trace.set` (1.2), bounded; none on an error.
 #[derive(Debug)]
 pub struct CallOutput {
     pub result: Result<Outcome, ToolError>,
     pub records: Vec<HttpRecord>,
+    pub trace: Option<crate::trace::Summary>,
 }
 
 /// Store data of one call.
@@ -90,8 +92,29 @@ pub(crate) struct Call {
     pub resolve: Arc<Resolver>,
     pub secrets: tokio::sync::Mutex<HashMap<String, Option<String>>>,
     pub ledger: Mutex<HttpLedger>,
+    pub trace: Mutex<Option<crate::trace::Summary>>,
     failure: Mutex<Option<Error>>,
     redactions: Mutex<Vec<String>>,
+    /// Chain reads counted so far (`evm-read-many` counts one).
+    pub reads: std::sync::atomic::AtomicU32,
+    /// A reader call's pinned block: every EVM read is served there.
+    pub block: Option<u64>,
+}
+
+/// A reader call's result and the chain reads it was counted, also when
+/// it failed.
+#[derive(Debug)]
+pub struct ReadOutput<T> {
+    pub result: Result<T, ReadError>,
+    pub chain_reads: u32,
+}
+
+/// Why a reader call failed: the package's own error, or the host's
+/// (a limit, a refusal, a trap).
+#[derive(Debug)]
+pub enum ReadError {
+    Package(ToolError),
+    Host(Error),
 }
 
 impl Sandbox {
@@ -181,6 +204,7 @@ impl Sandbox {
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)
     }
 
@@ -241,14 +265,14 @@ impl Sandbox {
                 ),
             ));
         }
-        let call = self.scope(
+        let call = Arc::new(self.scope(
             &module.pace_key,
             &module.config,
             &module.digest,
             module.limits,
             ctx,
             services,
-        );
+        ));
         let ctx = &call.ctx;
         let result = self
             .run(
@@ -260,14 +284,25 @@ impl Sandbox {
             )
             .await?;
         let records = std::mem::take(&mut *call.ledger.lock().unwrap()).records;
+        let mut trace = call.trace.lock().unwrap().take();
         let result = match result {
             Ok(outcome) => Ok(outcome.check(&module.limits)?),
-            Err(error) => Err(ToolError {
-                message: call.redact(&error.message),
-                code: error.code,
-            }),
+            Err(error) => {
+                trace = None;
+                Err(ToolError {
+                    message: call.redact(&error.message),
+                    code: error.code,
+                })
+            }
         };
-        Ok(CallOutput { result, records })
+        if let Some(summary) = trace.take() {
+            trace = Some(summary.bounded(crate::trace::redactor(call.accessed().await)));
+        }
+        Ok(CallOutput {
+            result,
+            records,
+            trace,
+        })
     }
 
     fn scope(
@@ -278,8 +313,8 @@ impl Sandbox {
         limits: Limits,
         ctx: CallContext,
         services: Arc<dyn HostServices>,
-    ) -> Arc<Call> {
-        Arc::new(Call {
+    ) -> Call {
+        Call {
             config: config.clone(),
             pace_key: pace_key.to_owned(),
             digest: digest.to_owned(),
@@ -290,8 +325,142 @@ impl Sandbox {
             resolve: self.resolve.clone(),
             secrets: Default::default(),
             ledger: Default::default(),
+            trace: Default::default(),
             failure: Default::default(),
             redactions: Default::default(),
+            reads: Default::default(),
+            block: None,
+        }
+    }
+
+    /// Read-only door: is `contract` one of `reader`'s? On a fresh instance,
+    /// reads only on `ctx.chain`, no wallets, no person secrets.
+    pub async fn confirm(
+        &self,
+        module: &PackageModule,
+        reader: &str,
+        contract: &str,
+        ctx: ReadContext,
+        services: Arc<dyn HostServices>,
+    ) -> ReadOutput<bool> {
+        let call = self.reader_scope(module, &ctx, services);
+        let result = self
+            .run(
+                &module.pre,
+                call.clone(),
+                async |package: &Package, store: &mut Store<CallState>| {
+                    package
+                        .aomi_package_reader()
+                        .call_confirm(store, reader, contract, &ctx)
+                        .await
+                },
+            )
+            .await;
+        ReadOutput {
+            result: match result {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(ReadError::Package(error)),
+                Err(error) => Err(ReadError::Host(error)),
+            },
+            chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    /// Read-only door, for a `claim: api` contract: the items `reader`'s API
+    /// knows for `wallet`, which no inventory lists. Candidates only: the
+    /// host passes them to [`Sandbox::read`].
+    pub async fn discover(
+        &self,
+        module: &PackageModule,
+        reader: &str,
+        wallet: &str,
+        ctx: ReadContext,
+        services: Arc<dyn HostServices>,
+    ) -> ReadOutput<Vec<Item>> {
+        let call = self.reader_scope(module, &ctx, services);
+        let result = self
+            .run(
+                &module.pre,
+                call.clone(),
+                async |package: &Package, store: &mut Store<CallState>| {
+                    package
+                        .aomi_package_reader()
+                        .call_discover(store, reader, wallet, &ctx)
+                        .await
+                },
+            )
+            .await;
+        ReadOutput {
+            result: match result {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(ReadError::Package(error)),
+                Err(error) => Err(ReadError::Host(error)),
+            },
+            chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    /// Read-only door: `wallet`'s positions in the claimed `items` (JSON of the
+    /// reader's item type), at `ctx`'s block.
+    pub async fn read(
+        &self,
+        module: &PackageModule,
+        reader: &str,
+        items: &[Item],
+        wallet: &str,
+        ctx: ReadContext,
+        services: Arc<dyn HostServices>,
+    ) -> ReadOutput<Vec<Position>> {
+        let call = self.reader_scope(module, &ctx, services);
+        let result = self
+            .run(
+                &module.pre,
+                call.clone(),
+                async |package: &Package, store: &mut Store<CallState>| {
+                    package
+                        .aomi_package_reader()
+                        .call_read(store, reader, items, wallet, &ctx)
+                        .await
+                },
+            )
+            .await;
+        ReadOutput {
+            result: match result {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(ReadError::Package(error)),
+                Err(error) => Err(ReadError::Host(error)),
+            },
+            chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    fn reader_scope(
+        &self,
+        module: &PackageModule,
+        ctx: &ReadContext,
+        services: Arc<dyn HostServices>,
+    ) -> Arc<Call> {
+        let block = ctx.block;
+        let ctx = CallContext {
+            call_id: "read".into(),
+            thread_id: String::new(),
+            account_id: None,
+            agent_id: String::new(),
+            wallets: Vec::new(),
+            chains: vec![ctx.chain.clone()],
+            public: true,
+            continuation: None,
+        };
+        Arc::new(Call {
+            block,
+            ..self.scope(
+                &module.pace_key,
+                &module.config,
+                &module.digest,
+                module.limits,
+                ctx,
+                services,
+            )
         })
     }
 
@@ -389,14 +558,14 @@ impl PackageModule {
             public: true,
             continuation: None,
         };
-        let call = sandbox.scope(
+        let call = Arc::new(sandbox.scope(
             &pace_key,
             &config,
             &digest,
             limits,
             ctx,
             Arc::new(NoServices),
-        );
+        ));
         let manifest: Manifest = sandbox
             .run(
                 &pre,
@@ -569,6 +738,12 @@ impl Call {
         error
     }
 
+    /// Every secret value the call fetched: injected, signed with, checked or revealed.
+    pub async fn accessed(&self) -> Vec<String> {
+        let secrets = self.secrets.lock().await;
+        secrets.values().flatten().cloned().collect()
+    }
+
     pub fn reveal(&self, value: &str) {
         self.redactions.lock().unwrap().push(value.to_owned());
     }
@@ -619,6 +794,19 @@ impl Manifest {
             if !serde_json::from_str::<serde_json::Value>(&tool.schema).is_ok_and(|s| s.is_object())
             {
                 return fail(format!("tool {name} schema is not a JSON object"));
+            }
+        }
+        for (i, reader) in self.readers.iter().enumerate() {
+            let name = &reader.name;
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return fail(format!("reader name {name:?} is not [a-z0-9_]"));
+            }
+            if self.readers[..i].iter().any(|r| r.name == *name) {
+                return fail(format!("reader {name} is declared twice"));
             }
         }
         Ok(())

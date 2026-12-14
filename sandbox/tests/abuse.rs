@@ -347,6 +347,48 @@ async fn backend_view_refusal_reaches_the_package() {
 }
 
 #[tokio::test]
+async fn trace_keeps_the_last_summary_bounded_and_redacted() {
+    let sandbox = Sandbox::new().unwrap();
+    let config = format!(
+        "{HOSTS}\n[[secrets]]\nname = \"KEY\"\nowner = \"builder\"\nhosts = [\"api.one.test\"]\nreveal = true\n"
+    );
+    let module = module(&sandbox, &config).await;
+    let secrets = [("KEY", "s3cret")];
+    let args = json!({ "slot": "KEY" });
+    let output = call(&sandbox, &module, "trace", args, &secrets).await;
+    let output = output.unwrap();
+    let trace = output.trace.clone().unwrap();
+    assert_eq!(data(output), json!("traced"));
+    assert_eq!(trace.glyph.unwrap().len(), aomi_sandbox::trace::TEXT_BYTES);
+    assert_eq!(trace.tags.len(), aomi_sandbox::trace::TAGS);
+    assert_eq!(trace.details.len(), aomi_sandbox::trace::DETAILS);
+    assert_eq!(trace.details[0].value, "is [redacted]");
+
+    let args = json!({ "slot": "KEY", "fail": true });
+    let output = call(&sandbox, &module, "trace", args, &secrets).await;
+    let output = output.unwrap();
+    assert!(output.result.is_err());
+    assert_eq!(output.trace, None);
+}
+
+/// An upstream that echoes an injected secret, copied into a detail, is redacted too.
+#[tokio::test]
+async fn trace_redacts_an_injected_secret() {
+    let (sandbox, _) = mocked().await;
+    let config = format!(
+        "{HOSTS}\n[[secrets]]\nname = \"KEY\"\nowner = \"builder\"\nhosts = [\"api.one.test\"]\nquery = \"key\"\n"
+    );
+    let module = module(&sandbox, &config).await;
+    let args = json!({ "url": "https://api.one.test/echo" });
+    let output = call(&sandbox, &module, "trace", args, &[("KEY", "inj3cted")])
+        .await
+        .unwrap();
+    let detail = &output.trace.unwrap().details[0];
+    assert_eq!(detail.label, "echo");
+    assert_eq!(detail.value, r#"{"path":"/echo?key=[redacted]"}"#);
+}
+
+#[tokio::test]
 async fn wrong_contract_is_refused_at_load() {
     let sandbox = Sandbox::new().unwrap();
     let config: PackageConfig = toml::from_str(HOSTS).unwrap();
@@ -355,7 +397,7 @@ async fn wrong_contract_is_refused_at_load() {
         .err()
         .unwrap();
     assert_eq!(error.code, ErrorCode::ContractMismatch);
-    assert_eq!(error.message, "describe(): world 2; this host runs 1");
+    assert_eq!(error.message, "describe(): world 3; this host runs 2");
 }
 
 #[tokio::test]
@@ -380,4 +422,73 @@ async fn bad_manifest_is_refused_at_load() {
         .unwrap();
     assert_eq!(error.code, ErrorCode::ContractMismatch);
     assert!(error.message.contains("over 64 bytes"), "{error}");
+}
+
+/// Records the view each EVM read is served at.
+#[derive(Default)]
+struct Views(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl HostServices for Views {
+    async fn secret(&self, _: &str, _: &str, _: SecretOwner, _: Option<&str>) -> Option<String> {
+        None
+    }
+
+    async fn evm_read(&self, _: u64, view: &View, _: &str, _: &Value) -> Result<ReadReply, Error> {
+        self.0.lock().unwrap().push(format!("{view:?}"));
+        Ok(ReadReply {
+            result: "\"0x1\"".into(),
+            at: None,
+        })
+    }
+
+    async fn svm_read(&self, _: &str, _: &str, _: &Value) -> Result<ReadReply, Error> {
+        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
+    }
+
+    async fn simulate(&self, _: &SimRequest) -> Result<SimResult, Error> {
+        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
+    }
+}
+
+/// A8: a reader pinned to a block is served there: a guest asking for
+/// latest reads the pin, one asking for another block is refused, and the
+/// host never reads anywhere else. Unpinned, the guest's view stands.
+#[tokio::test]
+async fn a_pinned_reader_reads_only_its_block() {
+    let sandbox = Sandbox::new().unwrap();
+    let module = module(&sandbox, HOSTS).await;
+    let views = Arc::new(Views::default());
+    let at = |block| aomi_sandbox::ReadContext {
+        chain: Chain::Evm(1),
+        block,
+    };
+    let read = |reader: &'static str, block| {
+        let views = views.clone();
+        let (sandbox, module) = (&sandbox, &module);
+        async move {
+            sandbox
+                .read(
+                    module,
+                    reader,
+                    &[],
+                    "0x0000000000000000000000000000000000000001",
+                    at(block),
+                    views,
+                )
+                .await
+        }
+    };
+    let pinned = read("latest", Some(123)).await;
+    assert!(pinned.result.is_ok(), "{:?}", pinned.result);
+    let other = read("block", Some(123)).await;
+    match other.result {
+        Err(aomi_sandbox::ReadError::Host(e)) => assert_eq!(e.code, ErrorCode::ViewUnsupported),
+        other => panic!("{other:?}"),
+    }
+    assert!(read("latest", None).await.result.is_ok());
+    assert_eq!(
+        *views.0.lock().unwrap(),
+        ["View::Block(123)", "View::Latest"]
+    );
 }

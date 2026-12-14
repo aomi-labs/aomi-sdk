@@ -1,6 +1,0 @@
-# The project root: who publishes, and which package folders it holds.
-[project]
-publisher = "example"
-
-[[packages]]
-path = "packages/evm-lend"

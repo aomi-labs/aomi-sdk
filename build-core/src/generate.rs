@@ -17,7 +17,7 @@ pub fn run(folder: &Path) -> Result<Value, Refusal> {
     let descriptor = bundle.member("descriptor.json").ok_or_else(|| {
         Refusal::new(
             "contracts_missing",
-            "aomi.toml has no [contracts] section: nothing to generate",
+            "aomi.yaml has no contracts: nothing to generate",
         )
     })?;
     let contracts: Value = serde_json::from_slice::<Value>(descriptor)

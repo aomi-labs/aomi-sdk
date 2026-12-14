@@ -1,4 +1,4 @@
-//! The words an `aomi.toml` may use for chains and tags. Publish refuses any
+//! The words an `aomi.yaml` may use for chains and tags. Publish refuses any
 //! other word; adding one is a one-line change here.
 
 use aomi_sandbox::Family;

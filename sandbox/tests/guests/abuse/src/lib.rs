@@ -8,7 +8,7 @@ use aomi::package::types::{
     Attachment, DataReply, FailureRule, ImageType, PreparedReply, PreparedTx, StageKind,
     ToolAudience, ToolDef,
 };
-use aomi::package::{chain, secrets};
+use aomi::package::{chain, secrets, trace};
 use serde_json::{Value, json};
 use wasi::http::outgoing_handler;
 use wasi::http::types::{
@@ -17,11 +17,11 @@ use wasi::http::types::{
 use wasi::io::streams::StreamError;
 
 const CONTRACT: u32 = if cfg!(feature = "wrong-contract") {
-    2
+    3
 } else {
-    1
+    2
 };
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 10] = [
     "loop",
     "memory",
     "big",
@@ -31,6 +31,7 @@ const TOOLS: [&str; 9] = [
     "hmac",
     "reveal",
     "evm_read",
+    "trace",
 ];
 
 struct Abuse;
@@ -49,6 +50,8 @@ impl Guest for Abuse {
                     schema: "{\"type\":\"object\"}".into(),
                     audience: ToolAudience::Model,
                     continuation: false,
+                    writes: None,
+                    icon: None,
                 })
                 // A channel-only tool: the model never sees it.
                 .chain(std::iter::once(ToolDef {
@@ -57,6 +60,8 @@ impl Guest for Abuse {
                     schema: "{\"type\":\"object\"}".into(),
                     audience: ToolAudience::Direct,
                     continuation: false,
+                    writes: None,
+                    icon: None,
                 }))
                 .chain(cfg!(feature = "bad-manifest").then(|| ToolDef {
                     name: "bad-name".into(),
@@ -64,8 +69,11 @@ impl Guest for Abuse {
                     schema: "not-json".into(),
                     audience: ToolAudience::Model,
                     continuation: false,
+                    writes: None,
+                    icon: None,
                 }))
                 .collect(),
+            readers: Vec::new(),
         }
     }
 
@@ -152,6 +160,50 @@ impl Guest for Abuse {
                     .map_err(|e| fail(e.code))?;
                 json!(reply.result)
             }
+            "trace" => {
+                // A first summary the second replaces, over every cap, carrying the revealed
+                // `slot` and, first, the body `url` answers; `fail` ends in an error.
+                let revealed = match args["slot"].as_str() {
+                    Some(slot) => secrets::reveal(slot).map_err(|e| fail(e.code))?,
+                    None => String::new(),
+                };
+                let summary = |text: &str| trace::Summary {
+                    glyph: Some(text.into()),
+                    tags: Vec::new(),
+                    details: Vec::new(),
+                };
+                trace::set(&summary("first"));
+                let mut last = summary(&"g".repeat(300));
+                last.tags = (0..10)
+                    .map(|n| {
+                        trace::Tag::Count(trace::CountTag {
+                            n,
+                            noun: "x".into(),
+                        })
+                    })
+                    .collect();
+                last.details = (0..20)
+                    .map(|_| trace::Detail {
+                        label: "key".into(),
+                        value: format!("is {revealed}"),
+                    })
+                    .collect();
+                if let Some(url) = args["url"].as_str() {
+                    let echo = get(url).map_err(fail)?;
+                    last.details.insert(
+                        0,
+                        trace::Detail {
+                            label: "echo".into(),
+                            value: echo["body"].as_str().unwrap_or("").into(),
+                        },
+                    );
+                }
+                trace::set(&last);
+                if args["fail"] == true {
+                    return Err(fail("after trace".into()));
+                }
+                json!("traced")
+            }
             _ => return Err(fail(format!("unknown tool {name}"))),
         };
         Ok(Outcome::Data(DataReply {
@@ -217,6 +269,59 @@ fn get(url: &str) -> Result<Value, String> {
         }
     }
     Ok(json!({ "status": status, "record": record, "body": String::from_utf8_lossy(&bytes) }))
+}
+
+impl exports::aomi::package::reader::Guest for Abuse {
+    fn confirm(
+        reader: String,
+        _: String,
+        _: aomi::package::types::ReadContext,
+    ) -> Result<bool, ToolError> {
+        Err(ToolError {
+            code: "unknown_reader".into(),
+            message: reader,
+        })
+    }
+
+    fn discover(
+        reader: String,
+        _: String,
+        _: aomi::package::types::ReadContext,
+    ) -> Result<Vec<aomi::package::types::Item>, ToolError> {
+        Err(ToolError {
+            code: "unknown_reader".into(),
+            message: reader,
+        })
+    }
+
+    /// `latest` and `block` make one EVM read at that view (block 5), so a
+    /// test sees which block the host serves a pinned read at.
+    fn read(
+        reader: String,
+        _: Vec<aomi::package::types::Item>,
+        _: String,
+        ctx: aomi::package::types::ReadContext,
+    ) -> Result<Vec<aomi::package::types::Position>, ToolError> {
+        let view = match reader.as_str() {
+            "latest" => chain::View::Latest,
+            "block" => chain::View::Block(5),
+            _ => {
+                return Err(ToolError {
+                    code: "unknown_reader".into(),
+                    message: reader,
+                });
+            }
+        };
+        let id = match ctx.chain {
+            aomi::package::types::Chain::Evm(id) => id,
+            aomi::package::types::Chain::Svm(_) => 1,
+        };
+        chain::evm_read(id, &view, "eth_blockNumber", "[]").map_err(|e| ToolError {
+            code: e.code,
+            message: e.message,
+        })?;
+        Ok(Vec::new())
+    }
 }
 
 export!(Abuse);

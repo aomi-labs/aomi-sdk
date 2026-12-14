@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 /// Hosts, secret slots with owner, use and hosts, transaction families,
 /// signature capabilities, the guards file digest, the `[contracts]`
 /// boundary and the hash of what the release derives from them. Every list is sorted by canonical JSON without repeats, so order
-/// in `aomi.toml` does not count; the description, skills, pacing and limits
+/// in `aomi.yaml` does not count; the description, skills, pacing and limits
 /// are not part of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {

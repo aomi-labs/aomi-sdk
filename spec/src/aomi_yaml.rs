@@ -1,0 +1,942 @@
+//! `aomi.yaml`, the package manifest of contract 2 (Part C of the design):
+//! eight top-level keys, facts only. [`read`] checks the file and maps it to
+//! the sections the rest of the crate already validates and compiles
+//! (`[package]`, `[contracts.<label>]` with each contract's calls,
+//! `[network]`, `[[secrets]]`, `[limits]`, `[capabilities]`), so the same
+//! file compiles to the same `descriptor.json` the 1.x `aomi.toml` did. The
+//! keys only `aomi.yaml` has (`tokens`, `portfolio`, `uses`, `parts`, claim
+//! rules) come back as [`Extras`].
+
+use indexmap::IndexMap;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::contracts::{Approvals, Claim, Decimals, Expect, Tokens};
+use crate::manifest::Skill;
+use aomi_sandbox::yaml::{Node, from_node, load};
+
+/// The file name.
+pub const AOMI_YAML: &str = "aomi.yaml";
+
+/// The whole `aomi.yaml`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AomiYaml {
+    pub package: Package,
+    /// The part of another package this one is a fork of:
+    /// `publisher/package:part@range`.
+    #[serde(default)]
+    pub uses: Option<String>,
+    /// Named protocol versions, each with its own contracts, tokens, calls
+    /// and skill.
+    #[serde(default)]
+    pub parts: IndexMap<String, Part>,
+    #[serde(default)]
+    pub contracts: IndexMap<String, ContractYaml>,
+    #[serde(default)]
+    pub tokens: IndexMap<String, TokenYaml>,
+    #[serde(default)]
+    pub calls: IndexMap<String, Calls>,
+    #[serde(default)]
+    pub portfolio: Option<Portfolio>,
+    #[serde(default)]
+    pub permissions: Option<Permissions>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    /// Lowercase id, unique per publisher: `[a-z0-9-]`.
+    pub name: String,
+    /// What users see, 1 to 40 characters.
+    pub display_name: String,
+    /// One sentence.
+    pub description: String,
+    /// The package's semver version.
+    pub version: String,
+    /// The `aomi:package` versions it works with, e.g. `^2.0`.
+    pub engine: String,
+    /// Chain names or family wildcards (`evm:*`); defaults to the chains of
+    /// its contract addresses, none for a chain-neutral package.
+    #[serde(default)]
+    #[schemars(schema_with = "crate::vocabulary::chains_schema")]
+    pub chains: Option<Vec<String>>,
+    /// Path of a square monochrome SVG.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Words from the host list.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<Skill>,
+    /// Path of `guards.json` (carried from 1.x until guards move into calls).
+    #[serde(default)]
+    pub guards: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub name: String,
+    #[serde(default)]
+    pub skill: Option<String>,
+    #[serde(default)]
+    pub contracts: IndexMap<String, ContractYaml>,
+    #[serde(default)]
+    pub tokens: IndexMap<String, TokenYaml>,
+    #[serde(default)]
+    pub calls: IndexMap<String, Calls>,
+    #[serde(default)]
+    pub portfolio: Option<Portfolio>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContractYaml {
+    /// Display name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Path of the ABI (EVM).
+    #[serde(default)]
+    pub abi: Option<String>,
+    /// Path of the IDL (Solana).
+    #[serde(default)]
+    pub idl: Option<String>,
+    /// By chain name, the address (a quoted string), or `native` on every
+    /// chain for that chain's native coin (a token definition of the same
+    /// label gives its facts).
+    #[serde(default)]
+    pub addresses: Option<IndexMap<String, String>>,
+    /// The rule that finds it instead of fixed addresses.
+    #[serde(default)]
+    pub claim: Option<Claim>,
+    /// A standard this contract follows: `publisher/package@range`.
+    #[serde(default)]
+    pub uses: Option<String>,
+    /// Path of an SVG for the contract.
+    #[serde(default)]
+    pub icon: Option<String>,
+}
+
+/// A token: a reference to a listed one (`aomi/tokens:USDC`) or a definition.
+#[derive(Debug, JsonSchema)]
+#[schemars(untagged)]
+pub enum TokenYaml {
+    Reference(String),
+    Definition(Box<TokenDefinition>),
+}
+
+/// A word, or a map read with its own key errors.
+macro_rules! word_or_map {
+    ($ty:ident, $word:ident, $map:ident, $expect:literal) => {
+        impl<'de> Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> serde::de::Visitor<'de> for V {
+                    type Value = $ty;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str($expect)
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<$ty, E> {
+                        Ok($ty::$word(v.to_owned()))
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<$ty, A::Error> {
+                        Deserialize::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                            .map($ty::$map)
+                    }
+                }
+                de.deserialize_any(V)
+            }
+        }
+    };
+}
+
+word_or_map!(
+    TokenYaml,
+    Reference,
+    Definition,
+    "a reference such as aomi/tokens:USDC, or a definition"
+);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TokenDefinition {
+    /// By chain name; required unless a contract of the same label has it.
+    #[serde(default)]
+    pub address: Option<IndexMap<String, String>>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// One number, or one per chain: a fact the host holds to the chain
+    /// when it approves the release.
+    #[serde(default)]
+    pub decimals: Option<Decimals>,
+    /// A label or reference: what this token is a claim on.
+    #[serde(default)]
+    pub underlying: Option<String>,
+    #[serde(default)]
+    pub price: Option<Price>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// A native coin's token interface: the label of the token whose
+    /// addresses hold the same balance (Arc's USDC).
+    #[serde(default)]
+    pub alias: Option<String>,
+}
+
+/// `market`, `{ market: id }`, `{ rate: function }` or
+/// `{ oracle: { chain: feed } }`.
+#[derive(Debug, JsonSchema)]
+#[schemars(untagged)]
+pub enum Price {
+    Word(String),
+    Method(PriceMethod),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PriceMethod {
+    /// The market price under this id (`coingecko:ethereum`).
+    #[serde(default)]
+    pub market: Option<String>,
+    #[serde(default)]
+    pub rate: Option<String>,
+    #[serde(default)]
+    pub oracle: Option<IndexMap<String, String>>,
+}
+
+/// The functions the agent may send on one contract, each with its rule.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Calls {
+    /// Function → rule (argument → what it must be); `{}` is no rule.
+    pub functions: IndexMap<String, IndexMap<String, Expect>>,
+    /// Functions → arguments that only warn.
+    #[serde(default)]
+    pub warn: IndexMap<String, IndexMap<String, Expect>>,
+    /// `true`, the token labels (ERC-20) it may be approved for, or by standard.
+    #[serde(default)]
+    pub spender: Option<Spender>,
+    /// Functions that take native value.
+    #[serde(default)]
+    pub payable: Vec<String>,
+    /// A built-in guard id.
+    #[serde(default)]
+    pub guard: Option<String>,
+    /// Function → the few words a person sees for it (`"Supply {asset}"`).
+    #[serde(default)]
+    pub titles: IndexMap<String, String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Spender {
+    Any(bool),
+    Erc20(Vec<String>),
+    ByStandard(Tokens),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Portfolio {
+    /// Contract label → event → what the event points at.
+    #[serde(default)]
+    pub watch: IndexMap<String, IndexMap<String, Watch>>,
+}
+
+/// Exactly one of `position`, `holder`, `range`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Watch {
+    #[serde(default)]
+    pub position: Option<String>,
+    #[serde(default)]
+    pub holder: Option<String>,
+    #[serde(default)]
+    pub range: Option<[String; 2]>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Permissions {
+    /// Hosts the Rust may call: a name, or `{ host, rate, burst, weights,
+    /// max_wait, skip_with }` to pace it.
+    #[serde(default)]
+    pub http: Vec<Host>,
+    /// `{ name, owner, description, hosts, … }`; the value never reaches the package.
+    #[serde(default)]
+    #[schemars(with = "Vec<aomi_sandbox::SecretSlot>")]
+    pub secrets: Vec<Value>,
+    #[serde(default)]
+    #[schemars(with = "Option<aomi_sandbox::LimitsConfig>")]
+    pub limits: Option<Value>,
+    /// Families it may prepare transactions for: `evm`, `svm`.
+    #[serde(default)]
+    pub transactions: Vec<String>,
+    /// Signature requests it may make.
+    #[serde(default)]
+    #[schemars(with = "Vec<aomi_sandbox::SignatureCapability>")]
+    pub signatures: Vec<Value>,
+}
+
+#[derive(Debug, JsonSchema)]
+#[schemars(untagged)]
+pub enum Host {
+    Name(String),
+    Paced(PacedHost),
+}
+
+word_or_map!(
+    Price,
+    Word,
+    Method,
+    "market, or { market }, { rate } or { oracle }"
+);
+word_or_map!(Host, Name, Paced, "a host name, or { host, rate, ... }");
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PacedHost {
+    pub host: String,
+    /// `"<n>/<duration>"`, e.g. `"4/1400ms"`.
+    pub rate: String,
+    #[serde(default)]
+    pub burst: Option<u32>,
+    #[serde(default)]
+    pub weights: IndexMap<String, u32>,
+    #[serde(default)]
+    pub max_wait: Option<String>,
+    #[serde(default)]
+    pub skip_with: Option<String>,
+}
+
+/// What only `aomi.yaml` says, kept beside the compiled sections.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    /// Contract labels grouped by the part which reads them.
+    pub parts: IndexMap<String, Vec<String>>,
+    /// Contract label to the external reader requested at publish.
+    pub uses: IndexMap<String, String>,
+    /// Token label → reference or definition (as JSON).
+    pub tokens: IndexMap<String, Value>,
+    /// Contract label → event → what it points at.
+    pub watch: IndexMap<String, IndexMap<String, Watch>>,
+}
+
+/// Keys a 1.x author reaches for, and where they went.
+const MOVED: [(&str, &str); 17] = [
+    ("onchain", "contracts"),
+    ("address", "addresses (or claim.address)"),
+    ("confirmed_by", "claim.confirm"),
+    ("confirm", "claim.confirm"),
+    ("write", "calls.<label>.functions"),
+    ("check", "calls.<label>.functions"),
+    ("approval_spender", "calls.<label>.spender"),
+    ("native_value", "calls.<label>.payable"),
+    ("verify", "calls.<label>.guard"),
+    ("interface", "abi (or idl)"),
+    ("network", "permissions.http"),
+    ("hosts", "permissions.http"),
+    ("secrets", "permissions.secrets"),
+    ("limits", "permissions.limits"),
+    (
+        "capabilities",
+        "permissions.transactions and permissions.signatures",
+    ),
+    ("tools", "the Tool trait (WRITES, ICON)"),
+    ("token", "tokens.<label>"),
+];
+
+/// One line with a hint for an unknown key.
+fn hinted(message: String) -> String {
+    let Some(rest) = message.split("unknown field `").nth(1) else {
+        return message;
+    };
+    let key = rest.split('`').next().unwrap_or_default();
+    let at = message.split(": unknown field").next().unwrap_or_default();
+    // The path names the unknown key itself; the hint names the parent.
+    let path = at.strip_suffix(&format!(".{key}")).unwrap_or(at);
+    if let Some((_, to)) = MOVED.iter().find(|(from, _)| *from == key) {
+        return format!("{path}.{key}: unknown key; did you mean {to}?");
+    }
+    let expected: Vec<&str> = rest
+        .split("expected ")
+        .nth(1)
+        .unwrap_or_default()
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .collect();
+    match expected.iter().min_by_key(|k| distance(k, key)) {
+        Some(near) if distance(near, key) <= 3 => {
+            format!("{path}.{key}: unknown key; did you mean {near}?")
+        }
+        _ => format!("{path}.{key}: unknown key"),
+    }
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// Reads `aomi.yaml`: the 1.x-shaped sections the validators take (as one
+/// JSON value with `package`, `contracts`, `network`, `secrets`, `limits`,
+/// `capabilities`) and the extras. Refuses what Part C's checks refuse that
+/// needs no interface file; the rest runs when the descriptor compiles.
+pub fn read(text: &str) -> Result<(Value, Extras), String> {
+    let node = load(text)?;
+    let root = match &node {
+        Node::Map(entries) => entries,
+        _ => return Err("aomi.yaml must be a map of sections".into()),
+    };
+    match crate::manifest::kind(&node)? {
+        crate::manifest::Kind::Package => {}
+        crate::manifest::Kind::Project => {
+            return Err("this is a project root (project:), not a package file (package:)".into());
+        }
+    }
+    if let Some((key, _)) = root.iter().find(|(k, _)| k == "onchain") {
+        return Err(format!("{key}: unknown key; did you mean contracts?"));
+    }
+    let file: AomiYaml = from_node(&node).map_err(hinted)?;
+    let permissions = node
+        .get("permissions")
+        .map(Node::json)
+        .unwrap_or(Value::Null);
+    compile(file, permissions)
+}
+
+/// Compile parts in the same namespace as the package. Duplicate labels
+/// would otherwise silently replace a contract, a guard or a watched event.
+fn merge<T>(
+    target: &mut IndexMap<String, T>,
+    entries: IndexMap<String, T>,
+    part: &str,
+    section: &str,
+) -> Result<(), String> {
+    for (label, value) in entries {
+        if target.contains_key(&label) {
+            return Err(format!("parts.{part}.{section}.{label}: duplicate label"));
+        }
+        target.insert(label, value);
+    }
+    Ok(())
+}
+
+fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras), String> {
+    let mut extras = Extras::default();
+    if let Some(uses) = &file.uses {
+        reader_reference(uses, true).map_err(|e| format!("uses: {e}"))?;
+        if !file.contracts.values().any(|c| c.claim.is_some()) {
+            return Err("uses: declare the local deployments with a claim".into());
+        }
+        for contract in file.contracts.values_mut().filter(|c| c.claim.is_some()) {
+            if contract.uses.is_some() {
+                return Err("uses: cannot shadow a contract's reader".into());
+            }
+            contract.uses = Some(uses.clone());
+        }
+    }
+    for (key, part) in file.parts {
+        if !crate::is_name(&key) || part.name.trim().is_empty() || part.contracts.is_empty() {
+            return Err(format!("parts.{key}: expected a named group of contracts"));
+        }
+        if let Some(path) = part.skill {
+            file.package.skills.push(Skill {
+                id: key.clone(),
+                path,
+                description: part.name,
+            });
+        }
+        extras
+            .parts
+            .insert(key.clone(), part.contracts.keys().cloned().collect());
+        merge(&mut file.contracts, part.contracts, &key, "contracts")?;
+        merge(&mut file.tokens, part.tokens, &key, "tokens")?;
+        merge(&mut file.calls, part.calls, &key, "calls")?;
+        if let Some(portfolio) = part.portfolio {
+            let root = file.portfolio.get_or_insert_with(|| Portfolio {
+                watch: IndexMap::new(),
+            });
+            merge(&mut root.watch, portfolio.watch, &key, "portfolio.watch")?;
+        }
+    }
+    let p = &file.package;
+    let mut package = json!({
+        "name": p.name,
+        "display_name": p.display_name,
+        "description": p.description,
+        "version": p.version,
+        "engine": p.engine,
+    });
+    let set = |package: &mut Value, key: &str, value: Value| {
+        package[key] = value;
+    };
+    if let Some(chains) = &p.chains {
+        set(&mut package, "chains", json!(chains));
+    }
+    if let Some(icon) = &p.icon {
+        set(&mut package, "icon", json!(icon));
+    }
+    if !p.tags.is_empty() {
+        set(&mut package, "tags", json!(p.tags));
+    }
+    if !p.skills.is_empty() {
+        set(&mut package, "skills", json!(p.skills));
+    }
+    if let Some(guards) = &p.guards {
+        set(&mut package, "guards", json!(guards));
+    }
+
+    let mut contracts = Map::new();
+    for (label, c) in &file.contracts {
+        let at = |e: String| format!("contracts.{label}.{e}");
+        let mut entry = Map::new();
+        match (&c.addresses, &c.claim) {
+            (Some(_), Some(_)) => {
+                return Err(at(
+                    "claim: has both addresses and a claim rule; pick one".into()
+                ));
+            }
+            (None, None) => {
+                return Err(format!(
+                    "contracts.{label}: give addresses, or a claim rule (address, parent, nft, account, api)"
+                ));
+            }
+            (Some(addresses), None) => {
+                entry.insert("address".into(), json!(addresses));
+            }
+            (None, Some(claim)) => {
+                claim.rule().map_err(at)?;
+                entry.insert(
+                    "claim".into(),
+                    serde_json::to_value(claim).unwrap_or_default(),
+                );
+            }
+        }
+        let path = match (&c.abi, &c.idl) {
+            (Some(_), Some(_)) => return Err(at("idl: write abi or idl, not both".into())),
+            (Some(path), None) | (None, Some(path)) => Some(path.clone()),
+            (None, None) => None,
+        };
+        if let Some(path) = path {
+            entry.insert("interface".into(), json!(path));
+        }
+        if let Some(name) = &c.name {
+            entry.insert("name".into(), json!(name));
+        }
+        if let Some(icon) = &c.icon {
+            entry.insert("icon".into(), json!(icon));
+        }
+        if let Some(uses) = &c.uses {
+            reader_reference(uses, false).map_err(|e| at(format!("uses: {e}")))?;
+            if c.claim.is_none() {
+                return Err(at("uses: an imported reader needs a claim".into()));
+            }
+            extras.uses.insert(label.clone(), uses.clone());
+        }
+        contracts.insert(label.clone(), Value::Object(entry));
+    }
+
+    for (label, calls) in &file.calls {
+        let at = |e: String| format!("calls.{label}.{e}");
+        let entry = contracts
+            .get_mut(label)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| format!("calls.{label}: {label} is not a contracts label"))?;
+        let family = family_of(entry, &file.contracts[label]);
+        let names: Vec<&String> = calls.functions.keys().collect();
+        entry.insert("write".into(), json!(names));
+        let checks: Map<String, Value> = (calls.functions.iter())
+            .filter(|(_, rule)| !rule.is_empty())
+            .map(|(name, rule)| (name.clone(), json!(rule)))
+            .collect();
+        if !checks.is_empty() {
+            entry.insert("check".into(), Value::Object(checks));
+        }
+        if !calls.warn.is_empty() {
+            entry.insert("warn".into(), json!(calls.warn));
+        }
+        if !calls.titles.is_empty() {
+            entry.insert("title".into(), json!(calls.titles));
+        }
+        if !calls.payable.is_empty() {
+            entry.insert("native_value".into(), json!(calls.payable));
+        }
+        if let Some(spender) = &calls.spender {
+            let approvals = match spender {
+                Spender::Any(any) => Approvals::Known(*any),
+                Spender::Erc20(labels) => Approvals::Tokens(Tokens {
+                    erc20: labels.clone(),
+                    ..Default::default()
+                }),
+                Spender::ByStandard(tokens) => Approvals::Tokens(tokens.clone()),
+            };
+            entry.insert(
+                "approval_spender".into(),
+                serde_json::to_value(approvals).unwrap_or_default(),
+            );
+        }
+        if let Some(guard) = &calls.guard {
+            if guard.contains('/') {
+                return Err(at(format!(
+                    "guard: write the builtin id alone, not {guard}"
+                )));
+            }
+            entry.insert("verify".into(), json!(format!("builtin/{family}/{guard}")));
+        }
+    }
+
+    // A token's facts go on the contract entry of its label (one made for a
+    // token-only label), so the descriptor, and with it the envelope the
+    // release is approved by, carries them. Its addresses are its own or,
+    // when it gives none, the contract's of the same label.
+    for (label, token) in &file.tokens {
+        let at = |e: &str| format!("tokens.{label}: {e}");
+        let contract_address = (contracts.get(label))
+            .and_then(|c| c.get("address"))
+            .cloned();
+        let value = match token {
+            TokenYaml::Reference(text) => {
+                let bare = !text.contains(':');
+                reference(text, false).map_err(|e| at(&e))?;
+                if bare {
+                    if contract_address.is_none() {
+                        return Err(at(&format!(
+                            "{text} names no token; write {text}:<name>, or give the contract {label} an address"
+                        )));
+                    }
+                    contracts[label]["token"] = json!(text);
+                }
+                json!(text)
+            }
+            TokenYaml::Definition(d) => {
+                let address = match (&d.address, &contract_address) {
+                    (None, None) => {
+                        return Err(at("address is required, or refer to a listed token"));
+                    }
+                    (Some(own), Some(theirs)) if json!(own) != *theirs => {
+                        return Err(at(&format!(
+                            "address differs from contracts.{label}.addresses; write it once"
+                        )));
+                    }
+                    (Some(own), _) => json!(own),
+                    (None, Some(theirs)) => theirs.clone(),
+                };
+                if let Some(price) = &d.price {
+                    match price {
+                        Price::Word(word) if word == "market" => {}
+                        Price::Word(word) => {
+                            return Err(at(&format!(
+                                "price: {word} is not a method; write market, rate or oracle"
+                            )));
+                        }
+                        Price::Method(m) => {
+                            let set = [m.market.is_some(), m.rate.is_some(), m.oracle.is_some()];
+                            if set.iter().filter(|s| **s).count() != 1 {
+                                return Err(at("price: exactly one of market, rate, oracle"));
+                            }
+                            if m.rate.is_some() && d.underlying.is_none() {
+                                return Err(at("price: rate needs underlying"));
+                            }
+                        }
+                    }
+                }
+                let (Some(symbol), Some(name), Some(decimals)) = (&d.symbol, &d.name, &d.decimals)
+                else {
+                    return Err(at("a defined token needs symbol, name and decimals"));
+                };
+                let json = TokenJson::from(&**d);
+                let own = crate::contracts::OwnToken {
+                    symbol: symbol.clone(),
+                    name: name.clone(),
+                    decimals: decimals.clone(),
+                    icon: d.icon.clone(),
+                    underlying: d.underlying.clone(),
+                    tags: d.tags.clone(),
+                    price: json.price.clone(),
+                    alias: d.alias.clone(),
+                };
+                let entry = contracts
+                    .entry(label.clone())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .expect("an entry");
+                if entry.contains_key("claim") {
+                    return Err(at(&format!(
+                        "contracts.{label} is found by a claim rule; a token needs fixed addresses"
+                    )));
+                }
+                entry.insert("address".into(), address.clone());
+                entry.insert("token".into(), json!(own));
+                let mut v = serde_json::to_value(json).unwrap_or_default();
+                v["decimals"] = json!(decimals);
+                if let Some(address) = &d.address {
+                    v["address"] = json!(address);
+                }
+                v
+            }
+        };
+        extras.tokens.insert(label.clone(), value);
+    }
+
+    if let Some(portfolio) = &file.portfolio {
+        for (label, events) in &portfolio.watch {
+            if !contracts.contains_key(label) {
+                return Err(format!(
+                    "portfolio.watch.{label}: {label} is not a contracts label"
+                ));
+            }
+            for (event, watch) in events {
+                let set = [
+                    watch.position.is_some(),
+                    watch.holder.is_some(),
+                    watch.range.is_some(),
+                ];
+                if set.iter().filter(|s| **s).count() != 1 {
+                    return Err(format!(
+                        "portfolio.watch.{label}.{event}: exactly one of position, holder, range"
+                    ));
+                }
+            }
+        }
+        extras.watch = portfolio.watch.clone();
+    }
+
+    // A discover export can enumerate markets from on-chain data alone.
+    // The sandbox still gates every HTTP request on a declared host.
+    let mut root = Map::new();
+    root.insert("package".into(), package);
+    if !contracts.is_empty() {
+        root.insert("contracts".into(), Value::Object(contracts));
+    }
+    root.extend(aomi_sandbox::permission_sections(&permissions_json));
+    Ok((Value::Object(root), extras))
+}
+
+/// A token definition as the release row keeps it.
+#[derive(serde::Serialize)]
+struct TokenJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    underlying: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    price: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alias: Option<String>,
+}
+
+impl From<&TokenDefinition> for TokenJson {
+    fn from(d: &TokenDefinition) -> Self {
+        Self {
+            symbol: d.symbol.clone(),
+            name: d.name.clone(),
+            underlying: d.underlying.clone(),
+            price: d.price.as_ref().map(|p| match p {
+                Price::Word(w) => json!(w),
+                Price::Method(m) => match (&m.market, &m.rate, &m.oracle) {
+                    (Some(market), ..) => json!({ "market": market }),
+                    (_, Some(rate), _) => json!({ "rate": rate }),
+                    (.., oracle) => json!({ "oracle": oracle }),
+                },
+            }),
+            icon: d.icon.clone(),
+            tags: d.tags.clone(),
+            alias: d.alias.clone(),
+        }
+    }
+}
+
+/// `evm` or `svm` for a contract's calls: its first address's chain, else
+/// its interface key.
+fn family_of(entry: &Map<String, Value>, c: &ContractYaml) -> &'static str {
+    if let Some(chain) = (entry.get("address"))
+        .and_then(Value::as_object)
+        .and_then(|a| a.keys().next())
+        && let Some((_, family, _)) = crate::vocabulary::CHAINS.iter().find(|(n, ..)| n == chain)
+    {
+        return crate::vocabulary::word(*family);
+    }
+    match c.idl.is_some() || c.claim.as_ref().is_some_and(|c| c.account.is_some()) {
+        true => "svm",
+        false => "evm",
+    }
+}
+
+/// A reusable reader must select a package version, and optionally a part.
+pub fn reader_reference(
+    text: &str,
+    require_part: bool,
+) -> Result<(&str, Option<&str>, &str), String> {
+    reference(text, require_part)?;
+    let (body, range) = text
+        .split_once('@')
+        .ok_or_else(|| format!("{text} needs a version range"))?;
+    let (package, part) = body
+        .split_once(':')
+        .map_or((body, None), |(p, n)| (p, Some(n)));
+    if part.is_some_and(|p| !crate::is_name(p)) {
+        return Err(format!("invalid reader part in {text}"));
+    }
+    Ok((package, part, range))
+}
+
+/// `publisher/package[:name][@range]`; `bare` allows no `:name`.
+fn reference(text: &str, part: bool) -> Result<(), String> {
+    let (body, range) = match text.split_once('@') {
+        Some((body, range)) => (body, Some(range)),
+        None => (text, None),
+    };
+    if let Some(range) = range {
+        semver::VersionReq::parse(range).map_err(|e| format!("{range}: {e}"))?;
+    }
+    let (package, name) = match body.split_once(':') {
+        Some((package, name)) => (package, Some(name)),
+        None => (body, None),
+    };
+    let ok = package
+        .split_once('/')
+        .is_some_and(|(p, n)| crate::is_name(p) && crate::is_name(n));
+    if !ok {
+        return Err(format!("{text} is not publisher/package[:name][@range]"));
+    }
+    if part && name.is_none() {
+        return Err(format!("{text} names no part; write {body}:<part>"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEAD: &str = "package:\n  name: example\n  display_name: Example\n  description: An example.\n  version: 1.0.0\n  engine: ^2.0\n";
+
+    fn yaml(rest: &str) -> Result<(Value, Extras), String> {
+        read(&format!("{HEAD}{rest}"))
+    }
+
+    #[test]
+    fn unknown_keys_name_where_they_went() {
+        let e = yaml("contracts:\n  vault:\n    abi: abi/vault.json\n    confirmed_by: isMetaMorpho\n    claim: { parent: factory }\n").unwrap_err();
+        assert_eq!(
+            e,
+            "contracts.vault.confirmed_by: unknown key; did you mean claim.confirm?"
+        );
+        let e = yaml("contracts:\n  pool:\n    adresses: { base: \"0x0000000000000000000000000000000000000001\" }\n").unwrap_err();
+        assert_eq!(
+            e,
+            "contracts.pool.adresses: unknown key; did you mean addresses?"
+        );
+        let e = yaml("onchain: {}\n").unwrap_err();
+        assert!(e.contains("did you mean contracts"), "{e}");
+    }
+
+    #[test]
+    fn addresses_are_quoted_strings() {
+        let e = yaml("contracts:\n  pool:\n    addresses: { base: 0xA238Dd80C259a72e81d7e4664a9801593F98d1c5 }\n").unwrap_err();
+        assert!(e.contains("write \"0xA238"), "{e}");
+    }
+
+    #[test]
+    fn contracts_need_addresses_or_one_claim_rule() {
+        let e = yaml("contracts:\n  pair: { abi: abi/pair.json }\n").unwrap_err();
+        assert!(e.contains("give addresses, or a claim rule"), "{e}");
+        let e = yaml("contracts:\n  pair:\n    claim: { parent: factory, nft: positions }\n")
+            .unwrap_err();
+        assert!(
+            e.contains("pick one of address, parent, nft, account, api"),
+            "{e}"
+        );
+        let ok = yaml("contracts:\n  factory: { addresses: { base: \"0x0000000000000000000000000000000000000001\" } }\n  pair:\n    abi: abi/pair.json\n    claim: { parent: factory }\n").unwrap();
+        assert_eq!(
+            ok.0["contracts"]["pair"]["claim"],
+            json!({ "parent": "factory" })
+        );
+        assert!(ok.0["contracts"]["pair"].get("address").is_none());
+    }
+
+    #[test]
+    fn tokens_follow_the_price_and_address_rules() {
+        let e = yaml("tokens:\n  mine: { symbol: MINE }\n").unwrap_err();
+        assert!(e.contains("tokens.mine: address is required"), "{e}");
+        let e = yaml("tokens:\n  w: { address: { base: \"0x0000000000000000000000000000000000000001\" }, symbol: W }\n").unwrap_err();
+        assert!(e.contains("needs symbol, name and decimals"), "{e}");
+        let e = yaml("tokens:\n  w: { address: { base: \"0x0000000000000000000000000000000000000001\" }, price: { rate: rate } }\n").unwrap_err();
+        assert!(e.contains("rate needs underlying"), "{e}");
+        let e = yaml("tokens:\n  w: { address: { base: \"0x0000000000000000000000000000000000000001\" }, price: { rate: r, oracle: { base: \"0x0000000000000000000000000000000000000002\" } }, underlying: x }\n").unwrap_err();
+        assert!(e.contains("exactly one of market, rate, oracle"), "{e}");
+        let ok = yaml("tokens:\n  usdc: aomi/tokens:usdc\n").unwrap();
+        assert_eq!(ok.1.tokens["usdc"], json!("aomi/tokens:usdc"));
+    }
+
+    #[test]
+    fn calls_map_to_the_contract_rows() {
+        let (v, _) = yaml("contracts:\n  pool: { abi: abi/pool.json, addresses: { base: \"0x0000000000000000000000000000000000000001\" } }\ncalls:\n  pool:\n    spender: true\n    payable: [repayETH]\n    functions:\n      supply: { onBehalfOf: $wallet }\n      repayETH: {}\n      borrow: { interestRateMode: [1, 2] }\n").unwrap();
+        let pool = &v["contracts"]["pool"];
+        assert_eq!(pool["write"], json!(["supply", "repayETH", "borrow"]));
+        assert_eq!(pool["check"]["supply"], json!({ "onBehalfOf": "$wallet" }));
+        assert!(pool["check"].get("repayETH").is_none());
+        assert_eq!(pool["native_value"], json!(["repayETH"]));
+        assert_eq!(pool["approval_spender"], json!(true));
+        let e = yaml("calls:\n  nope: { functions: {} }\n").unwrap_err();
+        assert!(
+            e.contains("calls.nope: nope is not a contracts label"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn discovery_can_run_without_http() {
+        assert!(yaml("contracts:\n  market:\n    claim: { api: rust }\n").is_ok());
+        assert!(yaml("contracts:\n  market:\n    claim: { api: rust }\npermissions:\n  http: [blue-api.morpho.org]\n").is_ok());
+    }
+
+    #[test]
+    fn uses_requires_deployments_and_a_version() {
+        let e = yaml("uses: aomi/uniswap:v2@^1\n").unwrap_err();
+        assert!(e.contains("local deployments"), "{e}");
+        assert!(reader_reference("aomi/vault", false).is_err());
+        assert!(reader_reference("aomi/vault:bad:part@^1", true).is_err());
+        let e = yaml("uses: aomi/uniswap@^1\n").unwrap_err();
+        assert!(e.contains("names no part"), "{e}");
+        let e = yaml("parts:\n  v3: { name: Aave V3 }\n").unwrap_err();
+        assert!(e.contains("parts.v3"), "{e}");
+    }
+
+    #[test]
+    fn watch_takes_exactly_one_pointer() {
+        let base = "contracts:\n  positions: { addresses: { ethereum: \"0x0000000000000000000000000000000000000001\" } }\nportfolio:\n  watch:\n    positions:\n";
+        assert!(yaml(&format!("{base}      Collect: {{ position: tokenId }}\n")).is_ok());
+        let e = yaml(&format!(
+            "{base}      Collect: {{ position: tokenId, holder: owner }}\n"
+        ))
+        .unwrap_err();
+        assert!(e.contains("exactly one of position, holder, range"), "{e}");
+    }
+}

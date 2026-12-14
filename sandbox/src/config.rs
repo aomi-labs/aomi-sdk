@@ -67,6 +67,11 @@ pub struct ToolConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "bool")]
     pub writes: Option<bool>,
+    /// Path of a monochrome SVG for the tool's rows; the package icon when
+    /// unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -189,7 +194,80 @@ pub struct LimitsConfig {
     pub chain_reads: Option<u32>,
 }
 
+/// `aomi.yaml` `permissions` as the sections [`PackageConfig`] reads:
+/// `http` (a host name or `{ host, rate, … }`) to `network.hosts` and
+/// `network.pace`, `secrets`, `limits`, and `transactions` / `signatures`
+/// to `capabilities`.
+pub fn permission_sections(
+    permissions: &serde_json::Value,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::{Map, Value, json};
+    let mut out = Map::new();
+    let empty = Vec::new();
+    let list = |key: &str| {
+        permissions
+            .get(key)
+            .and_then(Value::as_array)
+            .unwrap_or(&empty)
+    };
+    let http = list("http");
+    if !http.is_empty() {
+        let mut hosts: Vec<Value> = Vec::new();
+        let mut pace = Vec::new();
+        for entry in http {
+            let host = match entry {
+                Value::Object(paced) => {
+                    pace.push(Value::Object(paced.clone()));
+                    paced.get("host").cloned().unwrap_or(Value::Null)
+                }
+                other => other.clone(),
+            };
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        let mut network = json!({ "hosts": hosts });
+        if !pace.is_empty() {
+            network["pace"] = Value::Array(pace);
+        }
+        out.insert("network".into(), network);
+    }
+    if !list("secrets").is_empty() {
+        out.insert("secrets".into(), Value::Array(list("secrets").clone()));
+    }
+    if let Some(limits) = permissions.get("limits").filter(|l| !l.is_null()) {
+        out.insert("limits".into(), limits.clone());
+    }
+    let mut capabilities = Map::new();
+    for key in ["transactions", "signatures"] {
+        if !list(key).is_empty() {
+            capabilities.insert(key.into(), Value::Array(list(key).clone()));
+        }
+    }
+    if !capabilities.is_empty() {
+        out.insert("capabilities".into(), Value::Object(capabilities));
+    }
+    out
+}
+
 impl PackageConfig {
+    /// The host-enforced part of an `aomi.yaml`: `package.name` and
+    /// `permissions`. The full file is checked by `aomi-spec`.
+    pub fn from_aomi_yaml(text: &str) -> Result<Self, String> {
+        let node = crate::yaml::load(text)?;
+        let name = node
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .map(crate::yaml::Node::json);
+        let permissions = node
+            .get("permissions")
+            .map(crate::yaml::Node::json)
+            .unwrap_or_default();
+        let mut root = permission_sections(&permissions);
+        root.insert("package".into(), serde_json::json!({ "name": name }));
+        serde_json::from_value(serde_json::Value::Object(root)).map_err(|e| e.to_string())
+    }
+
     /// Checks what the host relies on. Failures are `contract_mismatch`.
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));

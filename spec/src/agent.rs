@@ -1,5 +1,5 @@
-//! The repo's root `aomi.toml`: `[project]`, `[[packages]]` and `[[agents]]`.
-//! Unknown keys are errors. [`RootManifest::agent`] resolves one agent to the
+//! The project root's `aomi.yaml`: `project`, `packages` and `agents` (the
+//! same YAML rules as a package's `aomi.yaml`). Unknown keys are errors. [`RootManifest::agent`] resolves one agent to the
 //! [`AgentConfig`] stored in `agent_configs.config`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,14 +29,15 @@ pub struct Project {
     pub publisher: String,
 }
 
-/// One `[[packages]]` entry: a package folder, relative to the root.
+/// One `packages` entry: a package folder, relative to the root.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(transparent)]
+#[schemars(transparent)]
 pub struct RootPackage {
     pub path: String,
 }
 
-/// One agent. As written in `[[agents]]`, `voice` is a markdown path;
+/// One agent. As written in `agents`, `voice` is a markdown path;
 /// resolved, it is the markdown text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -271,8 +272,47 @@ impl Listable {
 }
 
 impl RootManifest {
+    /// Parses a project root `aomi.yaml`.
     pub fn parse(text: &str) -> Result<Self, ReleaseRejection> {
-        let root: Self = toml::from_str(text).map_err(|e| invalid(format!("aomi.toml: {e}")))?;
+        let node =
+            aomi_sandbox::yaml::load(text).map_err(|e| invalid(format!("aomi.yaml: {e}")))?;
+        match crate::manifest::kind(&node).map_err(|e| invalid(format!("aomi.yaml: {e}")))? {
+            crate::manifest::Kind::Project => {}
+            crate::manifest::Kind::Package => {
+                return Err(invalid(
+                    "aomi.yaml: this is a package file (package:), not a project root (project:)"
+                        .into(),
+                ));
+            }
+        }
+        let root: Self =
+            aomi_sandbox::yaml::from_node(&node).map_err(|e| invalid(format!("aomi.yaml: {e}")))?;
+        root.check()
+    }
+
+    /// Reads a 1.x project root `aomi.toml` (`[project]`, `[[packages]] path`,
+    /// `[[agents]]`): what `migrate` converts from.
+    pub fn from_toml_v1(text: &str) -> Result<Self, ReleaseRejection> {
+        let mut value: toml::Value =
+            toml::from_str(text).map_err(|e| invalid(format!("aomi.toml: {e}")))?;
+        if let Some(packages) = value
+            .get_mut("packages")
+            .and_then(toml::Value::as_array_mut)
+        {
+            for entry in packages.iter_mut() {
+                if let Some(path) = entry.get("path").cloned() {
+                    *entry = path;
+                }
+            }
+        }
+        let root: Self = value
+            .try_into()
+            .map_err(|e: toml::de::Error| invalid(format!("aomi.toml: {e}")))?;
+        root.check()
+    }
+
+    fn check(self) -> Result<Self, ReleaseRejection> {
+        let root = self;
         if !is_name(&root.project.publisher) {
             return Err(invalid(format!(
                 "publisher {:?} is not [a-z0-9-]",
@@ -307,7 +347,7 @@ impl RootManifest {
         self.agents
             .iter()
             .find(|agent| agent.name == name)
-            .ok_or_else(|| invalid(format!("aomi.toml declares no agent {name}")))?
+            .ok_or_else(|| invalid(format!("aomi.yaml declares no agent {name}")))?
             .clone()
             .resolve(&self.project.publisher, files, supported)
     }
@@ -673,6 +713,66 @@ fn invalid(message: String) -> ReleaseRejection {
 mod tests {
     use super::*;
 
+    /// A root written in the 1.x TOML these cases were written in, read as
+    /// the `aomi.yaml` the converter makes of it.
+    fn parse_v1(toml: &str) -> Result<RootManifest, ReleaseRejection> {
+        let yaml = crate::migrate::migrate_root(toml)
+            .map(|m| m.yaml)
+            .map_err(invalid)?;
+        RootManifest::parse(&yaml)
+    }
+
+    #[test]
+    fn a_root_is_project_packages_and_agents_with_strict_keys() {
+        let yaml = "project:\n  publisher: alice\npackages: [packages/a, packages/b]\nagents:\n  - name: desk\n    display_name: Desk\n    model_cost: builder\n    audience: public\n    packages: [\"alice/a@^1\"]\n    wallet_rules: { default: ask, agent: true }\n";
+        let root = RootManifest::parse(yaml).unwrap();
+        assert_eq!(root.project.publisher, "alice");
+        let paths: Vec<&str> = root.packages.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, ["packages/a", "packages/b"]);
+        assert_eq!(root.agents[0].packages, ["alice/a@^1"]);
+        assert!(root.agents[0].wallet_rules.agent);
+        // Strict keys, both kinds refused, a package file refused here.
+        let e = RootManifest::parse(
+            &yaml.replace("  publisher: alice", "  publisher: alice\n  owner: x"),
+        )
+        .unwrap_err();
+        assert!(e.message.contains("project.owner"), "{}", e.message);
+        let both = format!("{yaml}package:\n  name: x\n");
+        let e = RootManifest::parse(&both).unwrap_err();
+        assert!(e.message.contains("not both"), "{}", e.message);
+        let e = RootManifest::parse("package:\n  name: x\n").unwrap_err();
+        assert!(e.message.contains("package file"), "{}", e.message);
+        let e = RootManifest::parse(
+            &yaml.replace("[packages/a, packages/b]", "[{ path: packages/a }]"),
+        )
+        .unwrap_err();
+        assert!(
+            e.message.starts_with("aomi.yaml: packages"),
+            "{}",
+            e.message
+        );
+        // Addresses quoted, as in a package file.
+        let e = RootManifest::parse(&yaml.replace(
+            "    audience: public\n",
+            "    audience: public\n    user_token_key: 0xabc\n",
+        ))
+        .unwrap_err();
+        assert!(e.message.contains("in quotes"), "{}", e.message);
+    }
+
+    #[test]
+    fn the_converter_keeps_the_project() {
+        let toml = "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/a\"\n\n[[agents]]\nname = \"desk\"\ndisplay_name = \"Desk\"\nchains = [\"evm\", \"solana\"]\npackages = [\"alice/a@^1.2\", \"tag:lending\"]\nmodel_cost = \"builder\"\naudience = \"public\"\n\n[agents.wallet_rules]\ndefault = \"ask\"\nfamilies = [\"svm\"]\n\n[agents.telegram]\nshow_tool_calls = true\n";
+        let migration = crate::migrate::migrate_root(toml).unwrap();
+        let after = RootManifest::parse(&migration.yaml).unwrap();
+        assert_eq!(after, migration.before);
+        assert_eq!(after, RootManifest::from_toml_v1(toml).unwrap());
+        assert_eq!(
+            after.agents[0].chains.as_deref().unwrap(),
+            ["evm:*", "solana"]
+        );
+    }
+
     fn release(number: i32, version: &str, versioned: bool) -> ListedRelease {
         ListedRelease {
             chains: Vec::new(),
@@ -739,7 +839,7 @@ mod tests {
     }
 
     fn agent(fields: &str) -> Result<AgentConfig, ReleaseRejection> {
-        RootManifest::parse(&root(fields))?.agent("a", &BTreeMap::new(), &crate::CHAINS)
+        parse_v1(&root(fields))?.agent("a", &BTreeMap::new(), &crate::CHAINS)
     }
 
     fn refused(fields: &str) -> (RejectionCode, String) {
@@ -750,7 +850,7 @@ mod tests {
     #[test]
     fn written_agent_scope_accepts_only_names_and_family_wildcards() {
         let config = |words: &str| {
-            RootManifest::parse(&root("").replace("[\"evm\"]", words))?.agent(
+            parse_v1(&root("").replace("[\"evm\"]", words))?.agent(
                 "a",
                 &BTreeMap::new(),
                 &crate::CHAINS,
@@ -796,7 +896,7 @@ packages = ["aomi/wallets"]
 defaults = ["tag:lending"]
 exclude = ["alice/tiny"]"#;
         let text = root(fields).replace("chains = [\"evm\"]\n", "");
-        let mut agent = RootManifest::parse(&text)
+        let mut agent = parse_v1(&text)
             .unwrap()
             .agent("a", &BTreeMap::new(), &crate::CHAINS)
             .unwrap();

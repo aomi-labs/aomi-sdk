@@ -1,7 +1,7 @@
 # Examples
 
 The packages and the project the [Build docs](https://docs.aomi.dev/build) embed. Each folder is a
-project, as `aomi build init` leaves it: a root `aomi.toml` and `packages/<name>/`.
+project, as `aomi build init` leaves it: a root `aomi.yaml` and `packages/<name>/`.
 
 | Example | What it shows |
 |---|---|
@@ -29,7 +29,7 @@ checkout's `aomi-build-core`.
 
 Notes:
 - `generated/descriptor.json` is committed: `contracts!()` compiles it, and publishing refuses a
-  component built from another one. `aomi build gen` rewrites it from `aomi.toml`;
+  component built from another one. `aomi build gen` rewrites it from `aomi.yaml`;
   `generated/contracts.ts` is not committed.
 - A package with `[contracts]` entries and tools must compile `aomi_sdk::contracts!()`.
   `solana-stake` uses `staking::ADDRESS` and enables `svm` to decode transactions.

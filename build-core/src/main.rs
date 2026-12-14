@@ -17,6 +17,7 @@ mod doctor;
 mod fixtures;
 mod generate;
 mod legs;
+mod migrate;
 mod scaffold;
 
 use std::path::{Path, PathBuf};
@@ -58,12 +59,12 @@ enum Command {
         #[arg(long = "case")]
         cases: Vec<String>,
     },
-    /// Read a package folder's `[package] name`, and nothing else of its
-    /// `aomi.toml`: `pack` checks the rest. On a project root: the
-    /// publisher, each package's path and name (or why it has none) and
-    /// each agent's name and voice.
+    /// Read a package folder's `package.name`, and nothing else of its
+    /// `aomi.yaml`: `pack` checks the rest. On a project root: the
+    /// publisher, each package's path, name and need for contract codegen
+    /// (or why it could not be read), and each agent's name and voice.
     Manifest { folder: PathBuf },
-    /// Start a project in `dir`: its root `aomi.toml`, the schema copy its
+    /// Start a project in `dir`: its root `aomi.yaml`, the schema copy its
     /// packages point to, and its first package.
     Init {
         #[arg(default_value = ".")]
@@ -94,7 +95,17 @@ enum Command {
     },
     #[command(subcommand)]
     Contracts(Contracts),
-    /// Check a project (root `aomi.toml`) or one package folder locally.
+    /// Convert a 1.x package folder to 2.0: `aomi.toml` (and the
+    /// `onchain.toml` it names) to `aomi.yaml`, `onchain!()`/`contracts!()`
+    /// lines out, `[tools.<name>]` into each Tool's `WRITES` and `ICON`.
+    /// Prints whether the compiled descriptor is byte-identical before and after.
+    Migrate {
+        folder: PathBuf,
+        /// Write the converted package here (a copy) instead of in place.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Check a project (root `aomi.yaml` with `project:`) or one package folder locally.
     Doctor {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -109,7 +120,7 @@ enum New {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
-    /// An agent in the root `aomi.toml` with every package it lists.
+    /// An agent in the root `aomi.yaml` with every package it lists.
     Agent {
         name: String,
         #[arg(long, default_value = ".")]
@@ -202,7 +213,9 @@ impl Command {
                     ));
                 }
                 let sandbox = Sandbox::new().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-                let checked = bundle.check(&sandbox, "local").await?;
+                let checked = bundle
+                    .check(&sandbox, "local", &aomi_spec::TokenRegistry::default())
+                    .await?;
                 if path.is_dir() {
                     let json = serde_json::to_vec(&checked.release)
                         .map_err(|e| Refusal::new("io", e.to_string()))?;
@@ -215,20 +228,22 @@ impl Command {
                 wasm,
                 cases,
             } => fixtures::run(&folder, wasm.as_deref(), &cases).await,
+            Self::Migrate { folder, out } => migrate::run(&folder, out.as_deref()),
             Self::Manifest { folder } => {
-                let path = folder.join("aomi.toml");
-                let text = std::fs::read_to_string(&path).map_err(|e| Refusal::io(&path, e))?;
-                if !is_root(&text) {
-                    return Ok(json!({ "package": PackageManifest::name(&text)? }));
+                let (kind, text) = read_manifest(&folder)?;
+                if kind == aomi_spec::Kind::Package {
+                    return Ok(json!({ "package": PackageManifest::head(&text)?.name }));
                 }
                 let root = RootManifest::parse(&text)?;
                 let packages = root.packages.iter().map(|p| {
-                    let path = folder.join(&p.path).join("aomi.toml");
+                    let path = folder.join(&p.path).join("aomi.yaml");
                     let named = std::fs::read_to_string(&path)
                         .map_err(|e| Refusal::io(&path, e))
-                        .and_then(|text| Ok(PackageManifest::name(&text)?));
+                        .and_then(|text| Ok(PackageManifest::head(&text)?));
                     match named {
-                        Ok(name) => json!({ "path": p.path, "package": name }),
+                        Ok(head) => {
+                            json!({ "path": p.path, "package": head.name, "contracts": head.contracts })
+                        }
                         Err(r) => {
                             json!({ "path": p.path, "error": format!("{}: {}", r.code, r.message) })
                         }
@@ -286,8 +301,24 @@ impl Command {
     }
 }
 
-/// Whether an `aomi.toml` is a project root: it has `[project]`.
-fn is_root(text: &str) -> bool {
+/// What a folder or bundle with only a 1.x `aomi.toml` is told.
+pub(crate) const MIGRATE: &str = "aomi.toml is the 1.x manifest; convert the project or package with `aomi-build-core migrate <dir>` (aomi build migrate)";
+
+/// A folder's `aomi.yaml` and what it is (`project:` or `package:`); an
+/// `aomi.toml` there instead is refused, naming the converter.
+pub(crate) fn read_manifest(folder: &Path) -> Result<(aomi_spec::Kind, String), Refusal> {
+    let path = folder.join("aomi.yaml");
+    if !path.is_file() && folder.join("aomi.toml").is_file() {
+        return Err(Refusal::new("manifest_invalid", MIGRATE));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| Refusal::io(&path, e))?;
+    let kind = aomi_spec::kind_of(&text)
+        .map_err(|e| Refusal::new("manifest_invalid", format!("aomi.yaml: {e}")))?;
+    Ok((kind, text))
+}
+
+/// Whether a 1.x `aomi.toml` is a project root: it has `[project]`.
+pub(crate) fn is_root(text: &str) -> bool {
     text.parse::<toml::Table>()
         .is_ok_and(|t| t.contains_key("project"))
 }

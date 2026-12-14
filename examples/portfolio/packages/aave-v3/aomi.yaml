@@ -1,0 +1,38 @@
+# aomi/aave, part v3: one Lending position per wallet and market. Items are
+# market pools. The reader finds each market's data provider from its pool
+# at run time; the two provider contracts are listed at the Core markets'
+# addresses only so their typed calls are generated (aomi.yaml has no home
+# yet for a contract whose address is always read from the chain).
+package:
+  name: aave-v3
+  display_name: Aave V3
+  description: Reads Aave V3 lending accounts.
+  version: 0.2.0
+  engine: ^2.0
+  chains: [ethereum, base, arbitrum]
+  tags: [lending]
+contracts:
+  pool:
+    name: Aave V3 Pool (Core)
+    abi: abi/pool.json
+    addresses:
+      ethereum: "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2"
+      base: "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5"
+      arbitrum: "0x794a61358D6845594F94dc1DB02A252b5b4814aD"
+  prime-pool:
+    name: Aave V3 Pool (Prime)
+    abi: abi/pool.json
+    addresses:
+      ethereum: "0x4e033931ad43597d96D6bcc25c280717730B58B1"
+  addresses-provider:
+    abi: abi/addresses-provider.json
+    addresses:
+      ethereum: "0x2f39d218133AFaB8F2B819B1066c7E434Ad94E9e"
+      base: "0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D"
+      arbitrum: "0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb"
+  data-provider:
+    abi: abi/data-provider.json
+    addresses:
+      ethereum: "0x0a16f2FCC0D44FaE41cc54e079281D84A363bECD"
+      base: "0x0F43731EB8d45A581f4a36DD74F5f358bc90C73A"
+      arbitrum: "0x243Aa95cAC2a25651eda86e80bEe66114413c43b"

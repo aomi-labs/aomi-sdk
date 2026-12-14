@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "aave-v3"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+]
+
+[[package]]
 name = "addr2line"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -686,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sandbox"
-version = "8.0.0"
+version = "8.2.0"
 dependencies = [
  "aomi-sandbox",
  "async-trait",
@@ -699,9 +706,11 @@ dependencies = [
  "http-body-util",
  "hyper",
  "rustls",
+ "saphyr-parser",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2",
  "tokio",
  "tokio-rustls",
@@ -716,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk"
-version = "8.0.0"
+version = "8.2.0"
 dependencies = [
  "alloy-json-rpc",
  "alloy-primitives",
@@ -740,7 +749,6 @@ dependencies = [
  "serde_urlencoded",
  "sha2",
  "tempfile",
- "toml 0.8.23",
  "tower",
  "wit-bindgen 0.63.0",
  "wstd",
@@ -748,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk-macros"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "alloy-json-abi",
  "proc-macro2",
@@ -770,6 +778,7 @@ dependencies = [
  "aomi-sandbox",
  "bs58",
  "hex",
+ "indexmap 2.14.2",
  "roxmltree",
  "schemars 1.2.3",
  "semver 1.0.28",
@@ -1061,6 +1070,12 @@ dependencies = [
  "num-traits",
  "rand 0.8.8",
 ]
+
+[[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayvec"
@@ -2132,6 +2147,13 @@ name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
+name = "erc4626"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+]
 
 [[package]]
 name = "errno"
@@ -3642,6 +3664,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "portfolio-harness"
+version = "0.1.0"
+dependencies = [
+ "aave-v3",
+ "aomi-sandbox",
+ "aomi-sdk",
+ "async-trait",
+ "erc4626",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "uniswap-v2",
+]
+
+[[package]]
 name = "postcard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4393,6 +4430,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox-svm-reader-guest"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4434,6 +4488,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
+ "indexmap 2.14.2",
  "ref-cast",
  "schemars_derive 1.2.3",
  "serde",
@@ -4631,6 +4686,17 @@ dependencies = [
  "ryu-js",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -5487,6 +5553,13 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "uniswap-v2"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+]
 
 [[package]]
 name = "unsafe-libyaml"

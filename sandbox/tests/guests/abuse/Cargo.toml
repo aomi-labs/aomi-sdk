@@ -8,7 +8,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-# Builds the `describe()` that claims contract 2 (tests/fixtures/abuse-contract2.wasm).
+# Builds a `describe()` that claims a contract the host does not run (tests/fixtures/abuse-contract2.wasm).
 wrong-contract = []
 # Exercises the fixture runner before it installs any HTTP exchanges.
 describe-http = []

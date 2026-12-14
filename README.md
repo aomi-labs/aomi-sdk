@@ -5,9 +5,9 @@
 
 The guest SDK for Aomi packages, the rules and runtime that judge them, and
 the `aomi-openapi` CLI. A package is a
-`wasm32-wasip2` component that implements the `aomi:package@1.0.0` world; the
+`wasm32-wasip2` component that implements the `aomi:package@1.2.0` world; the
 Aomi runtime loads it, calls its tools and enforces the capabilities its
-`aomi.toml` declares. Start with [`sdk/README.md`](./sdk/README.md).
+`aomi.yaml` declares. Start with [`sdk/README.md`](./sdk/README.md).
 
 ## What lives here
 
@@ -15,7 +15,7 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 - `openapi`: the `aomi-openapi` CLI, which generates clients and tools from OpenAPI specs. See [`docs/aomi-openapi.md`](./docs/aomi-openapi.md)
 - `spec`, `sandbox`, `idl`: `aomi-spec` (the rules a package is judged by), `aomi-sandbox` (the runtime that runs it) and `aomi-idl`
 - `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, pack, contracts add, doctor)
-- `macros`: `aomi_sdk::contracts!()`, typed calls from a package's `[contracts]` descriptor
+- `macros`: the contract types `aomi_sdk::package!` generates from a package's `contracts` descriptor
 - `sdk/examples/hello-reader`, `sdk/examples/keyed-header`: example packages
 - `examples/`: the projects the Build docs embed (`evm-lend`, `solana-stake`, `agent-project`); `scripts/examples.sh` checks them as CI does. See [`examples/README.md`](./examples/README.md)
 - `progenitor-impl`, `progenitor-client`: the OpenAPI client generator and its runtime
@@ -37,11 +37,11 @@ outside this repository pins a git revision of it; see
 [`sdk/README.md`](./sdk/README.md#a-package).
 
 ```bash
-aomi build init my-project --publisher my-org   # root aomi.toml, aomi.schema.json, packages/my-project
+aomi build init my-project --publisher my-org   # root aomi.yaml, aomi.schema.json, packages/my-project/aomi.yaml
 cd my-project
 aomi build contracts add pool 0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2 --chain ethereum --package my-project
 aomi build tool add price --package my-project   # only when text is not enough
-aomi build gen --package my-project              # typed calls: aomi_sdk::contracts!()
+aomi build gen --package my-project              # typed calls through aomi_sdk::package!
 aomi build doctor && aomi build test             # test: each fixtures/<case>.json in the sandbox
 aomi build publish --promote
 ```

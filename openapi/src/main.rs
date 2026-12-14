@@ -16,7 +16,7 @@ mod tool;
     about = "Generate Aomi package API clients and tool stubs from OpenAPI specs"
 )]
 struct Cli {
-    /// The project root (the folder with the root `aomi.toml`); by default
+    /// The project root (the folder with the root `aomi.yaml`); by default
     /// the nearest one up from here, else the Cargo workspace root.
     #[arg(long, global = true)]
     root: Option<std::path::PathBuf>,
@@ -35,7 +35,7 @@ enum Cmd {
     /// Validate a spec against the live API using Schemathesis (auto-detected runner).
     TestSchema(test_schema::TestSchemaArgs),
     /// A new package from an API's OpenAPI spec: gen-specs → gen-client →
-    /// gen-tool → cargo build, listed in the root `aomi.toml`.
+    /// gen-tool → cargo build, listed in the root `aomi.yaml`.
     New(new::NewArgs),
     /// Tighten a spec's `additionalProperties: true` response bodies by inferring
     /// schemas from real captured JSON samples in the spec's `.samples/` directory.

@@ -9,7 +9,7 @@ use serde_json::json;
 
 // One module per `[contracts.<label>]`: `pool::ADDRESS` and the call types of
 // its ABI, from the `generated/descriptor.json` that `aomi build gen` writes.
-aomi_sdk::contracts!();
+// `package!` below also brings in the contract types (`pool::ADDRESS`, ...).
 
 /// Base's EVM chain id: `chain::evm` takes the number.
 const BASE: u64 = 8453;

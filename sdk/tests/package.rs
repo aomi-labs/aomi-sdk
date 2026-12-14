@@ -66,7 +66,8 @@ fn data(outcome: WitOutcome) -> Value {
 #[test]
 fn describe_lists_both_tools() {
     let manifest = AomiPackage::describe();
-    assert_eq!(manifest.contract, 1);
+    assert_eq!(manifest.contract, aomi_sdk::WORLD);
+    assert!(manifest.readers.is_empty());
     let [echo, submit] = manifest.tools.as_slice() else {
         panic!("two tools")
     };

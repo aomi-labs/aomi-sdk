@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use aomi_sandbox::trace::Summary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -97,6 +98,10 @@ pub struct Fixture {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exchanges: Vec<Exchange>,
     pub expect: Expect,
+    /// The trace summary the call sets with its outcome (`aomi:package@1.2.0`), as the
+    /// host keeps it (8 tags, 16 details, strings cut to 256 bytes). Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Summary>,
 }
 
 fn one() -> u32 {
@@ -255,12 +260,14 @@ impl Fixture {
 }
 
 /// Judges a finished case, in this order: every chain reply and exchange was
-/// used and nothing else was asked, the outcome is the expected one, and
-/// (unless the host refused the call) the HTTP record count equals the
-/// exchange count.
+/// used and nothing else was asked, the outcome is the expected one, the
+/// summary the call set (`traced`) is the expected `trace`, and (unless the
+/// host refused the call) the HTTP record count equals the exchange count.
 pub fn verdict(
     expect: &Expect,
     observed: &Observed,
+    trace: Option<&Summary>,
+    traced: Option<&Summary>,
     replies: &Replies,
     exchanges: &Exchanges,
     http_records: usize,
@@ -268,6 +275,14 @@ pub fn verdict(
     replies.finish()?;
     exchanges.finish()?;
     expect.check(observed)?;
+    if trace != traced {
+        let json = |s: Option<&Summary>| serde_json::to_string(&s).unwrap_or_default();
+        return Err(format!(
+            "expected trace {}, got {}",
+            json(trace),
+            json(traced)
+        ));
+    }
     if !matches!(observed, Observed::Refused { .. }) && http_records != exchanges.len() {
         return Err(format!(
             "{http_records} HTTP records for {} exchanges",

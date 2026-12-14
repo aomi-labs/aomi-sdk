@@ -1,0 +1,19 @@
+[package]
+name = "portfolio-harness"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Plays the backend for the reader spike: feeds each reader a claimed list
+# and a wallet, natively and as the compiled component in the sandbox, with
+# chain replies recorded live once and replayed after.
+[dependencies]
+aave-v3 = { path = "../packages/aave-v3" }
+aomi-sandbox = { path = "../../../sandbox" }
+aomi-sdk = { version = "8", features = ["evm"] }
+async-trait = "0.1"
+erc4626 = { path = "../packages/erc4626" }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1.47.0", features = ["full"] }
+uniswap-v2 = { path = "../packages/uniswap-v2" }

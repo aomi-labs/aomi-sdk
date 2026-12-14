@@ -40,6 +40,7 @@ pub(crate) trait Host {
     fn http(&self, request: Outbound) -> Result<Response, Error>;
     fn log(&self, level: Level, message: &str);
     fn signed_transaction(&self) -> Result<Option<String>, HostError>;
+    fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary);
 }
 
 thread_local! {
@@ -57,7 +58,6 @@ impl Drop for Restore {
 }
 
 /// Runs `f` with `host` serving this thread's host calls.
-#[cfg_attr(not(feature = "testing"), allow(dead_code))]
 pub(crate) fn with_host<T>(host: Rc<dyn Host>, f: impl FnOnce() -> T) -> T {
     let _restore = Restore(HOST.with(|h| h.borrow_mut().replace(host)));
     f()
@@ -86,6 +86,63 @@ pub(crate) fn evm_read(
         Some(host) => host.evm_read(chain_id, view, method, params),
         None => fake::evm_read(chain_id, view, method, params),
     }
+}
+
+/// A native chain for running readers and tools outside the sandbox (a
+/// backend's own tests, a harness): answers `evm-read`.
+/// Every other host import panics under it.
+pub trait ChainHost {
+    fn evm_read(
+        &self,
+        chain_id: u64,
+        view: &View,
+        method: &str,
+        params: &str,
+    ) -> Result<ReadReply, HostError>;
+}
+
+struct Chain(Rc<dyn ChainHost>);
+
+impl Host for Chain {
+    fn evm_read(
+        &self,
+        chain_id: u64,
+        view: &View,
+        method: &str,
+        params: &str,
+    ) -> Result<ReadReply, HostError> {
+        self.0.evm_read(chain_id, view, method, params)
+    }
+    fn svm_read(&self, _: &str, _: &str, _: &str) -> Result<ReadReply, HostError> {
+        panic!("svm-read under a ChainHost")
+    }
+    fn simulate(&self, _: &SimRequest) -> Result<SimResult, HostError> {
+        panic!("simulation under a ChainHost")
+    }
+    fn has_secret(&self, _: &str) -> bool {
+        false
+    }
+    fn hmac_sha256(&self, _: &str, _: &[u8]) -> Result<Vec<u8>, HostError> {
+        panic!("secrets under a ChainHost")
+    }
+    fn reveal(&self, _: &str) -> Result<String, HostError> {
+        panic!("secrets under a ChainHost")
+    }
+    fn http(&self, _: Outbound) -> Result<Response, Error> {
+        panic!("HTTP under a ChainHost")
+    }
+    fn log(&self, level: Level, message: &str) {
+        eprintln!("[{level:?}] {message}");
+    }
+    fn signed_transaction(&self) -> Result<Option<String>, HostError> {
+        Ok(None)
+    }
+    fn trace(&self, _: &crate::bindings::aomi::package::trace::Summary) {}
+}
+
+/// Runs `f` with `host` answering this thread's chain reads.
+pub fn with_chain_host<T>(host: Rc<dyn ChainHost>, f: impl FnOnce() -> T) -> T {
+    with_host(Rc::new(Chain(host)), f)
 }
 
 pub(crate) fn svm_read(cluster: &str, method: &str, params: &str) -> Result<ReadReply, HostError> {
@@ -125,4 +182,11 @@ pub(crate) fn log(level: Level, message: &str) {
 
 pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {
     installed("continuation.signed-transaction").signed_transaction()
+}
+
+/// With no mock, a trace summary is dropped.
+pub(crate) fn trace(summary: &crate::bindings::aomi::package::trace::Summary) {
+    if let Some(host) = current() {
+        host.trace(summary);
+    }
 }

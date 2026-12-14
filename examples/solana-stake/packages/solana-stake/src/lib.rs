@@ -9,7 +9,7 @@ use serde_json::json;
 // One module per `[contracts.<label>]`, from `generated/descriptor.json`:
 // `staking::ADDRESS` is Marinade's program. A package with `[contracts]`
 // entries and tools must compile this, or publishing refuses it.
-aomi_sdk::contracts!();
+// `package!` below also brings in the contract types (`pool::ADDRESS`, ...).
 
 /// Programs a staking transaction may call besides Marinade: compute budget
 /// and the associated token account program (to create the mSOL account).
@@ -65,7 +65,7 @@ impl Tool for StageStake {
             .ok_or_else(|| {
                 err(
                     "not_deployed",
-                    "aomi.toml has no solana address for staking",
+                    "aomi.yaml has no solana address for staking",
                 )
             })?
             .parse()?;

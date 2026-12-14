@@ -4,26 +4,26 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use aomi_spec::yaml::Node;
 use aomi_spec::{CHAINS, PackageManifest, RootManifest, is_name};
 use serde_json::{Value, json};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 use crate::Refusal;
 
-/// Where a package's `aomi.toml` finds its JSON Schema, for editors
-/// (Taplo). A placeholder until the schema has a public URL: the copy
-/// `init` writes at the project root, two folders up from
-/// `packages/<name>/aomi.toml`.
+/// Where a package's `aomi.yaml` finds its JSON Schema, for editors (the
+/// YAML language server). A placeholder until the schema has a public URL:
+/// the copy `init` writes at the project root, two folders up from
+/// `packages/<name>/aomi.yaml`.
 const SCHEMA: &str = "../../aomi.schema.json";
 
-/// `init`: a project at `dir` (its root `aomi.toml` and the schema copy)
+/// `init`: a project at `dir` (its root `aomi.yaml` and the schema copy)
 /// with its first package, `packages/<name>`.
 pub fn init(dir: &Path, publisher: &str, name: Option<String>) -> Result<Value, Refusal> {
     if !is_name(publisher) {
         return Err(name_invalid("publisher", publisher));
     }
-    let manifest = dir.join("aomi.toml");
-    if manifest.exists() {
+    let manifest = dir.join("aomi.yaml");
+    if manifest.exists() || dir.join("aomi.toml").exists() {
         return Err(Refusal::new(
             "project_exists",
             format!("{} already exists", manifest.display()),
@@ -59,10 +59,10 @@ pub fn init(dir: &Path, publisher: &str, name: Option<String>) -> Result<Value, 
     .map_err(|e| Refusal::io(&path, e))?;
     write(
         &manifest,
-        &format!("[project]\npublisher = \"{publisher}\"\n"),
+        &format!("{ROOT_SCHEMA_LINE}project:\n  publisher: {publisher}\n"),
     )?;
     let package = new_package(dir, &name)?;
-    Ok(json!({ "root": dir.join("aomi.toml"), "package": package }))
+    Ok(json!({ "root": manifest, "package": package }))
 }
 
 /// `new package`: a text-only package (D1) at `packages/<name>`, listed in
@@ -81,9 +81,9 @@ pub fn new_package(root: &Path, name: &str) -> Result<Value, Refusal> {
         ));
     }
     write(
-        &folder.join("aomi.toml"),
+        &folder.join("aomi.yaml"),
         &format!(
-            "#:schema {SCHEMA}\n[package]\nname = \"{name}\"\ndescription = \"TODO: one line for the Library card: what it does, on which chains.\"\nversion = \"0.1.0\"\nengine = \"^1.0\"\nskills = [{{ id = \"{name}\", path = \"skills/{name}.md\", description = \"TODO: when to load this skill\" }}]\n"
+            "# yaml-language-server: $schema={SCHEMA}\npackage:\n  name: {name}\n  display_name: {name}\n  description: \"TODO: one line for the Library card: what it does, on which chains.\"\n  version: 0.1.0\n  engine: ^2.0\n  skills:\n    - {{ id: {name}, path: skills/{name}.md, description: \"TODO: when to load this skill\" }}\n"
         ),
     )?;
     write(
@@ -92,14 +92,12 @@ pub fn new_package(root: &Path, name: &str) -> Result<Value, Refusal> {
             "# {name}\n\nTODO: when to use this package, the steps to take and the rules to keep.\n"
         ),
     )?;
-    let mut entry = Table::new();
-    entry["path"] = value(&path);
-    tables(&mut doc, "packages")?.push(entry);
-    write(&root.join("aomi.toml"), &doc.to_string())?;
+    list(&mut doc, "packages")?.push(Node::Str(path.clone()));
+    write(&root.join("aomi.yaml"), &root_text(&doc))?;
     Ok(json!({ "package": name, "path": path }))
 }
 
-/// `new agent`: an `[[agents]]` entry listing every package of the root,
+/// `new agent`: an `agents` entry listing every package of the root,
 /// with its voice at `agents/<name>.md`.
 pub fn new_agent(root: &Path, name: &str) -> Result<Value, Refusal> {
     let (manifest, mut doc) = project(root)?;
@@ -109,27 +107,29 @@ pub fn new_agent(root: &Path, name: &str) -> Result<Value, Refusal> {
     if manifest.agents.iter().any(|a| a.name == name) {
         return Err(Refusal::new(
             "agent_exists",
-            format!("agent {name} is already in aomi.toml"),
+            format!("agent {name} is already in aomi.yaml"),
         ));
     }
-    let packages: Array = manifest
+    let packages: Vec<Node> = manifest
         .packages
         .iter()
-        .filter_map(|p| std::fs::read_to_string(root.join(&p.path).join("aomi.toml")).ok())
-        .filter_map(|text| PackageManifest::name(&text).ok())
-        .map(|package| format!("{}/{package}", manifest.project.publisher))
+        .filter_map(|p| std::fs::read_to_string(root.join(&p.path).join("aomi.yaml")).ok())
+        .filter_map(|text| PackageManifest::head(&text).ok())
+        .map(|head| Node::Str(format!("{}/{}", manifest.project.publisher, head.name)))
         .collect();
     let voice = format!("agents/{name}.md");
     let text = format!("You are {name}. Answer in short, plain sentences.\n");
-    let mut entry = Table::new();
-    entry["name"] = value(name);
-    entry["display_name"] = value(name);
-    entry["voice"] = value(&voice);
-    entry["packages"] = value(packages);
-    entry["model_cost"] = value("builder");
-    entry["audience"] = value("public");
-    tables(&mut doc, "agents")?.push(entry);
-    let updated = doc.to_string();
+    let s = |text: &str| Node::Str(text.to_owned());
+    let entry = Node::Map(vec![
+        ("name".into(), s(name)),
+        ("display_name".into(), s(name)),
+        ("voice".into(), s(&voice)),
+        ("packages".into(), Node::Seq(packages)),
+        ("model_cost".into(), s("builder")),
+        ("audience".into(), s("public")),
+    ]);
+    list(&mut doc, "agents")?.push(entry);
+    let updated = root_text(&doc);
     RootManifest::parse(&updated)?.agent(
         name,
         &BTreeMap::from([(voice.clone(), text.clone())]),
@@ -138,21 +138,21 @@ pub fn new_agent(root: &Path, name: &str) -> Result<Value, Refusal> {
     if !root.join(&voice).exists() {
         write(&root.join(&voice), &text)?;
     }
-    write(&root.join("aomi.toml"), &updated)?;
+    write(&root.join("aomi.yaml"), &updated)?;
     Ok(json!({ "agent": name, "voice": voice }))
 }
 
 /// `tool add`: a tool stub in `src/lib.rs`, listed in `aomi_sdk::package!`.
 /// A text-only package gets its `Cargo.toml` and `src/lib.rs`.
 pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
-    let manifest = folder.join("aomi.toml");
+    let manifest = folder.join("aomi.yaml");
     let text = std::fs::read_to_string(&manifest).map_err(|_| {
         Refusal::new(
             "not_a_package",
-            format!("{} has no aomi.toml", folder.display()),
+            format!("{} has no aomi.yaml", folder.display()),
         )
     })?;
-    let package = PackageManifest::name(&text)?;
+    let package = PackageManifest::head(&text)?.name;
     let named = name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
             .bytes()
@@ -249,13 +249,26 @@ const SDK_GIT: &str = "https://github.com/aomi-labs/aomi-sdk";
 
 /// The `aomi-sdk` requirement a new package's `Cargo.toml` names.
 fn sdk_requirement() -> String {
+    match sdk_source().as_slice() {
+        [("version", major)] => format!("\"{major}\""),
+        keys => {
+            let keys: Vec<String> = keys.iter().map(|(k, v)| format!("{k} = \"{v}\"")).collect();
+            format!("{{ {} }}", keys.join(", "))
+        }
+    }
+}
+
+/// Where this SDK comes from, as `aomi-sdk` dependency keys: the major on
+/// crates.io, else the git repository at the revision this binary was built
+/// from. `migrate` moves an old pin to these.
+pub(crate) fn sdk_source() -> Vec<(&'static str, String)> {
     let rev = env!("AOMI_SDK_GIT_REV");
     if SDK_ON_CRATES_IO {
-        format!("\"{}\"", env!("CARGO_PKG_VERSION_MAJOR"))
+        vec![("version", env!("CARGO_PKG_VERSION_MAJOR").to_owned())]
     } else if rev.is_empty() {
-        format!("{{ git = \"{SDK_GIT}\" }}")
+        vec![("git", SDK_GIT.to_owned())]
     } else {
-        format!("{{ git = \"{SDK_GIT}\", rev = \"{rev}\" }}")
+        vec![("git", SDK_GIT.to_owned()), ("rev", rev.to_owned())]
     }
 }
 
@@ -279,9 +292,14 @@ impl aomi_sdk::Tool for {ty} {
 }
 "#;
 
-/// The root `aomi.toml` at `root`, parsed and as an editable document.
-fn project(root: &Path) -> Result<(RootManifest, DocumentMut), Refusal> {
-    let path = root.join("aomi.toml");
+/// Where a project root `aomi.yaml` finds its JSON Schema (the copy `init`
+/// writes beside it).
+const ROOT_SCHEMA_LINE: &str = "# yaml-language-server: $schema=aomi.schema.json\n";
+
+/// The project root `aomi.yaml` at `root`, parsed and as an editable tree.
+/// A 1.x root `aomi.toml` is refused, naming the converter.
+fn project(root: &Path) -> Result<(RootManifest, Node), Refusal> {
+    let path = root.join("aomi.yaml");
     let missing = || {
         Refusal::new(
             "not_a_project",
@@ -291,27 +309,39 @@ fn project(root: &Path) -> Result<(RootManifest, DocumentMut), Refusal> {
             ),
         )
     };
+    if !path.is_file() && root.join("aomi.toml").is_file() {
+        return Err(Refusal::new("manifest_invalid", crate::MIGRATE));
+    }
     let text = std::fs::read_to_string(&path).map_err(|_| missing())?;
-    if !crate::is_root(&text) {
+    if aomi_spec::kind_of(&text) != Ok(aomi_spec::Kind::Project) {
         return Err(missing());
     }
     let manifest = RootManifest::parse(&text)?;
-    let doc = text
-        .parse()
-        .map_err(|e| Refusal::new("manifest_invalid", format!("aomi.toml: {e}")))?;
+    let doc = aomi_spec::yaml::load(&text)
+        .map_err(|e| Refusal::new("manifest_invalid", format!("aomi.yaml: {e}")))?;
     Ok((manifest, doc))
 }
 
-fn tables<'a>(doc: &'a mut DocumentMut, key: &str) -> Result<&'a mut ArrayOfTables, Refusal> {
-    doc.entry(key)
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
-        .as_array_of_tables_mut()
-        .ok_or_else(|| {
-            Refusal::new(
-                "manifest_invalid",
-                format!("`{key}` in aomi.toml is not [[{key}]]"),
-            )
-        })
+/// The list at `key` of the root tree, made when missing.
+fn list<'a>(doc: &'a mut Node, key: &str) -> Result<&'a mut Vec<Node>, Refusal> {
+    let Node::Map(entries) = doc else {
+        return Err(Refusal::new("manifest_invalid", "aomi.yaml is not a map"));
+    };
+    if !entries.iter().any(|(k, _)| k == key) {
+        entries.push((key.to_owned(), Node::Seq(Vec::new())));
+    }
+    match entries.iter_mut().find(|(k, _)| k == key) {
+        Some((_, Node::Seq(items))) => Ok(items),
+        _ => Err(Refusal::new(
+            "manifest_invalid",
+            format!("`{key}` in aomi.yaml is not a list"),
+        )),
+    }
+}
+
+/// The root tree written back (comments other than the schema line are not kept).
+fn root_text(doc: &Node) -> String {
+    format!("{ROOT_SCHEMA_LINE}{}", aomi_spec::yaml::emit(doc))
 }
 
 fn name_invalid(what: &str, name: &str) -> Refusal {

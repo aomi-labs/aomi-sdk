@@ -1,0 +1,28 @@
+[
+ {
+  "type": "function",
+  "name": "ADDRESSES_PROVIDER",
+  "stateMutability": "view",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "address"
+   }
+  ]
+ },
+ {
+  "type": "function",
+  "name": "getReservesList",
+  "stateMutability": "view",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address[]",
+    "internalType": "address[]"
+   }
+  ]
+ }
+]

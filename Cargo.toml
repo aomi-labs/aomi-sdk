@@ -13,9 +13,15 @@ members = [
     # builder pins the git revision instead (8 is not on crates.io yet).
     "examples/evm-lend/packages/evm-lend",
     "examples/solana-stake/packages/solana-stake",
+    # Portfolio reader spike: three readers and the harness that plays the backend.
+    "examples/portfolio/packages/erc4626",
+    "examples/portfolio/packages/uniswap-v2",
+    "examples/portfolio/packages/aave-v3",
+    "examples/portfolio/harness",
     "idl",
     "sandbox",
     "sandbox/tests/guests/abuse",
+    "sandbox/tests/guests/svm-reader",
     "spec",
     "build-core",
     "openapi",

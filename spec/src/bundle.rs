@@ -1,4 +1,4 @@
-//! The release bundle: a plain tar of the members a package's `aomi.toml`
+//! The release bundle: a plain tar of the members a package's `aomi.yaml`
 //! declares, in one canonical form, so its sha256 is the release digest.
 
 use std::collections::BTreeMap;
@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::contracts::{DESCRIPTOR, Descriptor};
-use crate::manifest::{COMPONENT, MANIFEST};
+use crate::contracts::{DESCRIPTOR, Descriptor, TokenRegistry};
+use crate::manifest::{COMPONENT, MANIFEST, MIGRATE, OLD_MANIFEST};
 use crate::provenance::{BuiltBy, PROVENANCE, Provenance};
 use crate::{PackageManifest, RejectionCode, ReleaseRejection, check_path};
 
@@ -60,7 +60,7 @@ pub struct Release {
     pub tools: Vec<Tool>,
     pub envelope_hash: String,
     pub envelope: Envelope,
-    /// `aomi.toml` as JSON.
+    /// The manifest's sections as JSON (see `PackageManifest::json`).
     pub manifest: Value,
     /// `guards.json`, checked against the catalogue; stored on the release
     /// row for the runtime and the Commit Service.
@@ -81,6 +81,12 @@ impl Release {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Metadata {
     pub version: u32,
+    /// Checked exports, absent for releases before reader indexing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<Vec<(String, Option<String>)>>,
+    /// Imported reader release digests, keyed by local contract label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reader_pins: BTreeMap<String, String>,
     pub skills: BTreeMap<String, String>,
     pub descriptor: Option<Descriptor>,
 }
@@ -107,6 +113,12 @@ pub struct Tool {
     pub schema: Value,
     pub audience: ToolAudience,
     pub continuation: bool,
+    /// The tool's `WRITES`: `None` is unclassified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes: Option<bool>,
+    /// The tool's `ICON`: a bundle path; the package icon when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl Tool {
@@ -123,6 +135,8 @@ impl Tool {
                 WitAudience::Direct => ToolAudience::Direct,
             },
             continuation: def.continuation,
+            writes: def.writes,
+            icon: def.icon.clone(),
         };
         if let Some(reason) = tool_schema_provider_error(&tool.parameters()) {
             return Err(ReleaseRejection::new(
@@ -185,7 +199,7 @@ pub struct CheckedRelease {
 }
 
 impl Bundle {
-    /// Packs the members `folder/aomi.toml` declares; every other file in the
+    /// Packs the members `folder/aomi.yaml` declares; every other file in the
     /// folder is left out. The component comes from `wasm` when given (a
     /// build output), else from `folder/package.wasm`; a folder with neither
     /// packs a text-only package. `descriptor.json` is compiled here, and
@@ -213,6 +227,12 @@ impl Bundle {
             }
             std::fs::read(&file).map_err(failed)
         };
+        if !folder.join(MANIFEST).exists() && folder.join(OLD_MANIFEST).exists() {
+            return Err(ReleaseRejection::new(
+                RejectionCode::ManifestInvalid,
+                MIGRATE,
+            ));
+        }
         let toml = read(MANIFEST)?;
         let manifest = PackageManifest::parse(manifest_text(&toml)?)?;
         manifest.new_release()?;
@@ -257,6 +277,12 @@ impl Bundle {
             return Err(too_large(bytes.len()));
         }
         let members = read_tar(&bytes, false)?;
+        if !members.contains_key(MANIFEST) && members.contains_key(OLD_MANIFEST) {
+            return Err(ReleaseRejection::new(
+                RejectionCode::ManifestInvalid,
+                MIGRATE,
+            ));
+        }
         let toml = members
             .get(MANIFEST)
             .ok_or_else(|| bundle_invalid(format!("no {MANIFEST}")))?;
@@ -344,9 +370,33 @@ impl Bundle {
         });
         Metadata {
             version: Metadata::VERSION,
+            readers: None,
+            reader_pins: BTreeMap::new(),
             skills: skills.collect(),
             descriptor: self.descriptor.clone(),
         }
+    }
+
+    /// Its tokens against `registry`, the live verified release of
+    /// [`TOKEN_REGISTRY`]: a token it defines at a listed address must refer
+    /// to it, and each reference is a listed token. The registry's own
+    /// release is not held against itself, and an empty registry (a local
+    /// check given no list) holds nothing.
+    pub fn check_tokens(
+        &self,
+        publisher: &str,
+        registry: &TokenRegistry,
+    ) -> Result<(), ReleaseRejection> {
+        if registry.is_empty() || self.id(publisher) == crate::contracts::TOKEN_REGISTRY {
+            return Ok(());
+        }
+        self.manifest.check_tokens(&registry.listed)?;
+        if let Some(descriptor) = &self.descriptor {
+            registry
+                .check_references(descriptor)
+                .map_err(|e| ReleaseRejection::new(RejectionCode::ManifestInvalid, e))?;
+        }
+        Ok(())
     }
 
     /// `publisher`'s package id for this bundle, `<publisher>/<name>`.
@@ -474,13 +524,16 @@ impl Bundle {
     /// `publisher`'s package with the loaded module. A text-only package
     /// has no tools. A manifest without `version`, or naming `engine` by an
     /// old key, is refused: only a stored release reads that way
-    /// ([`Bundle::open`]).
+    /// ([`Bundle::open`]). Its tokens are held against `tokens`
+    /// ([`Bundle::check_tokens`]).
     pub async fn check(
         &self,
         sandbox: &Sandbox,
         publisher: &str,
+        tokens: &TokenRegistry,
     ) -> Result<CheckedRelease, ReleaseRejection> {
         self.manifest.new_release()?;
+        self.check_tokens(publisher, tokens)?;
         let component = self.wasm();
         let imports = match component {
             Some(wasm) => crate::version::interfaces(wasm)?,
@@ -494,7 +547,7 @@ impl Bundle {
             ))
         })?;
         provenance.matches(component)?;
-        let (contract, tools, module) = match component {
+        let (contract, tools, readers, module) = match component {
             Some(wasm) => {
                 let marked = self.compiled_descriptor(wasm)?;
                 let module = self.load(sandbox, wasm, publisher).await?;
@@ -508,18 +561,32 @@ impl Bundle {
                 if !marked && self.descriptor.is_some() && !tools.is_empty() {
                     return Err(stale_descriptor());
                 }
-                (manifest.contract, tools, Some(module))
+                let readers: Vec<(String, Option<String>)> = (manifest.readers.iter())
+                    .map(|r| (r.name.clone(), r.part.clone()))
+                    .collect();
+                (manifest.contract, tools, readers, Some(module))
             }
-            None => (aomi_sandbox::WORLD, Vec::new(), None),
+            None => (aomi_sandbox::WORLD, Vec::new(), Vec::new(), None),
         };
-        if let Some(name) = (self.manifest.config.tools.keys())
-            .find(|name| !tools.iter().any(|tool: &Tool| &tool.name == *name))
-        {
-            return Err(ReleaseRejection::new(
-                RejectionCode::ToolsInvalid,
-                format!("[tools.{name}] names no tool the component describes"),
-            ));
+        self.manifest.check_readers(&readers)?;
+        // A tool's icon is a bundle member the manifest already declares
+        // (the package icon, an asset), checked as the package icon is.
+        for tool in &tools {
+            let Some(icon) = &tool.icon else { continue };
+            let bytes = self.members.get(icon).ok_or_else(|| {
+                ReleaseRejection::new(
+                    RejectionCode::ToolsInvalid,
+                    format!("tool {} ICON {icon} is not in the bundle", tool.name),
+                )
+            })?;
+            crate::icon::check_icon(icon, bytes).map_err(|e| {
+                ReleaseRejection::new(
+                    RejectionCode::ToolsInvalid,
+                    format!("tool {} ICON {icon}: {e}", tool.name),
+                )
+            })?;
         }
+        let stored = self.release_manifest(&tools);
         let guards = self.guards(publisher)?;
         let envelope = self.bound_envelope(guards.as_ref());
         let release = Release {
@@ -535,11 +602,30 @@ impl Bundle {
             tools,
             envelope_hash: envelope.hash(),
             envelope,
-            manifest: self.manifest.json.clone(),
+            manifest: stored,
             guards,
-            metadata: self.metadata(),
+            metadata: Metadata {
+                readers: Some(readers),
+                ..self.metadata()
+            },
         };
         Ok(CheckedRelease { release, module })
+    }
+
+    /// Reconstructs the manifest persisted alongside the checked tool definitions.
+    pub fn release_manifest(&self, tools: &[Tool]) -> Value {
+        // The release row's manifest carries each tool's class and icon
+        // where the stored readers look (`tools.<name>.writes`, `.icon`).
+        let mut stored = self.manifest.json.clone();
+        for tool in tools {
+            if let Some(writes) = tool.writes {
+                stored["tools"][&tool.name]["writes"] = json!(writes);
+            }
+            if let Some(icon) = &tool.icon {
+                stored["tools"][&tool.name]["icon"] = json!(icon);
+            }
+        }
+        stored
     }
 
     /// A component built with `aomi_sdk::contracts!()` carries the sha256 of
@@ -761,15 +847,17 @@ mod tests {
             schema: schema.to_owned(),
             audience: WitAudience::Model,
             continuation: false,
+            writes: None,
+            icon: None,
         }
     }
 
-    /// The Aave fixture with `toml` for its manifest, its members as a
+    /// The Aave fixture with `yaml` for its manifest, its members as a
     /// stored bundle has them: `descriptor.json` compiled, nothing checked.
-    fn stored_aave(toml: &str, files: &[(&str, &str)]) -> Bundle {
+    fn stored_aave(yaml: &str, files: &[(&str, &str)]) -> Bundle {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
-        let manifest = PackageManifest::parse(toml).unwrap();
-        let mut members = BTreeMap::from([(MANIFEST.to_owned(), toml.as_bytes().to_vec())]);
+        let manifest = PackageManifest::parse(yaml).unwrap();
+        let mut members = BTreeMap::from([(MANIFEST.to_owned(), yaml.as_bytes().to_vec())]);
         for path in manifest.members() {
             let file = files.iter().find(|(name, _)| *name == path);
             if let Some((_, text)) = file {
@@ -790,15 +878,15 @@ mod tests {
     #[test]
     fn verify_is_checked_at_build_not_open() {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
-        let toml = std::fs::read_to_string(folder.join("aomi.toml"))
+        let yaml = std::fs::read_to_string(folder.join("aomi.yaml"))
             .unwrap()
             .replace(
-                "approval_spender = true\n",
-                "approval_spender = true\nverify = \"builtin/evm/uniswap\"\n",
+                "    spender: true\n",
+                "    spender: true\n    guard: uniswap\n",
             );
-        let mixed = toml.replace("engine = ", "guards = \"guards.json\"\nengine = ");
+        let mixed = yaml.replace("  engine: ", "  guards: guards.json\n  engine: ");
         let file = [("guards.json", r#"{"evaluators": [{"id": "evm/aave"}]}"#)];
-        for bundle in [stored_aave(&toml, &[]), stored_aave(&mixed, &file)] {
+        for bundle in [stored_aave(&yaml, &[]), stored_aave(&mixed, &file)] {
             let refused = bundle.guards("aomi").err().unwrap().message;
             assert!(refused.starts_with("verify does not check "), "{refused}");
         }
@@ -809,10 +897,10 @@ mod tests {
     #[test]
     fn guards_json_keeps_the_contracts_writes_beside_its_evaluators() {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
-        let toml = std::fs::read_to_string(folder.join("aomi.toml")).unwrap();
-        let mixed = toml.replace("engine = ", "guards = \"guards.json\"\nengine = ");
+        let yaml = std::fs::read_to_string(folder.join("aomi.yaml")).unwrap();
+        let mixed = yaml.replace("  engine: ", "  guards: guards.json\n  engine: ");
         let file = [("guards.json", r#"{"evaluators": [{"id": "svm/jupiter"}]}"#)];
-        let alone = stored_aave(&toml, &[]).guards("aomi").unwrap().unwrap();
+        let alone = stored_aave(&yaml, &[]).guards("aomi").unwrap().unwrap();
         let both = stored_aave(&mixed, &file).guards("aomi").unwrap().unwrap();
         assert!(!alone.writes.is_empty());
         assert_eq!(both.evaluators[0].id, "svm/jupiter");
@@ -830,14 +918,16 @@ mod tests {
         let mut members = Bundle::pack(folder, None, &EvaluatorIds, &BuiltBy::spec())
             .unwrap()
             .members;
-        let toml = String::from_utf8(members[MANIFEST].clone()).unwrap()
-            + "\n[contracts.spare]\naddress = { base = \"0x4444444444444444444444444444444444444444\" }\n";
+        let yaml = String::from_utf8(members[MANIFEST].clone()).unwrap().replace(
+            "contracts:\n",
+            "contracts:\n  spare:\n    addresses: { base: \"0x4444444444444444444444444444444444444444\" }\n",
+        );
         for key in ["guards", "icon"] {
-            let toml = toml.replace(
-                "engine = ",
-                &format!("{key} = \"abi/spare.json\"\nengine = "),
+            let yaml = yaml.replace(
+                "  engine: ",
+                &format!("  {key}: abi/spare.json\n  engine: "),
             );
-            members.insert(MANIFEST.to_owned(), toml.into_bytes());
+            members.insert(MANIFEST.to_owned(), yaml.into_bytes());
             let refused = Bundle::open(encode(&members).unwrap(), &EvaluatorIds)
                 .err()
                 .unwrap();
@@ -881,6 +971,23 @@ mod tests {
         assert_eq!(metadata.skills.len(), bundle.manifest().skills.len());
     }
 
+    #[test]
+    fn release_projection_includes_only_described_tool_fields() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave");
+        let bundle =
+            Bundle::pack(Path::new(folder), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+        let mut tool = Tool::new(&def(r#"{"type":"object","properties":{}}"#)).unwrap();
+        tool.writes = Some(false);
+        tool.icon = Some("icon.svg".into());
+        let stored = bundle.release_manifest(&[tool]);
+        assert_eq!(
+            stored["tools"]["swap"],
+            json!({"writes":false,"icon":"icon.svg"})
+        );
+        assert_eq!(bundle.release_manifest(&[]), bundle.manifest().json);
+        assert_eq!(PackageManifest::stored(&stored).unwrap().json, stored);
+    }
+
     /// Publish checks the schema the provider sees: the host's arguments
     /// beside the guest's own.
     #[test]
@@ -916,14 +1023,14 @@ mod tests {
         ))
     }
 
-    /// The hello-reader members with `version` and `engine` replaced by
-    /// `keys`, and `provenance.json` when given.
+    /// The hello-reader members with the `version` and `engine` lines
+    /// replaced by `keys`, and `provenance.json` when given.
     fn hello_members(keys: &str, provenance: Option<&[u8]>) -> BTreeMap<String, Vec<u8>> {
-        let toml = std::fs::read_to_string(fixtures().join("hello_reader.aomi.toml"))
+        let yaml = std::fs::read_to_string(fixtures().join("hello_reader.aomi.yaml"))
             .unwrap()
-            .replace("version = \"1.0.0\"\nengine = \"^1.0\"", keys);
+            .replace("  version: 1.0.0\n  engine: ^2.0\n", keys);
         let mut members = BTreeMap::from([
-            (MANIFEST.to_owned(), toml.into_bytes()),
+            (MANIFEST.to_owned(), yaml.into_bytes()),
             (
                 "icon.svg".to_owned(),
                 std::fs::read(fixtures().join("icon.svg")).unwrap(),
@@ -939,12 +1046,6 @@ mod tests {
         members
     }
 
-    /// Canonical hello-reader bundle as stored before versioning: `keys`
-    /// for its version and engine, no `provenance.json`.
-    fn hello_with_world(keys: &str) -> Vec<u8> {
-        encode(&hello_members(keys, None)).unwrap()
-    }
-
     /// The members of `bytes` written into a fresh folder.
     fn unpacked(bytes: &[u8]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -956,145 +1057,86 @@ mod tests {
         dir
     }
 
-    /// F2 blocker 1 and versioning: a release published before versioning
-    /// (`world = 1`, or `contract = 1` from before SDK 8) reloads from its
-    /// row and its immutable bundle (a cold bind, or promoting it back),
-    /// with the same digest and row JSON, no provenance, and its component
-    /// loads with its tools.
-    #[tokio::test]
-    async fn an_old_release_reloads_and_rolls_back() {
-        for (keys, key) in [("contract = 1", "contract"), ("world = 1", "world")] {
-            let bytes = hello_with_world(keys);
-            let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
-            assert_eq!(bundle.digest(), sha256(&bytes));
-            assert_eq!(bundle.bytes(), bytes.as_slice());
-            assert_eq!(bundle.provenance(), None);
-            let manifest = bundle.manifest();
-            assert_eq!(manifest.old_engine_key, Some(key));
-            assert_eq!(manifest.engine_text, "^1.0");
-            assert_eq!(manifest.version, None);
-            assert_eq!(manifest.json["package"][key], json!(1));
-            assert!(manifest.json["package"].get("engine").is_none());
-
-            // The runtime reads the row, then loads the component by digest.
-            let row = PackageManifest::stored(&manifest.json).unwrap();
-            assert_eq!(row.json, manifest.json);
-            assert_eq!(
-                (row.engine_text.as_str(), row.old_engine_key),
-                ("^1.0", Some(key))
-            );
-            assert_eq!(crate::version::check_stored(None, 1, &[]), Ok(()));
-            let sandbox = Sandbox::new().unwrap();
-            let name = row.config.package.name.clone();
-            let module = PackageModule::new(&sandbox, bundle.wasm().unwrap(), row.config, name)
-                .await
-                .unwrap();
-            assert!(!module.manifest().tools.is_empty());
-            // Re-storing the same bytes (a lost blob put back) still opens,
-            // and gains no provenance.
-            let again = Bundle::from_tar(&bytes, &EvaluatorIds).unwrap();
-            assert_eq!(again.digest(), bundle.digest());
-            assert_eq!(again.provenance(), None);
-        }
-    }
-
-    /// Nothing new is written with an old key or without a version:
-    /// packing and the release check (publish) refuse it.
-    #[tokio::test]
-    async fn a_new_release_says_version_and_engine() {
-        let world = "[package] world is the name before SDK 8 versioning; write engine = \"^1.0\" and a version";
-        let contract =
-            "[package] contract is the name before SDK 8; write engine = \"^1.0\" and a version";
-        let missing = "[package] version is required: write version = \"1.0.0\"";
-        for (keys, code, message) in [
-            ("contract = 1", RejectionCode::ManifestInvalid, contract),
-            (
-                "version = \"1.0.0\"\ncontract = 1",
-                RejectionCode::ManifestInvalid,
-                contract,
-            ),
-            ("world = 1", RejectionCode::ManifestInvalid, world),
-            (
-                "version = \"1.0.0\"\nworld = 1",
-                RejectionCode::ManifestInvalid,
-                world,
-            ),
-            (
-                "world = 1\ncontract = 1",
-                RejectionCode::ManifestInvalid,
-                world,
-            ),
-            ("engine = \"^1.0\"", RejectionCode::VersionInvalid, missing),
-        ] {
-            let bytes = hello_with_world(keys);
-            let bundle = Bundle::open(bytes.clone(), &EvaluatorIds).unwrap();
-            let refused = bundle
-                .check(&Sandbox::new().unwrap(), "local")
-                .await
-                .err()
-                .unwrap();
-            assert_eq!(
-                (refused.code, refused.message.as_str()),
-                (code, message),
-                "{keys}"
-            );
-
-            let dir = unpacked(&bytes);
-            let refused = Bundle::pack(dir.path(), None, &EvaluatorIds, &BuiltBy::spec())
-                .err()
-                .unwrap();
-            assert_eq!(
-                (refused.code, refused.message.as_str()),
-                (code, message),
-                "{keys}"
-            );
-        }
+    /// One cut: a bundle or folder with only a 1.x `aomi.toml` is refused,
+    /// naming the converter; a manifest without `version` is refused.
+    #[test]
+    fn a_1x_manifest_is_refused_naming_the_converter() {
+        let mut members = hello_members("  version: 1.0.0\n  engine: ^2.0\n", None);
+        let yaml = members.remove(MANIFEST).unwrap();
+        members.insert("aomi.toml".into(), yaml);
+        let refused = Bundle::open(encode(&members).unwrap(), &EvaluatorIds)
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, RejectionCode::ManifestInvalid);
+        assert!(
+            refused.message.contains("aomi-build-core migrate"),
+            "{}",
+            refused.message
+        );
+        let dir = unpacked(&encode(&members).unwrap());
+        let refused = Bundle::pack(dir.path(), None, &EvaluatorIds, &BuiltBy::spec())
+            .err()
+            .unwrap();
+        assert!(
+            refused.message.contains("aomi-build-core migrate"),
+            "{}",
+            refused.message
+        );
+        let refused = PackageManifest::parse(
+            &String::from_utf8(hello_members("  engine: ^2.0\n", None)[MANIFEST].clone()).unwrap(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            refused.message,
+            "aomi.yaml: package: missing field `version`"
+        );
     }
 
     /// What `[package]` reads: the refusals of VERSIONING.md §7.
     #[test]
     fn version_and_engine_are_read_with_their_own_refusals() {
         let refused = |keys: &str| {
-            let toml = String::from_utf8(hello_members(keys, None)[MANIFEST].clone()).unwrap();
-            let refused = PackageManifest::parse(&toml).err().unwrap();
+            let yaml = String::from_utf8(hello_members(keys, None)[MANIFEST].clone()).unwrap();
+            let refused = PackageManifest::parse(&yaml).err().unwrap();
             (refused.code, refused.message)
         };
         let ok = |keys: &str| {
-            let toml = String::from_utf8(hello_members(keys, None)[MANIFEST].clone()).unwrap();
-            PackageManifest::parse(&toml).unwrap()
+            let yaml = String::from_utf8(hello_members(keys, None)[MANIFEST].clone()).unwrap();
+            PackageManifest::parse(&yaml).unwrap()
         };
-        let beta = ok("version = \"1.4.0-beta.1\"\nengine = \"^1.0\"");
+        let beta = ok("  version: 1.4.0-beta.1\n  engine: ^2.0\n");
         assert_eq!(
             beta.version,
             Some(semver::Version::parse("1.4.0-beta.1").unwrap())
         );
         assert_eq!(beta.old_engine_key, None);
-        let bare = ok("version = \" 2.0.0 \"\nengine = \"1.0\"");
-        assert_eq!(bare.engine, semver::VersionReq::parse("^1.0").unwrap());
-        assert_eq!(bare.engine_text, "1.0");
+        let bare = ok("  version: \" 2.0.0 \"\n  engine: \"2.0\"\n");
+        assert_eq!(bare.engine, semver::VersionReq::parse("^2.0").unwrap());
+        assert_eq!(bare.engine_text, "2.0");
         assert_eq!(
-            refused("version = \"1.4\"\nengine = \"^1.0\""),
+            refused("  version: \"1.4\"\n  engine: ^2.0\n"),
             (
                 RejectionCode::VersionInvalid,
                 "[package] version \"1.4\" is not a semver version such as \"1.4.0\"".into()
             )
         );
         assert_eq!(
-            refused("version = \"1.4.0+abc\"\nengine = \"^1.0\""),
+            refused("  version: 1.4.0+abc\n  engine: ^2.0\n"),
             (
                 RejectionCode::VersionInvalid,
                 "[package] version \"1.4.0+abc\": build metadata (+…) is not allowed".into()
             )
         );
         assert_eq!(
-            refused("version = \"1.0.0\""),
+            refused("  version: 1.0.0\n"),
             (
-                RejectionCode::EngineInvalid,
-                "[package] engine is required: write engine = \"^1.0\"".into()
+                RejectionCode::ManifestInvalid,
+                "aomi.yaml: package: missing field `engine`".into()
             )
         );
         assert_eq!(
-            refused("version = \"1.0.0\"\nengine = \"latest\""),
+            refused("  version: 1.0.0\n  engine: latest\n"),
             (
                 RejectionCode::EngineInvalid,
                 "[package] engine \"latest\" is not a version range such as \"^1.0\"".into()
@@ -1102,12 +1144,10 @@ mod tests {
         );
         for key in ["world", "contract"] {
             assert_eq!(
-                refused(&format!(
-                    "version = \"1.0.0\"\nengine = \"^1.0\"\n{key} = 1"
-                )),
+                refused(&format!("  version: 1.0.0\n  engine: ^2.0\n  {key}: 1\n")),
                 (
                     RejectionCode::ManifestInvalid,
-                    format!("[package] engine replaces {key}; write engine only")
+                    format!("aomi.yaml: package.{key}: unknown key")
                 )
             );
         }
@@ -1117,11 +1157,7 @@ mod tests {
     /// every pack, naming what the component imports.
     #[test]
     fn packing_writes_provenance() {
-        let bytes = encode(&hello_members(
-            "version = \"1.0.0\"\nengine = \"^1.0\"",
-            None,
-        ))
-        .unwrap();
+        let bytes = encode(&hello_members("  version: 1.0.0\n  engine: ^2.0\n", None)).unwrap();
         let dir = unpacked(&bytes);
         let built_by = BuiltBy {
             build_core: "8.0.0".into(),
@@ -1139,32 +1175,26 @@ mod tests {
                 bundle_format: crate::BUNDLE_FORMAT,
                 build_core: "8.0.0".into(),
                 build_core_rev: Some("abc123".into()),
-                // The fixture predates the SDK mark.
-                sdk: None,
-                interfaces: vec!["aomi:package/types@1.0.0".into()],
+                sdk: Some("8.2.0".into()),
+                interfaces: vec![
+                    "aomi:package/trace@2.0.0".into(),
+                    "aomi:package/types@2.0.0".into(),
+                ],
             }
         );
         let member = first.member(PROVENANCE).unwrap();
         assert_eq!(
             std::str::from_utf8(member).unwrap(),
-            r#"{"build_core":"8.0.0","build_core_rev":"abc123","bundle_format":1,"interfaces":["aomi:package/types@1.0.0"]}"#
+            r#"{"build_core":"8.0.0","build_core_rev":"abc123","bundle_format":1,"interfaces":["aomi:package/trace@2.0.0","aomi:package/types@2.0.0"],"sdk":"8.2.0"}"#
         );
 
         // An engine the component's imports fall outside is refused at pack.
-        let narrow = encode(&hello_members(
-            "version = \"1.0.0\"\nengine = \"^1.1\"",
-            None,
-        ))
-        .unwrap();
+        let narrow = encode(&hello_members("  version: 1.0.0\n  engine: ^2.1\n", None)).unwrap();
         let refused = Bundle::pack(unpacked(&narrow).path(), None, &EvaluatorIds, &built_by)
             .err()
             .unwrap();
         assert_eq!(refused.code, RejectionCode::EngineMismatch);
-        let next = encode(&hello_members(
-            "version = \"1.0.0\"\nengine = \"^2.0\"",
-            None,
-        ))
-        .unwrap();
+        let next = encode(&hello_members("  version: 1.0.0\n  engine: ^3.0\n", None)).unwrap();
         let refused = Bundle::pack(unpacked(&next).path(), None, &EvaluatorIds, &built_by)
             .err()
             .unwrap();
@@ -1175,7 +1205,7 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^2.0: this host serves aomi:package 1.1.0"
+                "engine ^3.0: this host serves aomi:package 2.0.0"
             )
         );
     }
@@ -1183,30 +1213,36 @@ mod tests {
     /// Publish holds `provenance.json` to the component it ships with.
     #[tokio::test]
     async fn the_release_check_holds_provenance_to_the_component() {
-        let keys = "version = \"1.4.0\"\nengine = \"^1.0\"";
+        let keys = "  version: 1.4.0\n  engine: ^2.0\n";
         let sandbox = Sandbox::new().unwrap();
         let check = |provenance: Option<Vec<u8>>| {
             let bytes = encode(&hello_members(keys, provenance.as_deref())).unwrap();
             let sandbox = &sandbox;
             async move {
                 let bundle = Bundle::open(bytes, &EvaluatorIds)?;
-                bundle.check(sandbox, "local").await.map(|c| c.release)
+                bundle
+                    .check(sandbox, "local", &TokenRegistry::default())
+                    .await
+                    .map(|c| c.release)
             }
         };
         let good = Provenance {
             bundle_format: 1,
             build_core: "8.0.0".into(),
             build_core_rev: None,
-            sdk: None,
-            interfaces: vec!["aomi:package/types@1.0.0".into()],
+            sdk: Some("8.2.0".into()),
+            interfaces: vec![
+                "aomi:package/trace@2.0.0".into(),
+                "aomi:package/types@2.0.0".into(),
+            ],
         };
         let release = check(Some(good.bytes())).await.unwrap();
         assert_eq!(
             (release.version.as_str(), release.engine.as_str()),
-            ("1.4.0", "^1.0")
+            ("1.4.0", "^2.0")
         );
         assert_eq!(release.provenance, good);
-        assert_eq!(release.contract, 1);
+        assert_eq!(release.contract, 2);
 
         let refused = check(None).await.err().unwrap();
         assert_eq!(
@@ -1218,8 +1254,8 @@ mod tests {
         );
         let claims = Provenance {
             interfaces: vec![
-                "aomi:package/chain@1.0.0".into(),
-                "aomi:package/types@1.0.0".into(),
+                "aomi:package/chain@2.0.0".into(),
+                "aomi:package/types@2.0.0".into(),
             ],
             ..good.clone()
         };
@@ -1228,17 +1264,17 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::ProvenanceInvalid,
-                "provenance.json lists aomi:package/chain@1.0.0, aomi:package/types@1.0.0; the component imports aomi:package/types@1.0.0"
+                "provenance.json lists aomi:package/chain@2.0.0, aomi:package/types@2.0.0; the component imports aomi:package/trace@2.0.0, aomi:package/types@2.0.0"
             )
         );
         let sdk = Provenance {
-            sdk: Some("8.0.0".into()),
+            sdk: None,
             ..good.clone()
         };
         let refused = check(Some(sdk.bytes())).await.err().unwrap();
         assert_eq!(
             refused.message,
-            "provenance.json lists SDK 8.0.0; the component carries no SDK version"
+            "provenance.json lists no SDK version; the component carries SDK 8.2.0"
         );
         // Not canonical, or not the struct: refused when opened.
         let pretty = serde_json::to_vec_pretty(&good).unwrap();
