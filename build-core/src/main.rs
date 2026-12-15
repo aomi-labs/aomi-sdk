@@ -44,6 +44,9 @@ enum Command {
         /// The built component, in place of the folder's `package.wasm`.
         #[arg(long)]
         wasm: Option<PathBuf>,
+        /// Packed aomi/tokens bundle for checking token definitions and references.
+        #[arg(long)]
+        registry: Option<PathBuf>,
     },
     /// Run every fixture case (`fixtures/<case>.json`) of a package folder
     /// on its component in the sandbox, against the recorded HTTP, chain
@@ -189,7 +192,11 @@ impl From<ReleaseRejection> for Refusal {
 impl Command {
     async fn run(self) -> Result<Value, Refusal> {
         match self {
-            Self::Check { path, wasm } => {
+            Self::Check {
+                path,
+                wasm,
+                registry,
+            } => {
                 let bundle = if path.is_dir() {
                     Bundle::pack(&path, wasm.as_deref(), &EvaluatorIds, &built_by())?
                 } else {
@@ -213,9 +220,11 @@ impl Command {
                     ));
                 }
                 let sandbox = Sandbox::new().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
-                let checked = bundle
-                    .check(&sandbox, "local", &aomi_spec::TokenRegistry::default())
-                    .await?;
+                let tokens = match registry {
+                    Some(path) => token_registry(&path)?,
+                    None => aomi_spec::TokenRegistry::default(),
+                };
+                let checked = bundle.check(&sandbox, "local", &tokens).await?;
                 if path.is_dir() {
                     let json = serde_json::to_vec(&checked.release)
                         .map_err(|e| Refusal::new("io", e.to_string()))?;
@@ -380,6 +389,20 @@ fn prepare(folder: &Path, json: &[u8]) -> Result<(), Refusal> {
         let _ = std::fs::remove_file(&fresh);
         Refusal::io(&prepared, e)
     })
+}
+
+fn token_registry(path: &Path) -> Result<aomi_spec::TokenRegistry, Refusal> {
+    let bundle = Bundle::from_tar(&read(path)?, &EvaluatorIds)?;
+    let invalid = || Refusal::new("manifest_invalid", "expected a nonempty tokens package");
+    if bundle.manifest().config.package.name != "tokens" {
+        return Err(invalid());
+    }
+    let tokens = aomi_spec::TokenRegistry::of(bundle.descriptor().ok_or_else(invalid)?)
+        .map_err(|error| Refusal::new("manifest_invalid", error))?;
+    if tokens.is_empty() {
+        return Err(invalid());
+    }
+    Ok(tokens)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Refusal> {

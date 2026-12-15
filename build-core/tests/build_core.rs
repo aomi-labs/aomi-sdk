@@ -1455,3 +1455,50 @@ fn a_1x_project_root_is_refused_and_migrates_with_its_packages() {
         "{refused}"
     );
 }
+
+#[test]
+fn check_enforces_a_supplied_token_registry() {
+    let registry = folder(
+        r#"package:
+  name: tokens
+  display_name: Test Tokens
+  description: Test token registry
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+contracts:
+  usdc:
+    addresses: { base: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" }
+tokens:
+  usdc: { symbol: USDC, name: USD Coin, decimals: 6, icon: icon.svg }
+"#,
+    );
+    let tar = registry.path().join("registry.tar");
+    let (result, ok) = core(&["pack", path(registry.path()), "--out", path(&tar)]);
+    assert!(ok, "{result}");
+    for (address, expected) in [
+        ("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", true),
+        ("0x1111111111111111111111111111111111111111", false),
+    ] {
+        let guest = folder(&format!(
+            r#"package:
+  name: consumer
+  display_name: Test Consumer
+  description: Test token consumer
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+contracts:
+  usdc:
+    addresses: {{ base: "{address}" }}
+tokens:
+  usdc: aomi/tokens
+"#
+        ));
+        let (result, ok) = core(&["check", path(guest.path()), "--registry", path(&tar)]);
+        assert_eq!(ok, expected, "{result}");
+        if !expected {
+            assert!(result.to_string().contains(address), "{result}");
+        }
+    }
+}
