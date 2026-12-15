@@ -419,8 +419,24 @@ fn legacy_encoders_reject_empty_tags_cycles_and_oversized_arrays() {
     .unwrap();
     assert!(aomi_idl::encode_instruction(&idl, "go", &json!({"x":{}})).is_err());
     for ty in [
-        json!({"defined":"Loop"}),
         json!({"defined":"Padded"}),
+        json!({"kind":"struct","fields":[],"serialization":"bytemuck"}),
+        json!({"kind":"struct","fields":[],"repr":{"kind":"c"}}),
+    ] {
+        assert!(aomi_idl::encode_value(&idl, &mut vec![], &ty, &json!({}), "x").is_err());
+    }
+    assert!(
+        aomi_idl::encode_value(
+            &idl,
+            &mut vec![],
+            &json!({"kind":"struct","fields":[]}),
+            &json!({}),
+            "x"
+        )
+        .is_ok()
+    );
+    for ty in [
+        json!({"defined":"Loop"}),
         json!({"array":["u8",4294967296u64]}),
     ] {
         assert!(aomi_idl::encode_value(&idl, &mut vec![], &ty, &json!([]), "x").is_err());
@@ -488,4 +504,16 @@ fn native_struct_fields_keep_bincode_framing() {
     assert_eq!(s.encode_instruction("go", &args, &[]).unwrap(), raw);
     assert_eq!(s.decode_instruction(&[], &raw).args, Some(args));
     assert_eq!(s.decode_instruction(&[], &raw[..14]).status, Partial);
+}
+
+#[test]
+fn empty_native_struct_requires_an_object() {
+    let idl = Idl::from_value(json!({"name":"n","version":"1","framework":"native","instructions":[
+        {"name":"go","native_discriminator":[1],"args":[{"name":"terms","type":{"kind":"struct","fields":[]}}]}
+    ]})).unwrap();
+    assert_eq!(
+        aomi_idl::encode_instruction(&idl, "go", &json!({"terms":{}})).unwrap(),
+        [1]
+    );
+    assert!(aomi_idl::encode_instruction(&idl, "go", &json!({"terms":7})).is_err());
 }

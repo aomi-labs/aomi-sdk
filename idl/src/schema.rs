@@ -489,6 +489,11 @@ pub(crate) fn validate_fields(
             return Err(SchemaError::InvalidLayout("layout expansion limit".into()));
         }
         *budget -= 1;
+        if !crate::types::supported_layout(node) {
+            return Err(SchemaError::InvalidLayout(
+                "unsupported serialization".into(),
+            ));
+        }
         if let Some(ty) = node.as_str() {
             return match ty {
                 "u8" | "u16" | "u32" | "u64" | "u128" | "i8" | "i16" | "i32" | "i64" | "i128"
@@ -558,8 +563,7 @@ pub(crate) fn validate_fields(
             if m.next().is_some() {
                 return Err(SchemaError::InvalidLayout(format!("duplicate type {name}")));
             }
-            if def.get("serialization").is_some_and(|s| s != "borsh") || def["repr"]["kind"] == "c"
-            {
+            if !crate::types::supported_layout(def) {
                 return Err(SchemaError::InvalidLayout(format!(
                     "unsupported serialization for {name}"
                 )));

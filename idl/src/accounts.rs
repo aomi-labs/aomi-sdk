@@ -22,10 +22,8 @@ pub const ACCOUNT_TYPE_ACCOUNT: u8 = 2;
 
 const TLV_START_OFFSET: usize = TOKEN_ACCOUNT_LEN + 1;
 const PROGRAM_DATA_VARIANT_TAG: u32 = 3;
-const MAX_METADATA_STRING_LEN: usize = 4096;
-const MAX_ADDITIONAL_METADATA: usize = 1024;
 
-const EXTENSION_NAMES: [&str; 28] = [
+const EXTENSION_NAMES: [&str; 29] = [
     "Uninitialized",
     "TransferFeeConfig",
     "TransferFeeAmount",
@@ -54,6 +52,7 @@ const EXTENSION_NAMES: [&str; 28] = [
     "ScaledUiAmount",
     "Pausable",
     "PausableAccount",
+    "PermissionedBurn",
 ];
 
 fn is_false(b: &bool) -> bool {
@@ -325,6 +324,14 @@ pub fn decode_token_extensions(data: &[u8], expect_account_type: u8) -> Vec<Deco
             out.push(malformed(None, "truncated TLV entry", &c.buf[start..]));
             break;
         };
+        // SPL Token-2022 ExtensionType::get_account_type. Future tags stay opaque.
+        if let Some(name) = EXTENSION_NAMES.get(usize::from(ext_type)) {
+            let account_only = matches!(ext_type, 2 | 5 | 7 | 8 | 11 | 13 | 15 | 17 | 27);
+            if account_only != (expect_account_type == ACCOUNT_TYPE_ACCOUNT) {
+                out.push(malformed(Some(name), "wrong account type", body));
+                continue;
+            }
+        }
         out.push(decode_extension(ext_type, body));
     }
     out
@@ -357,10 +364,21 @@ pub fn decode_anchor(idl: &Idl, owner_program_id: &str, data: &[u8]) -> Option<D
         return None;
     }
     let (disc, body) = data.split_at(8);
-    let matched = idl
+    let mut matches = idl
         .accounts
         .iter()
-        .find(|a| a.discriminator_bytes().as_slice() == disc)?;
+        .filter(|a| a.discriminator_bytes().as_slice() == disc);
+    let matched = matches.next()?;
+    if matches.next().is_some()
+        || idl
+            .accounts
+            .iter()
+            .filter(|a| a.name == matched.name)
+            .count()
+            != 1
+    {
+        return None;
+    }
     Some(DecodedAccount::Anchor {
         program_id: owner_program_id.to_owned(),
         type_name: matched.name.clone(),
@@ -382,9 +400,7 @@ fn decode_extension(ext_type: u16, body: &[u8]) -> DecodedExtension {
         n => DecodedExtension::Other {
             name: EXTENSION_NAMES
                 .get(usize::from(n))
-                .copied()
-                .unwrap_or("Unknown")
-                .to_owned(),
+                .map_or_else(|| format!("Unknown({n})"), |name| (*name).to_owned()),
             body_base64: STANDARD.encode(body),
         },
     }
@@ -432,10 +448,11 @@ fn decode_token_metadata(body: &[u8]) -> Option<DecodedExtension> {
     let (update_authority, mint) = (c.nonzero_pubkey()?, c.pubkey()?);
     let (name, symbol, uri) = (c.string()?, c.string()?, c.string()?);
     let count = usize::try_from(c.u32()?).ok()?;
-    if count > MAX_ADDITIONAL_METADATA {
+    // The u16 TLV body bounds allocations. Each pair needs two u32 lengths.
+    if count > c.remaining() / 8 {
         return None;
     }
-    let mut additional_metadata = Vec::with_capacity(count.min(c.remaining() / 8));
+    let mut additional_metadata = Vec::with_capacity(count);
     for _ in 0..count {
         additional_metadata.push((c.string()?, c.string()?));
     }
@@ -514,9 +531,7 @@ impl<'a> Cursor<'a> {
     }
     fn string(&mut self) -> Option<String> {
         let len = usize::try_from(self.u32()?).ok()?;
-        (len <= MAX_METADATA_STRING_LEN)
-            .then(|| String::from_utf8(self.take(len)?.to_vec()).ok())
-            .flatten()
+        Some(std::str::from_utf8(self.take(len)?).ok()?.to_owned())
     }
 }
 
@@ -686,11 +701,36 @@ mod tests {
         ]
         .concat();
 
+        let long = "x".repeat(4097);
+        let large = [
+            &[0; 64][..],
+            &w(&long),
+            &w(""),
+            &w(""),
+            &1025u32.to_le_bytes(),
+            &vec![0; 1025 * 8],
+        ]
+        .concat();
+        assert!(
+            matches!(decode_token_metadata(&large), Some(DecodedExtension::TokenMetadata { name, additional_metadata, .. }) if name == long && additional_metadata.len() == 1025)
+        );
+        assert!(decode_token_metadata(&large[..large.len() - 1]).is_none());
+        for (kind, tag) in [(ACCOUNT_TYPE_MINT, 7), (ACCOUNT_TYPE_ACCOUNT, 9)] {
+            let frame = frame_tlv(
+                &[],
+                kind,
+                &[tlv(tag, &[]), tlv(98, &[1]), tlv(99, &[1])].concat(),
+            );
+            let extensions = decode_token_extensions(&frame, kind);
+            assert!(matches!(extensions[0], DecodedExtension::Malformed { .. }));
+            assert_ne!(extensions[1], extensions[2]);
+        }
+
         let clean_tlv = [
             tlv(1, &fee),
             tlv(18, &ptr),
             tlv(19, &meta),
-            tlv(7, &[]),
+            tlv(9, &[]),
             tlv(99, &[1]),
             vec![0; 6],
         ]
@@ -726,14 +766,14 @@ mod tests {
         assert_eq!(
             extensions[3],
             DecodedExtension::Other {
-                name: "ImmutableOwner".into(),
+                name: "NonTransferable".into(),
                 body_base64: String::new()
             }
         );
         assert_eq!(
             extensions[4],
             DecodedExtension::Other {
-                name: "Unknown".into(),
+                name: "Unknown(99)".into(),
                 body_base64: STANDARD.encode([1])
             }
         );
@@ -781,7 +821,7 @@ mod tests {
         }
 
         // Malformed known typed extension body emits named Malformed and continues walking.
-        let bad_typed = [tlv(1, &[1, 2, 3]), tlv(7, &[])].concat();
+        let bad_typed = [tlv(1, &[1, 2, 3]), tlv(9, &[])].concat();
         let decoded = decode_mint(
             TokenProgramVariant::SplToken2022,
             &frame_tlv(&mint_bytes(99, 6, 1), ACCOUNT_TYPE_MINT, &bad_typed),
@@ -806,7 +846,7 @@ mod tests {
         assert_eq!(
             extensions[1],
             DecodedExtension::Other {
-                name: "ImmutableOwner".into(),
+                name: "NonTransferable".into(),
                 body_base64: String::new()
             }
         );
@@ -834,6 +874,14 @@ mod tests {
         assert!(decode_anchor(&mk_idl(None), JUPITER_PID, &disc).is_none());
         let bound = mk_idl(Some(JUPITER_PID));
         assert!(decode_anchor(&bound, OTHER_PID, &disc).is_none());
+        let mut ambiguous = mk_idl(Some(JUPITER_PID));
+        ambiguous.accounts[1].discriminator = Some(disc);
+        assert!(decode_anchor(&ambiguous, JUPITER_PID, &disc).is_none());
+        ambiguous.accounts.reverse();
+        assert!(decode_anchor(&ambiguous, JUPITER_PID, &disc).is_none());
+        let mut duplicate = mk_idl(Some(JUPITER_PID));
+        duplicate.accounts[1].name = "Ledger".into();
+        assert!(decode_anchor(&duplicate, JUPITER_PID, &disc).is_none());
         assert!(
             matches!(decode_account(OTHER_PID, 0, &disc, Some(&bound)), DecodedAccount::Raw { owner, .. } if owner == OTHER_PID)
         );

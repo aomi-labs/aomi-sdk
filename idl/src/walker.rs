@@ -193,28 +193,14 @@ fn walk_account<'a>(
     Ok((value, cursor))
 }
 
-/// Resolve `accounts[*].type` to the structural definition. When the
-/// account-level `type` is empty or just a `defined` ref, fall back to
-/// `types[*]` whose `name` matches the account.
+/// Only an omitted layout can use the implicit same-name definition.
+/// Explicit references are resolved by the normal walker, including errors.
 fn effective_type_node<'a>(types: &'a [Value], node: &'a Value, account_name: &str) -> &'a Value {
-    // If node is already a struct/enum/primitive, use it as-is.
-    if node.get("kind").is_some() || node.is_string() {
-        return node;
+    if node.is_null() || node.as_object().is_some_and(|obj| obj.is_empty()) {
+        lookup_type(types, account_name).unwrap_or(node)
+    } else {
+        node
     }
-    // `{ defined: "Name" }` or `{ defined: { name: "Name" } }` → resolve.
-    if let Some(name) = defined_name(node)
-        && let Some(found) = lookup_type(types, name)
-    {
-        return found;
-    }
-    // Empty / unknown shape — try the implicit fallback: a same-named
-    // entry in `types[]` with `kind: struct`. Anchor sometimes emits the
-    // account entry with the `type` left empty and the real struct in
-    // `types[]`.
-    if let Some(found) = lookup_type(types, account_name) {
-        return found;
-    }
-    node
 }
 
 /// The core dispatch — match a `type_node` against the next bytes.
@@ -234,6 +220,9 @@ fn walk(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Valu
 }
 
 fn walk_node(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+    if !crate::types::supported_layout(type_node) {
+        return Err(WalkError::Unsupported("serialization".into()));
+    }
     // String primitives: "u8", "bool", "string", "publicKey", ...
     if let Some(prim) = type_node.as_str() {
         return walk_primitive(cur, prim);
@@ -383,9 +372,28 @@ fn walk_fields(
             .get("type")
             .ok_or_else(|| WalkError::BadTypeNode(format!("field `{name}` missing type")))?;
         let value = walk(types, cur, ty)?;
-        out.insert(name.to_string(), value);
+        if out.insert(name.to_string(), value).is_some() {
+            return Err(WalkError::BadTypeNode(format!("duplicate field {name}")));
+        }
     }
     Ok(Value::Object(out))
+}
+
+fn variant_width(variant: &Value) -> Option<usize> {
+    let Some(fields) = variant.get("fields") else {
+        return Some(0);
+    };
+    fields.as_array()?.iter().try_fold(0usize, |n, f| {
+        n.checked_add(match f.get("type").unwrap_or(f).as_str()? {
+            "bool" | "u8" | "i8" => 1,
+            "u16" | "i16" => 2,
+            "u32" | "i32" => 4,
+            "u64" | "i64" => 8,
+            "u128" | "i128" => 16,
+            "publicKey" | "pubkey" => 32,
+            _ => return None,
+        })
+    })
 }
 
 fn walk_enum(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
@@ -394,10 +402,16 @@ fn walk_enum(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Valu
         .and_then(|v| v.as_array())
         .ok_or_else(|| WalkError::BadTypeNode("enum missing variants[]".to_string()))?;
 
-    // A smaller variant may leave allocation slack in a stored account.
-    cur.sized_by_data |= variants
-        .iter()
-        .any(|v| v["fields"].as_array().is_some_and(|f| !f.is_empty()));
+    if variants.len() > 256 {
+        return Err(WalkError::Unsupported("enum exceeds one-byte tag".into()));
+    }
+    // A fielded enum is not necessarily variable-sized. Only infer slack
+    // when two variants have provably different widths. Dynamic values
+    // actually visited by the walker set sized_by_data themselves.
+    let mut widths = variants.iter().filter_map(variant_width);
+    if let Some(first) = widths.next() {
+        cur.sized_by_data |= widths.any(|w| w != first);
+    }
     // Borsh enum discriminator is a single byte for ≤256 variants.
     // Anchor enums up to that size — defensive: error rather than guess.
     let idx = cur.take_u8("enum tag")? as u32;
@@ -836,5 +850,40 @@ mod tests {
             ),
             "{error}"
         );
+    }
+    #[test]
+    fn duplicate_account_fields_cannot_overwrite_values() {
+        let idl = idl_with(
+            "A",
+            json!({"kind":"struct","fields":[
+                {"name":"x","type":"u8"},{"name":"x","type":"u8"}
+            ]}),
+            json!([]),
+        );
+        assert!(decode_stored_account(&idl, "A", &[1, 2]).is_err());
+    }
+
+    #[test]
+    fn stored_accounts_reject_fixed_enum_slack_and_unsupported_references() {
+        let idl = idl_with(
+            "A",
+            json!({"kind":"enum","variants":[
+                {"name":"X","fields":["u8"]},{"name":"Y","fields":[{"name":"y","type":"u8"}]}
+            ]}),
+            json!([]),
+        );
+        assert!(decode_stored_account(&idl, "A", &[0, 7]).is_ok());
+        assert!(matches!(
+            decode_stored_account(&idl, "A", &[0, 7, 9]),
+            Err(WalkError::TrailingBytes { bytes: 1 })
+        ));
+        let idl = idl_with(
+            "A",
+            json!({"defined":"B"}),
+            json!([
+                {"name":"A","type":"u8"}, {"name":"B","serialization":"bytemuck","type":"u8"}
+            ]),
+        );
+        assert!(decode_stored_account(&idl, "A", &[7]).is_err());
     }
 }

@@ -350,6 +350,7 @@ impl Descriptor {
             if let Some(file) = file.as_object_mut() {
                 file.remove("types");
                 file.remove("read_args");
+                file.remove("instruction_format");
             }
             let names: Vec<String> = match format {
                 Format::B1 if d.family == Family::Evm => {
@@ -1583,6 +1584,14 @@ mod tests {
             &[("idl/demo.json".into(), serde_json::to_vec(&idl).unwrap())].into(),
         )
         .unwrap();
+        let mut legacy = descriptor.clone();
+        legacy.contracts.get_mut("demo").unwrap().instruction_format = None;
+        let members = BTreeMap::new();
+        for format in [Format::B1, Format::B2, Format::Listed] {
+            let packed = legacy.file(&members, format);
+            assert!(descriptor.written(&packed, &members));
+            assert_eq!(packed, descriptor.file(&members, format));
+        }
         let data = [&[1u8][..], &3u64.to_le_bytes(), b"abc"].concat();
         let review = descriptor
             .review_ix("local/example", "demo", &[], &data, "payer", &|_| None)

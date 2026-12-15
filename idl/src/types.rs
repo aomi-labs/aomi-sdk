@@ -364,14 +364,15 @@ pub(crate) fn tuple_fields(fields: &[Value]) -> bool {
     fields.first().is_some_and(|f| f.get("name").is_none())
 }
 
+pub(crate) fn supported_layout(node: &Value) -> bool {
+    node.get("serialization").is_none_or(|s| s == "borsh") && node["repr"]["kind"] != "c"
+}
+
 /// Look up a named type definition in an IDL/schema `types[]` slice.
 pub(crate) fn lookup_type<'a>(types: &'a [Value], name: &str) -> Option<&'a Value> {
     types.iter().find_map(|t| {
         let t_name = t.get("name").and_then(Value::as_str)?;
-        if t_name == name
-            && !t.get("serialization").is_some_and(|s| s != "borsh")
-            && t["repr"]["kind"] != "c"
-        {
+        if t_name == name && supported_layout(t) {
             // Modern Anchor nests under `t.type`; legacy IDLs sometimes flatten it.
             t.get("type").or(Some(t))
         } else {

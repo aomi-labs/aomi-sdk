@@ -170,6 +170,12 @@ fn encode_value_native(
     if type_node["kind"] == "struct"
         && let Some(fields) = type_node["fields"].as_array()
     {
+        if !value.is_object() {
+            return Err(EncodeError::TypeMismatch {
+                field: field.into(),
+                expected: "object (struct)".into(),
+            });
+        }
         return encode_args(types, true, fields, value, out);
     }
     let prim = type_node

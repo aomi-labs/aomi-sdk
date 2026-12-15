@@ -100,6 +100,8 @@ impl EventLayout {
 
 impl ProgramEventSchema {
     /// Extract base64 payload when `source` and any required `log_prefix` match.
+    /// The caller must verify the emitting program against this schema.
+    /// The returned program ID comes from the schema alone.
     pub fn decode_line(
         &self,
         source: EventSource,
@@ -126,6 +128,8 @@ impl ProgramEventSchema {
     }
 
     /// Decode raw event bytes using longest-nonempty-prefix dispatch.
+    /// The caller must verify the emitting program against this schema.
+    /// The returned program ID comes from the schema alone.
     pub fn decode_bytes(&self, bytes: &[u8]) -> Result<DecodedEvent, EventDecodeError> {
         let min = self.min_len.max(1);
         if bytes.len() < min {
