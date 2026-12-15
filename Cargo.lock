@@ -3664,7 +3664,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "portfolio-harness"
+name = "portfolio-examples"
 version = "0.1.0"
 dependencies = [
  "aave-v3",
@@ -3672,7 +3672,7 @@ dependencies = [
  "aomi-sdk",
  "async-trait",
  "erc4626",
- "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "uniswap-v2",

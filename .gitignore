@@ -17,5 +17,5 @@
 /examples/*/packages/*/generated/contracts.ts
 /examples/*/aomi.schema.json
 
-# Local timings. Keep the inputs and replay recordings in version control.
-/examples/portfolio/harness/out/
+# Local example reports.
+/examples/portfolio/**/out/

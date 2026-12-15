@@ -43,6 +43,10 @@ crates=()
 for dir in "${rust[@]}"; do crates+=(-p "$(basename "$dir")"); done
 cargo build --locked --release --target wasm32-wasip2 "${crates[@]}" -p hello-reader
 
+# The portfolio examples export readers. Replay the same cases as the
+# native tests through the components built above, under their own permissions.
+cargo test --locked -p portfolio-examples --test readers -- --ignored
+
 # The provenance each release records: engine, the interfaces its component
 # imports, and the SDK version `aomi_sdk::package!` marks it with (none for
 # a text-only package).

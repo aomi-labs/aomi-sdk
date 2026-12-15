@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [lib]
-# cdylib: the component; rlib: the spike harness links it natively.
+# cdylib: the component; rlib: the parity tests link it natively.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

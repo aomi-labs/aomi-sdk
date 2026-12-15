@@ -1,0 +1,142 @@
+[
+  {
+    "id": "aave-base-debt",
+    "chain": 8453,
+    "block": 67718307,
+    "reads": 3,
+    "wallet": "0xd6d48a7e3fdc721c2fd79b0f1054e2ffc0d6a820",
+    "positions": [
+      {"contract": "0xa238dd80c259a72e81d7e4664a9801593f98d1c5", "legs": [
+        ["supplied", "0x4200000000000000000000000000000000000006", "17002761527759526"],
+        ["borrowed", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "41846368468"],
+        ["supplied", "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf", "169271315"]
+      ]}
+    ]
+  },
+  {
+    "id": "aave-arb-debt",
+    "chain": 42161,
+    "block": 531421235,
+    "reads": 3,
+    "wallet": "0x4c67d1bde22839ffff4f82615343c6f6e04536d6",
+    "positions": [
+      {"contract": "0x794a61358d6845594f94dc1db02a252b5b4814ad", "legs": [
+        ["supplied", "0x82af49447d8a07e3bd95bd0d56f35241523fbab1", "44630034781304883090"],
+        ["borrowed", "0xaf88d065e77c8cc2239327c5edb3a432268e5831", "35790148159"],
+        ["supplied", "0x912ce59144191c1204e64559fe8253a0e49e6548", "83464165387399211770550"]
+      ]}
+    ]
+  },
+  {
+    "id": "aave-eth-debt",
+    "chain": 1,
+    "block": 26585566,
+    "reads": 3,
+    "wallet": "0xed08d43dc4b5939a6b431a32911972601e6857e4",
+    "positions": [
+      {"contract": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2", "legs": [
+        ["supplied", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "5385010382261178163"],
+        ["supplied", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "2"],
+        ["borrowed", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "1850106320"],
+        ["supplied", "0xdac17f958d2ee523a2206206994597c13d831ec7", "766"]
+      ]}
+    ]
+  },
+  {
+    "id": "aave-eth-safe-2",
+    "chain": 1,
+    "block": 26585592,
+    "reads": 3,
+    "wallet": "0x9fc3dc011b461664c835f2527fffb1169b3c213e",
+    "positions": [
+      {"contract": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2", "legs": [["supplied", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "8057307553722889101"]]},
+      {"contract": "0x4e033931ad43597d96d6bcc25c280717730b58b1", "legs": [["supplied", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "10351081740458581283918"], ["borrowed", "0x40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f", "1442605268678055496"]]}
+    ]
+  },
+  {
+    "id": "aave-eth-multi",
+    "chain": 1,
+    "block": 26585592,
+    "reads": 3,
+    "wallet": "0x464c71f6c2f760dda6093dcb91c24c39e5d6e18c",
+    "positions": [
+      {"contract": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2", "legs": [
+        ["supplied", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "11849619510326258896317"],
+        ["supplied", "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0", "231764820304032243976"],
+        ["supplied", "0x2260fac5e5542a773aa44fbcfedf7c193bc2c599", "3224296541"],
+        ["supplied", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "1715653693414"],
+        ["supplied", "0x6b175474e89094c44da98b954eedeac495271d0f", "88688630596757050465087"],
+        ["supplied", "0x514910771af9ca656af840dff83e8264ecf986ca", "61204266799535025134189"],
+        ["supplied", "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9", "104542202358608096288"],
+        ["supplied", "0xbe9895146f7af43049ca1c1ae358b0541ea49704", "10660766136079751394"],
+        ["supplied", "0xdac17f958d2ee523a2206206994597c13d831ec7", "2384512169125"],
+        ["supplied", "0xae78736cd615f374d3085123a210448e74fc6393", "17749889530977715836"],
+        ["supplied", "0x5f98805a4e8be255a32880fdec7f6728c6568ba0", "5503619376503334117037"],
+        ["supplied", "0xd533a949740bb3306d119cc777fa900ba034cd52", "78116132882852084094798"],
+        ["supplied", "0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2", "959950450533219720"],
+        ["supplied", "0xc011a73ee8576fb46f5e1c5751ca3b9fe0af2a6f", "159087213589065692001794"],
+        ["supplied", "0xba100000625a3754423978a60c9317c58a424e3d", "77016138747569454465032"],
+        ["supplied", "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984", "1264374604602567387"],
+        ["supplied", "0x5a98fcbea516cf06857215779fd812ca3bef1b32", "9190386678682704477726"],
+        ["supplied", "0xc18360217d8f7ab5e7c516566761ea12ce7f9d72", "231427975568469666866"],
+        ["supplied", "0x111111111117dc0aa78b770fa6a738034120c302", "24926710210915256096425"],
+        ["supplied", "0x853d955acef822db058eb8505911ed77f175b99e", "7508749572644074940885"],
+        ["supplied", "0x40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f", "258414240699573773713501"],
+        ["supplied", "0xd33526068d116ce69f19a9ee46f0bd304f21a51f", "8549907913025997143431"],
+        ["supplied", "0x83f20f44975d03b1b09e64809b757c47f942beea", "8251997331833146394"],
+        ["supplied", "0xaf5191b0de278c7286d6c7cc6ab6bb8a73ba2cd6", "61128364088714784"],
+        ["supplied", "0xdefa4e8a7bcba345f687a2f1456f5edd9ce97202", "1004176958154049747291"],
+        ["supplied", "0x3432b6a60d23ca0dfca7761b7ab56459d9c964d0", "199689944929889611861"],
+        ["supplied", "0xf939e0a03fb07f59a73314e73794be0e57ac1b4e", "11271225319629038982861"],
+        ["supplied", "0x6c3ea9036406852006290770bedfcaba0e23a0e8", "307331748"],
+        ["supplied", "0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee", "70171332270452328245"],
+        ["supplied", "0xf1c9acdc66974dfb6decb12aa385b9cd01190e38", "5766995225973786567"],
+        ["supplied", "0x4c9edd5852cd905f086c759e8383e09bff1e68b3", "2113967167504075132754"],
+        ["supplied", "0xa35b1b31ce002fbf2058d22f30f95d405200a15b", "7115897423341577187"],
+        ["supplied", "0x9d39a5de30e57443bff2a8307a4256c8797a3497", "125248438281330300612440"],
+        ["supplied", "0x18084fba666a33d37592fa2633fd49a74dd93a88", "2438306508597537095"],
+        ["supplied", "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf", "929169960"],
+        ["supplied", "0xdc035d45d973e3ec169d2276ddab16f1e407384f", "2139791932521087764894"],
+        ["supplied", "0xa1290d69c65a6fe4df752f95823fae25cb99e5a7", "648026987176099513"],
+        ["supplied", "0x8236a87084f8b84306f72007f36f2618a5634494", "34164847"],
+        ["supplied", "0x657e8c867d8b37dcc18fa4caead9c45eb088c642", "4825377"],
+        ["supplied", "0x8292bb45bf1ee4d140127049757c2e0ff06317ed", "22729651484979316652543"],
+        ["supplied", "0x50d2c7992b802eef16c04feadab310f31866a545", "49183453200000000"],
+        ["supplied", "0x3b3fb9c57858ef816833dc91565efcd85d96f634", "2394537358676749132"],
+        ["supplied", "0xc139190f447e929f090edeb554d95abb8b18ac1c", "628609940547345839429037"],
+        ["supplied", "0x917459337caac939d41d7493b3999f571d20d667", "1523711502800883384"],
+        ["supplied", "0x14bdc3a3ae09f5518b923b69489cbcafb238e617", "94428230961750988"],
+        ["supplied", "0x90d2af7d622ca3141efa4d8f1f24d86e5974cc8f", "41957883651258288664"],
+        ["supplied", "0xc96de26018a54d51c097160568752c4e3bd6c364", "311209"],
+        ["supplied", "0x1abaea1f7c830bd89acc67ec4af516284b1bc33c", "182629578973"],
+        ["supplied", "0x9f56094c450763769ba0ea9fe2876070c0fd5f77", "5371483199050970848"],
+        ["supplied", "0xbc6736d346a5ebc0debc997397912cd9b8fae10a", "16339854062174668"],
+        ["supplied", "0xd11c452fc99cf405034ee446803b6f6c1f6d5ed8", "1283083138911698480"],
+        ["supplied", "0xbf5495efe5db9ce00f80364c8b423567e58d2110", "133783535891211028"],
+        ["supplied", "0x68749665ff8d2d112fa859aa293f07a622782f38", "1331032"],
+        ["supplied", "0xe6a934089bbee34f832060ce98848359883749b3", "70252208539086406978"],
+        ["supplied", "0x62c6e813b9589c3631ba0cdb013acdb8544038b7", "3280006749274154921459"],
+        ["supplied", "0x1f84a51296691320478c98b8d77f2bbd17d34350", "325382852729417771490"],
+        ["supplied", "0xe8483517077afa11a9b07f849cee2552f040d7b2", "3363364890245684661"],
+        ["supplied", "0xaca92e438df0b2401ff60da7e4337b687a2435da", "563659800"],
+        ["supplied", "0x356b8d89c1e1239cbbb9de4815c39a1474d5ba7d", "45319799"],
+        ["supplied", "0xe343167631d89b6ffc58b88d6b7fb0228795491d", "382806231258"],
+        ["supplied", "0xaebf0bb9f57e89260d57f31af34eb58657d96ce0", "374812593703148425788"],
+        ["supplied", "0x9bf45ab47747f4b4dd09b3c2c73953484b4eb375", "2016281988650280269"],
+        ["supplied", "0xb0f70c0bd6fd87dbeb7c10dc692a2a6106817072", "144540"],
+        ["supplied", "0x72dfb2e44f59c5ad2bafe84314e5b99a7cd5075e", "1468"]
+      ]},
+      {"contract": "0x4e033931ad43597d96d6bcc25c280717730b58b1", "legs": [
+        ["supplied", "0x7f39c581f595b53c5cb19bd0b3f8da6c935e2ca0", "637239768739445142"],
+        ["supplied", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "2276919260825266927"],
+        ["supplied", "0xdc035d45d973e3ec169d2276ddab16f1e407384f", "161780520712114013531"],
+        ["supplied", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "54922924824"],
+        ["supplied", "0xbf5495efe5db9ce00f80364c8b423567e58d2110", "1469162556891434184"],
+        ["supplied", "0x9d39a5de30e57443bff2a8307a4256c8797a3497", "280616258541590224050"],
+        ["supplied", "0x40d16fc0246ad3160ccc09b8d0d3a2cd28ae6c2f", "4091759620506382819030267"],
+        ["supplied", "0xa1290d69c65a6fe4df752f95823fae25cb99e5a7", "5724101168718309"],
+        ["supplied", "0xd11c452fc99cf405034ee446803b6f6c1f6d5ed8", "5116632001657694"]
+      ]}
+    ]
+  }
+]
