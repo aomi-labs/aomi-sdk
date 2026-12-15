@@ -1,0 +1,6 @@
+project:
+  publisher: example
+packages:
+  - packages/aave-v3
+  - packages/erc4626
+  - packages/uniswap-v2

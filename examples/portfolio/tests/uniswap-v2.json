@@ -1,0 +1,76 @@
+[
+  {
+    "id": "univ2-wethusdc",
+    "chain": 1,
+    "block": 26585579,
+    "reads": 1,
+    "wallet": "0x7b96d5cd958edac3486e533ff19dd75e96777982",
+    "positions": [
+      {"contract": "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc", "legs": [
+        ["held", "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc", "10520554206190"],
+        ["total-supply", "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc", "70598403015555422"],
+        ["reserve", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "7822289448913"],
+        ["reserve", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "5370603741396222470718"],
+        ["derived", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "1165675378"],
+        ["derived", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "800325862454372697"]
+      ]}
+    ]
+  },
+  {
+    "id": "univ2-wethusdt",
+    "chain": 1,
+    "block": 26585578,
+    "reads": 1,
+    "wallet": "0xc4843f3b8480ebc27ceea6e04fe9cdaea35d146f",
+    "positions": [
+      {"contract": "0x0d4a11d5eeaac28ec3f61d100daf4d40471f1852", "legs": [
+        ["held", "0x0d4a11d5eeaac28ec3f61d100daf4d40471f1852", "9545639163853"],
+        ["total-supply", "0x0d4a11d5eeaac28ec3f61d100daf4d40471f1852", "47731589900035295"],
+        ["reserve", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "3894746290882768681184"],
+        ["reserve", "0xdac17f958d2ee523a2206206994597c13d831ec7", "5670856590713"],
+        ["derived", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", "778893868932161299"],
+        ["derived", "0xdac17f958d2ee523a2206206994597c13d831ec7", "1134090669"]
+      ]}
+    ]
+  },
+  {
+    "id": "confirm-univ2-wethusdc",
+    "chain": 1,
+    "block": 26585579,
+    "reads": 2,
+    "confirm": "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc",
+    "expected": true
+  },
+  {
+    "id": "confirm-univ2-wethusdt",
+    "chain": 1,
+    "block": 26585579,
+    "reads": 2,
+    "confirm": "0x0d4a11d5eeaac28ec3f61d100daf4d40471f1852",
+    "expected": true
+  },
+  {
+    "id": "confirm-sushi-wethusdc",
+    "chain": 1,
+    "block": 26585579,
+    "reads": 2,
+    "confirm": "0x397ff1542f962076d0bfe58ea045ffa2d347aca0",
+    "expected": false
+  },
+  {
+    "id": "confirm-usdc-token",
+    "chain": 1,
+    "block": 26585579,
+    "reads": 1,
+    "confirm": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "expected": false
+  },
+  {
+    "id": "confirm-eoa",
+    "chain": 1,
+    "block": 26585579,
+    "reads": 1,
+    "confirm": "0x7b96d5cd958edac3486e533ff19dd75e96777982",
+    "expected": false
+  }
+]

@@ -28,18 +28,18 @@ fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(FIXTURES).join(name)).unwrap()
 }
 
-/// The `hello_reader` package folder with `toml` as its manifest, a file
+/// The `hello_reader` package folder with `yaml` as its manifest, a file
 /// the bundle leaves out, and no component: it is built elsewhere.
-fn folder(toml: &str) -> TempDir {
+fn folder(yaml: &str) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("aomi.toml"), toml).unwrap();
+    std::fs::write(dir.path().join("aomi.yaml"), yaml).unwrap();
     std::fs::write(dir.path().join("icon.svg"), fixture("icon.svg")).unwrap();
     std::fs::write(dir.path().join("README.md"), "not shipped").unwrap();
     dir
 }
 
 fn hello() -> String {
-    String::from_utf8(fixture("hello_reader.aomi.toml")).unwrap()
+    String::from_utf8(fixture("hello_reader.aomi.yaml")).unwrap()
 }
 
 /// What the binary records of itself in `provenance.json`; it is built
@@ -57,10 +57,14 @@ fn built_by() -> Provenance {
 }
 
 /// The `provenance.json` the binary packs the hello-reader fixture with:
-/// it imports `types` only and predates the SDK mark.
+/// it imports `trace` and `types` and carries this SDK's mark.
 fn hello_provenance() -> Vec<u8> {
     Provenance {
-        interfaces: vec!["aomi:package/types@1.0.0".into()],
+        interfaces: vec![
+            "aomi:package/trace@2.0.0".into(),
+            "aomi:package/types@2.0.0".into(),
+        ],
+        sdk: Some("8.2.0".into()),
         ..built_by()
     }
     .bytes()
@@ -96,7 +100,11 @@ fn upload(members: &[(&str, &[u8])]) -> Vec<u8> {
 async fn manager_publish(tar: &[u8]) -> Value {
     let checked = match Bundle::from_tar(tar, &EvaluatorIds) {
         Ok(bundle) => bundle
-            .check(&Sandbox::new().unwrap(), "local")
+            .check(
+                &Sandbox::new().unwrap(),
+                "local",
+                &aomi_spec::TokenRegistry::default(),
+            )
             .await
             .map(|c| c.release),
         Err(rejection) => Err(rejection),
@@ -112,10 +120,10 @@ async fn check_matches_server_publish_validation() {
     let wasm = fixture("hello_reader.wasm");
     let icon = fixture("icon.svg");
     let long_name = hello().replace(
-        "[package]\n",
-        "[package]\ndisplay_name = \"A name that is far longer than forty characters\"\n",
+        "  display_name: hello-reader\n",
+        "  display_name: A name that is far longer than forty characters\n",
     );
-    let next_world = hello().replace("engine = \"^1.0\"", "engine = \"^2.0\"");
+    let next_world = hello().replace("engine: ^2.0", "engine: ^3.0");
     let provenance = hello_provenance();
     let cases: [(&str, String, &[u8], bool); 5] = [
         ("valid", hello(), wasm.as_slice(), false),
@@ -127,7 +135,7 @@ async fn check_matches_server_publish_validation() {
     let dir = tempfile::tempdir().unwrap();
     for (case, toml, component, extra) in cases {
         let mut members = vec![
-            ("aomi.toml", toml.as_bytes()),
+            ("aomi.yaml", toml.as_bytes()),
             ("package.wasm", component),
             ("icon.svg", icon.as_slice()),
             ("provenance.json", provenance.as_slice()),
@@ -152,7 +160,7 @@ async fn check_matches_server_publish_validation() {
     let (local, ok) = core(&["check", path(package.path()), "--wasm", path(&component)]);
     assert!(ok, "{local}");
     let tar = upload(&[
-        ("aomi.toml", hello().as_bytes()),
+        ("aomi.yaml", hello().as_bytes()),
         ("package.wasm", &wasm),
         ("icon.svg", &icon),
         ("provenance.json", &provenance),
@@ -160,15 +168,15 @@ async fn check_matches_server_publish_validation() {
     assert_eq!(local, manager_publish(&tar).await);
     assert_eq!(local["release"]["tools"][0]["name"], "price", "{local}");
     assert_eq!(local["release"]["version"], "1.0.0", "{local}");
-    assert_eq!(local["release"]["engine"], "^1.0", "{local}");
+    assert_eq!(local["release"]["engine"], "^2.0", "{local}");
     assert_eq!(
         local["release"]["provenance"]["interfaces"],
-        json!(["aomi:package/types@1.0.0"]),
+        json!(["aomi:package/trace@2.0.0", "aomi:package/types@2.0.0"]),
         "{local}"
     );
     // An upload without provenance (an older packer) is refused alike.
     let tar = upload(&[
-        ("aomi.toml", hello().as_bytes()),
+        ("aomi.yaml", hello().as_bytes()),
         ("package.wasm", &wasm),
         ("icon.svg", &icon),
     ]);
@@ -192,7 +200,7 @@ async fn check_matches_server_publish_validation() {
 fn check_never_writes_through_a_declared_file_or_a_link() {
     let prepared = aomi_spec::Release::PREPARED;
     let wasm = Path::new(FIXTURES).join("hello_reader.wasm");
-    let declared = hello().replace("engine = ", &format!("guards = \"{prepared}\"\nengine = "));
+    let declared = hello().replace("  engine: ", &format!("  guards: {prepared}\n  engine: "));
     let package = folder(&declared);
     let guards = br#"{"evaluators": []}"#;
     std::fs::write(package.path().join(prepared), guards).unwrap();
@@ -262,7 +270,7 @@ fn pack_is_byte_identical_to_manager_repack() {
     let icon = fixture("icon.svg");
     let repacked = Bundle::from_tar(
         &upload(&[
-            ("aomi.toml", hello().as_bytes()),
+            ("aomi.yaml", hello().as_bytes()),
             ("package.wasm", &wasm),
             ("icon.svg", &icon),
             ("provenance.json", &hello_provenance()),
@@ -274,13 +282,13 @@ fn pack_is_byte_identical_to_manager_repack() {
     assert_eq!(packed["digest"], hex(&bytes));
     assert_eq!(packed["package"], "hello-reader");
     assert_eq!(packed["version"], "1.0.0");
-    assert_eq!(packed["engine"], "^1.0");
+    assert_eq!(packed["engine"], "^2.0");
     assert_eq!(packed["size"], bytes.len());
     let provenance: Provenance = serde_json::from_value(packed["provenance"].clone()).unwrap();
     assert_eq!(provenance.bytes(), hello_provenance());
 
     // An engine the component's imports fall outside is refused at pack.
-    let narrow = folder(&hello().replace("engine = \"^1.0\"", "engine = \"^1.1\""));
+    let narrow = folder(&hello().replace("engine: ^2.0", "engine: ^2.1"));
     let (refused, ok) = core(&[
         "pack",
         path(narrow.path()),
@@ -294,7 +302,7 @@ fn pack_is_byte_identical_to_manager_repack() {
         refused["error"],
         json!({
             "code": "engine_mismatch",
-            "message": "the component imports aomi:package/types@1.0.0, which engine ^1.1 does not allow",
+            "message": "the component imports aomi:package/trace@2.0.0, which engine ^2.1 does not allow",
         })
     );
 
@@ -338,10 +346,8 @@ fn reads_existing_bundle() {
 #[test]
 fn contracts_add_from_file() {
     // Listed chains take each new one.
-    let package = folder(&hello().replace(
-        "engine = \"^1.0\"",
-        "engine = \"^1.0\"\nchains = [\"ethereum\"]",
-    ));
+    let package =
+        folder(&hello().replace("  engine: ^2.0\n", "  engine: ^2.0\n  chains: [ethereum]\n"));
     let dir = package.path();
     let abi = json!([
         { "type": "function", "name": "supply", "stateMutability": "nonpayable",
@@ -349,7 +355,9 @@ fn contracts_add_from_file() {
           "outputs": [] },
         { "type": "function", "name": "supply", "stateMutability": "nonpayable",
           "inputs": [{ "name": "amount", "type": "uint256" }], "outputs": [] },
-        { "type": "event", "name": "Supply", "anonymous": false, "inputs": [] }
+        { "type": "event", "name": "Supply", "anonymous": false,
+          "inputs": [{ "name": "onBehalfOf", "type": "address", "indexed": true }] },
+        { "type": "constructor", "inputs": [] }
     ]);
     let file = dir.join("pool-abi.json");
     std::fs::write(&file, abi.to_string()).unwrap();
@@ -372,10 +380,17 @@ fn contracts_add_from_file() {
                 "names": ["supply(address,uint256)", "supply(uint256)"],
                 "address": { "ethereum": "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2" } })
     );
-    // Trimmed to its functions.
+    // Trimmed to its functions and events (A15: a watch names the event).
     let written: Value =
         serde_json::from_slice(&std::fs::read(dir.join("abi/pool.json")).unwrap()).unwrap();
-    assert_eq!(written, json!(abi.as_array().unwrap()[..2]));
+    assert_eq!(written, json!(abi.as_array().unwrap()[..3]));
+    let yaml = dir.join("aomi.yaml");
+    let mut text = std::fs::read_to_string(&yaml).unwrap();
+    text.push_str("portfolio:\n  watch:\n    pool:\n      Supply: { holder: onBehalfOf }\n");
+    std::fs::write(&yaml, text).unwrap();
+    let out = dir.join("watch.aomi");
+    let (packed, ok) = core(&["pack", path(dir), "--out", path(&out)]);
+    assert!(ok, "{packed}");
 
     let idl = json!({
         "address": "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
@@ -426,9 +441,9 @@ fn contracts_add_from_file() {
         added["address"]["base"],
         "0xd01607c3C5eCABa394D8be377a08590149325722"
     );
-    let manifest = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
+    let manifest = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
     assert!(
-        manifest.contains("chains = [\"ethereum\", \"solana\", \"base\"]"),
+        manifest.contains("  chains: [ethereum, solana, base]\n"),
         "{manifest}"
     );
     // An ABI with no function is refused, also as human-readable lines.
@@ -512,13 +527,12 @@ fn contracts_add_writes_contracts_stub() {
         ],
     );
     assert!(ok, "{added}");
-    let manifest = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
+    let manifest = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
     // Unlisted chains stay implicit: the address keys (D19).
-    assert!(!manifest.contains("chains ="), "{manifest}");
+    assert!(!manifest.contains("chains:"), "{manifest}");
     for line in [
-        "[contracts.pool]\naddress = { base = \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\", ethereum = \"0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2\" }\n",
-        "# write = [\"borrow\", \"repay\", \"repayWithATokens\", \"setUserUseReserveAsCollateral\", \"supply\", \"withdraw\"]\n",
-        "# [contracts.pool.check]\n# borrow = { onBehalfOf = \"$wallet\" }\n# repay = { onBehalfOf = \"$wallet\" }\n# supply = { onBehalfOf = \"$wallet\" }\n# withdraw = { to = \"$wallet\" }\n",
+        "contracts:\n  pool:\n    addresses: { base: \"0xA238Dd80C259a72e81d7e4664a9801593F98d1c5\", ethereum: \"0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2\" }\n    abi: abi/pool.json\n",
+        "#   pool:\n#     functions:\n#       borrow: { onBehalfOf: $wallet }\n#       repay: { onBehalfOf: $wallet }\n#       repayWithATokens: {}\n#       setUserUseReserveAsCollateral: {}\n#       supply: { onBehalfOf: $wallet }\n#       withdraw: { to: $wallet }\n",
     ] {
         assert!(manifest.contains(line), "{line}\n{manifest}");
     }
@@ -529,13 +543,8 @@ fn contracts_add_writes_contracts_stub() {
             .is_empty()
     );
 
-    // A token's calls have no check to propose: the spender declares its
-    // approval, and its transfers pay anyone.
-    let marked = manifest.replace(
-        "ethereum = \"0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2\" }\n",
-        "ethereum = \"0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2\" }\napproval_spender = true\n",
-    );
-    std::fs::write(dir.join("aomi.toml"), marked).unwrap();
+    // A token's calls have no check to propose: its approvals are the
+    // spender's to declare, and its transfers pay anyone.
     let (added, ok) = add(
         "usdc",
         "usdc.json",
@@ -546,18 +555,27 @@ fn contracts_add_writes_contracts_stub() {
     );
     assert!(ok, "{added}");
     assert_eq!(added["names"], json!(["approve", "transfer"]));
-    let manifest = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
-    assert!(!manifest.contains("[contracts.usdc.check]"), "{manifest}");
+    let manifest = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
+    assert!(
+        manifest
+            .contains("#   usdc:\n#     functions:\n#       approve: {}\n#       transfer: {}\n"),
+        "{manifest}"
+    );
 
-    // The author confirms every proposal.
-    let confirmed: String = manifest
-        .lines()
-        .map(|line| match line.strip_prefix("# ") {
-            Some(rest) if rest.contains(" = ") || rest.starts_with('[') => format!("{rest}\n"),
-            _ => format!("{line}\n"),
-        })
-        .collect();
-    std::fs::write(dir.join("aomi.toml"), confirmed).unwrap();
+    // The author confirms every proposal, under one calls: section.
+    let mut confirmed = String::new();
+    for line in manifest.lines() {
+        match line.strip_prefix("#") {
+            Some(rest) if rest.starts_with("   ") => {
+                if !confirmed.contains("\ncalls:\n") {
+                    confirmed += "calls:\n";
+                }
+                confirmed += &format!("{}\n", &rest[1..]);
+            }
+            _ => confirmed += &format!("{line}\n"),
+        }
+    }
+    std::fs::write(dir.join("aomi.yaml"), confirmed).unwrap();
     let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
     let descriptor = bundle.descriptor().unwrap();
     assert_eq!(descriptor.contracts["pool"].writes.len(), 6);
@@ -574,8 +592,8 @@ fn contracts_add_writes_contracts_stub() {
         &["arbitrum=0x794a61358D6845594F94dc1DB02A252b5b4814aD"],
     );
     assert!(ok, "{added}");
-    let manifest = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
-    assert!(!manifest.contains("chains ="), "{manifest}");
+    let manifest = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
+    assert!(!manifest.contains("chains:"), "{manifest}");
     let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
     assert_eq!(
         bundle.manifest().chains.as_deref().unwrap(),
@@ -606,20 +624,17 @@ fn doctor_reports_the_servers_checks_without_building() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();
     std::fs::write(
-        dir.join("aomi.toml"),
-        "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/hello\"\n\n[[packages]]\npath = \"packages/broken\"\n",
+        dir.join("aomi.yaml"),
+        "project:\n  publisher: alice\npackages: [packages/hello, packages/broken]\n",
     )
     .unwrap();
     for (name, toml) in [
         ("hello", hello()),
-        (
-            "broken",
-            hello().replace("engine = \"^1.0\"", "engine = \"^7.0\""),
-        ),
+        ("broken", hello().replace("engine: ^2.0", "engine: ^7.0")),
     ] {
         let package = dir.join("packages").join(name);
         std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(package.join("aomi.toml"), toml).unwrap();
+        std::fs::write(package.join("aomi.yaml"), toml).unwrap();
         std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
         std::fs::write(package.join("package.wasm"), fixture("hello_reader.wasm")).unwrap();
     }
@@ -648,16 +663,17 @@ fn doctor_reports_the_servers_checks_without_building() {
 fn a_text_only_package_packs_without_wasm() {
     let package = tempfile::tempdir().unwrap();
     std::fs::write(
-        package.path().join("aomi.toml"),
-        r#"[package]
-name = "tokens"
-display_name = "Tokens"
-description = "Token calls on any EVM chain."
-version = "0.3.0"
-engine = "^1.0"
-chains = ["evm"]
-tags = ["wallet"]
-skills = [{ id = "tokens", path = "skills/tokens.md", description = "Token calls on any EVM chain." }]
+        package.path().join("aomi.yaml"),
+        r#"package:
+  name: tokens
+  display_name: Tokens
+  description: Token calls on any EVM chain.
+  version: 0.3.0
+  engine: ^2.0
+  chains: [evm]
+  tags: [wallet]
+  skills:
+    - { id: tokens, path: skills/tokens.md, description: Token calls on any EVM chain. }
 "#,
     )
     .unwrap();
@@ -671,8 +687,8 @@ skills = [{ id = "tokens", path = "skills/tokens.md", description = "Token calls
     assert!(ok, "{checked}");
     assert_eq!(checked["release"]["package"], "tokens");
     assert_eq!(checked["release"]["version"], "0.3.0");
-    assert_eq!(checked["release"]["engine"], "^1.0");
-    assert_eq!(checked["release"]["contract"], 1);
+    assert_eq!(checked["release"]["engine"], "^2.0");
+    assert_eq!(checked["release"]["contract"], 2);
     assert_eq!(
         serde_json::from_value::<Provenance>(checked["release"]["provenance"].clone()).unwrap(),
         built_by(),
@@ -694,10 +710,10 @@ skills = [{ id = "tokens", path = "skills/tokens.md", description = "Token calls
 
     // Nor the rest of the file: without its description it is still named,
     // and `pack` refuses it.
-    let toml = package.path().join("aomi.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    let line = "description = \"Token calls on any EVM chain.\"\n";
-    std::fs::write(&toml, text.replace(line, "")).unwrap();
+    let yaml = package.path().join("aomi.yaml");
+    let text = std::fs::read_to_string(&yaml).unwrap();
+    let line = "  description: Token calls on any EVM chain.\n";
+    std::fs::write(&yaml, text.replace(line, "")).unwrap();
     assert_eq!(core(&["manifest", path(package.path())]).0, named);
     let (refused, ok) = core(&["pack", path(package.path()), "--out", path(&out)]);
     assert!(
@@ -763,13 +779,13 @@ fn lookup_reference_round_trips_through_contracts_add() {
             path(dir),
         ]);
         assert!(ok, "{added}");
-        let manifest = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
+        let manifest = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
         if let Some(reference) = answer
             .pointer("/contracts/0/reference")
             .or(answer.pointer("/programs/0/reference"))
         {
             let reference = reference.as_str().unwrap();
-            assert!(reference.starts_with(&format!("[contracts.{label}]\n")));
+            assert!(reference.starts_with(&format!("  {label}:\n")));
             assert!(manifest.contains(reference), "{reference}\n{manifest}");
         }
     }
@@ -781,7 +797,10 @@ fn lookup_reference_round_trips_through_contracts_add() {
         .iter()
         .map(|f| f["name"].clone())
         .collect();
-    assert_eq!(names, [json!("approve"), json!("balanceOf")]);
+    assert_eq!(
+        names,
+        [json!("approve"), json!("balanceOf"), json!("Approval")]
+    );
     let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
     let contracts = &bundle.descriptor().unwrap().contracts;
     assert_eq!(
@@ -814,24 +833,24 @@ fn init_writes_schema_line() {
     let dir = parent.path().join("lend-kit");
     let (made, ok) = core(&["init", path(&dir), "--publisher", "alice"]);
     assert!(ok, "{made}");
-    let toml = std::fs::read_to_string(dir.join("packages/lend-kit/aomi.toml")).unwrap();
+    let yaml = std::fs::read_to_string(dir.join("packages/lend-kit/aomi.yaml")).unwrap();
     assert!(
-        toml.contains("\nversion = \"0.1.0\"\nengine = \"^1.0\"\n"),
-        "{toml}"
+        yaml.contains("\n  version: 0.1.0\n  engine: ^2.0\n"),
+        "{yaml}"
     );
-    let schema = toml
+    let schema = yaml
         .lines()
         .next()
         .unwrap()
-        .strip_prefix("#:schema ")
+        .strip_prefix("# yaml-language-server: $schema=")
         .unwrap();
     // The line points at the schema copy, relative to the package's file.
     let copy = std::fs::read_to_string(dir.join("packages/lend-kit").join(schema)).unwrap();
     let copy: Value = serde_json::from_str(&copy).unwrap();
     assert_eq!(copy, aomi_spec::PackageManifest::schema());
     assert_eq!(
-        std::fs::read_to_string(dir.join("aomi.toml")).unwrap(),
-        "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/lend-kit\"\n"
+        std::fs::read_to_string(dir.join("aomi.yaml")).unwrap(),
+        "# yaml-language-server: $schema=aomi.schema.json\nproject:\n  publisher: alice\npackages: [packages/lend-kit]\n"
     );
     assert_eq!(findings(&dir)["ok"], true);
 
@@ -920,23 +939,41 @@ fn new_package_and_agent_join_the_project() {
         json!({
             "publisher": "alice",
             "packages": [
-                { "path": "packages/prices", "package": "prices" },
-                { "path": "packages/quotes", "package": "quotes" },
+                { "path": "packages/prices", "package": "prices", "contracts": false },
+                { "path": "packages/quotes", "package": "quotes", "contracts": false },
             ],
             "agents": [{ "name": "desk", "voice": "agents/desk.md" }],
         })
     );
-    let root = std::fs::read_to_string(dir.join("aomi.toml")).unwrap();
+    let root = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
     assert!(
-        root.contains("packages = [\"alice/prices\", \"alice/quotes\"]"),
+        root.contains("packages: [alice/prices, alice/quotes]"),
         "{root}"
     );
     assert_eq!(findings(dir)["ok"], true, "{}", findings(dir));
     let (again, ok) = core(&["new", "agent", "desk", "--root", path(dir)]);
     assert!(!ok && again["error"]["code"] == "agent_exists", "{again}");
 
+    // Listing a package reads the declaration, without requiring the ABI
+    // or validating the rest of the manifest before pack.
+    for (fields, generates) in [
+        ("contracts: { vault: { abi: abi/vault.json } }", true),
+        ("tokens: { coin: { symbol: COIN } }", true),
+        ("tokens: { coin: 'alice/tokens:coin' }", false),
+        ("contracts: {}", false),
+    ] {
+        std::fs::write(
+            dir.join("packages/quotes/aomi.yaml"),
+            format!("package: {{ name: quotes }}\n{fields}\n"),
+        )
+        .unwrap();
+        let (listed, ok) = core(&["manifest", path(dir)]);
+        assert!(ok, "{listed}");
+        assert_eq!(listed["packages"][1]["contracts"], generates, "{fields}");
+    }
+
     // A package that does not read is named in the listing, not fatal.
-    std::fs::write(dir.join("packages/quotes/aomi.toml"), "[package]\n").unwrap();
+    std::fs::write(dir.join("packages/quotes/aomi.yaml"), "package: {}\n").unwrap();
     let (listed, ok) = core(&["manifest", path(dir)]);
     assert!(ok, "{listed}");
     assert!(
@@ -999,7 +1036,7 @@ fn gen_types_match_descriptor() {
     let package = dir.path().join("aave");
     std::fs::create_dir_all(package.join("abi")).unwrap();
     for file in [
-        "aomi.toml",
+        "aomi.yaml",
         "abi/pool.json",
         "abi/gateway.json",
         "abi/usdc.json",
@@ -1035,7 +1072,7 @@ fn gen_types_match_descriptor() {
             .any(|w| w["name"] == "supply")
     );
 
-    // The doctor names a stale copy once `[contracts]` changes.
+    // The doctor names a stale copy once the contracts change.
     let stale = |dir: &Path| {
         let report = findings(dir);
         report["findings"]
@@ -1045,12 +1082,12 @@ fn gen_types_match_descriptor() {
             .any(|f| f["message"].as_str().unwrap().contains("stale"))
     };
     assert!(!stale(&package));
-    let toml = std::fs::read_to_string(package.join("aomi.toml")).unwrap();
+    let yaml = std::fs::read_to_string(package.join("aomi.yaml")).unwrap();
     std::fs::write(
-        package.join("aomi.toml"),
-        toml.replace(
-            "approval_spender = true\nnative_value",
-            "approval_spender = false\nnative_value",
+        package.join("aomi.yaml"),
+        yaml.replace(
+            "    spender: true\n    payable",
+            "    spender: false\n    payable",
         ),
     )
     .unwrap();
@@ -1130,7 +1167,7 @@ async fn public_build_loads_on_this_host() {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("hello-reader");
     std::fs::create_dir(&package).unwrap();
-    for file in ["aomi.toml", "icon.svg"] {
+    for file in ["aomi.yaml", "icon.svg"] {
         std::fs::copy(sdk8.join(file), package.join(file)).unwrap();
     }
     let wasm = sdk8.join("hello_reader.wasm");
@@ -1147,10 +1184,10 @@ async fn public_build_loads_on_this_host() {
     let (checked, ok) = core(&["check", path(&out)]);
     assert!(ok, "{checked}");
     assert_eq!(checked["release"]["tools"][0]["name"], "price", "{checked}");
-    // Built before the SDK mark: no SDK version in its provenance.
+    // Built with this SDK: its mark is in the provenance.
     assert_eq!(checked["release"]["version"], "1.0.0", "{checked}");
-    assert!(
-        checked["release"]["provenance"].get("sdk").is_none(),
+    assert_eq!(
+        checked["release"]["provenance"]["sdk"], "8.2.0",
         "{checked}"
     );
 
@@ -1187,10 +1224,10 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("reader");
     std::fs::create_dir(&package).unwrap();
-    let manifest = "[package]\nname='reader'\ndescription='Reads chains'\nversion='1.0.0'\nengine='^1'\nchains=['svm']\n[capabilities]\ntransactions=['svm']";
-    std::fs::write(package.join("aomi.toml"), manifest).unwrap();
-    let root = "[project]\npublisher='alice'\n[[packages]]\npath='reader'\n[[agents]]\nname='demo'\ndisplay_name='Demo'\nmodel_cost='builder'\naudience='public'\nchains=['evm', 'solana']\n[agents.wallet_rules]\nfamilies=['svm']";
-    std::fs::write(dir.path().join("aomi.toml"), root).unwrap();
+    let manifest = "package:\n  name: reader\n  display_name: Reader\n  description: Reads chains\n  version: 1.0.0\n  engine: ^2\n  chains: [svm]\npermissions:\n  transactions: [svm]\n";
+    std::fs::write(package.join("aomi.yaml"), manifest).unwrap();
+    let root = "project:\n  publisher: alice\npackages: [reader]\nagents:\n  - name: demo\n    display_name: Demo\n    model_cost: builder\n    audience: public\n    wallet_rules: { families: [svm] }\n    chains: [evm, solana]\n";
+    std::fs::write(dir.path().join("aomi.yaml"), root).unwrap();
     let (report, _) = core(&["doctor", path(dir.path())]);
     assert_eq!(report["ok"], true, "{report}");
     let findings = report["findings"].as_array().unwrap();
@@ -1208,13 +1245,16 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
         );
     }
     std::fs::write(
-        package.join("aomi.toml"),
-        manifest.replace("chains=['svm']", "chains=['svm:*']"),
+        package.join("aomi.yaml"),
+        manifest.replace("chains: [svm]", "chains: [\"svm:*\"]"),
     )
     .unwrap();
     std::fs::write(
-        dir.path().join("aomi.toml"),
-        root.split("chains=['evm'").next().unwrap(),
+        dir.path().join("aomi.yaml"),
+        root.replace("    wallet_rules: { families: [svm] }\n", "")
+            .split("    chains: [evm")
+            .next()
+            .unwrap(),
     )
     .unwrap();
     let (report, _) = core(&["doctor", path(dir.path())]);
@@ -1244,16 +1284,15 @@ fn contracts_checks_take_lists_nonzero_warnings_and_tuple_fields() {
         ]
     }]);
     let toml = format!(
-        r#"{}
-[contracts.router]
-address = {{ base = "{ROUTER}" }}
-write = ["swap"]
-
-[contracts.router.check]
-swap = {{ "desc.dstReceiver" = "$wallet", mode = [1, 2], "routes.factory" = ["{FACTORY}", "{OTHER_FACTORY}"] }}
-
-[contracts.router.warn]
-swap = {{ "desc.minReturnAmount" = "$nonzero" }}
+        r#"{}contracts:
+  router:
+    addresses: {{ base: "{ROUTER}" }}
+calls:
+  router:
+    functions:
+      swap: {{ desc.dstReceiver: $wallet, mode: [1, 2], routes.factory: ["{FACTORY}", "{OTHER_FACTORY}"] }}
+    warn:
+      swap: {{ desc.minReturnAmount: $nonzero }}
 "#,
         hello()
     );
@@ -1299,11 +1338,11 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
 
     for (invalid, message) in [
         (
-            toml.replace("mode = [1, 2]", r#"mode = ["nope"]"#),
+            toml.replace("mode: [1, 2]", r#"mode: ["nope"]"#),
             r#""nope" is not a uint8"#,
         ),
         (
-            toml.replace("mode = [1, 2]", "mode = []"),
+            toml.replace("mode: [1, 2]", "mode: []"),
             "an empty list allows nothing",
         ),
         (
@@ -1315,18 +1354,151 @@ swap = {{ "desc.minReturnAmount" = "$nonzero" }}
             "$nonzero needs a scalar",
         ),
         (
-            format!("{toml}\n[contracts.router.title]\nswap = \"Swap {{desc.dstReceiver}}\""),
+            format!("{toml}    titles:\n      swap: \"Swap {{desc.dstReceiver}}\"\n"),
             "must name a top-level argument",
         ),
         (
-            format!("{toml}\n[contracts.nonzero]\naddress = {{ base = \"{ROUTER}\" }}"),
+            toml.replace(
+                "contracts:\n",
+                &format!("contracts:\n  nonzero:\n    addresses: {{ base: \"{ROUTER}\" }}\n"),
+            ),
             "nonzero is reserved",
         ),
     ] {
-        std::fs::write(package.path().join("aomi.toml"), invalid).unwrap();
+        std::fs::write(package.path().join("aomi.yaml"), invalid).unwrap();
         let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
             panic!("expected {message}");
         };
         assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+}
+
+/// One format everywhere: a project root `aomi.toml` is refused naming the
+/// converter, and `migrate` converts it with every package in one pass,
+/// proving the project parses back the same.
+#[test]
+fn a_1x_project_root_is_refused_and_migrates_with_its_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("aomi.toml"),
+        "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/hello\"\n\n[[agents]]\nname = \"desk\"\ndisplay_name = \"Desk\"\nvoice = \"agents/desk.md\"\npackages = [\"alice/hello-reader@^1\"]\nmodel_cost = \"builder\"\naudience = \"public\"\n\n[agents.wallet_rules]\ndefault = \"ask\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("agents")).unwrap();
+    std::fs::write(root.join("agents/desk.md"), "You are Desk.\n").unwrap();
+    let package = root.join("packages/hello");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("aomi.toml"),
+        "[package]\nname = \"hello-reader\"\ndisplay_name = \"Hello\"\ndescription = \"Prices.\"\nversion = \"1.0.0\"\nengine = \"^1.0\"\nicon = \"icon.svg\"\n\n[network]\nhosts = [\"coins.llama.fi\"]\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
+
+    for args in [
+        vec!["manifest", path(root)],
+        vec!["new", "package", "more", "--root", path(root)],
+        vec!["manifest", path(&package)],
+    ] {
+        let (refused, ok) = core(&args);
+        assert!(!ok, "{args:?} {refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("aomi-build-core migrate"),
+            "{refused}"
+        );
+    }
+    let (report, _) = core(&["doctor", path(root)]);
+    assert_eq!(report["ok"], false, "{report}");
+
+    let out = tempfile::tempdir().unwrap();
+    let copy = out.path().join("project");
+    let (migrated, ok) = core(&["migrate", path(root), "--out", path(&copy)]);
+    assert!(ok, "{migrated}");
+    assert_eq!(migrated["project_identical"], true, "{migrated}");
+    assert_eq!(
+        migrated["project"]["agents"][0]["resolved"], true,
+        "{migrated}"
+    );
+    assert_eq!(
+        migrated["packages"][0]["result"]["identical"], true,
+        "{migrated}"
+    );
+    assert!(root.join("aomi.toml").exists(), "the source is only read");
+    assert!(!copy.join("aomi.toml").exists() && !copy.join("packages/hello/aomi.toml").exists());
+    let yaml = std::fs::read_to_string(copy.join("aomi.yaml")).unwrap();
+    assert!(
+        yaml.starts_with("project:\n  publisher: alice\npackages: [packages/hello]\nagents:\n"),
+        "{yaml}"
+    );
+    assert!(
+        yaml.contains("    wallet_rules: { default: ask }\n"),
+        "{yaml}"
+    );
+    let (listed, ok) = core(&["manifest", path(&copy)]);
+    assert!(ok, "{listed}");
+    assert_eq!(listed["packages"][0]["package"], "hello-reader", "{listed}");
+    assert_eq!(findings(&copy)["ok"], true, "{}", findings(&copy));
+
+    // A file that says both project: and package: is refused.
+    let both = format!("{yaml}package:\n  name: x\n");
+    std::fs::write(copy.join("aomi.yaml"), both).unwrap();
+    let (refused, ok) = core(&["manifest", path(&copy)]);
+    assert!(
+        !ok && refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not both"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn check_enforces_a_supplied_token_registry() {
+    let registry = folder(
+        r#"package:
+  name: tokens
+  display_name: Test Tokens
+  description: Test token registry
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+contracts:
+  usdc:
+    addresses: { base: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" }
+tokens:
+  usdc: { symbol: USDC, name: USD Coin, decimals: 6, icon: icon.svg }
+"#,
+    );
+    let tar = registry.path().join("registry.tar");
+    let (result, ok) = core(&["pack", path(registry.path()), "--out", path(&tar)]);
+    assert!(ok, "{result}");
+    for (address, expected) in [
+        ("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", true),
+        ("0x1111111111111111111111111111111111111111", false),
+    ] {
+        let guest = folder(&format!(
+            r#"package:
+  name: consumer
+  display_name: Test Consumer
+  description: Test token consumer
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+contracts:
+  usdc:
+    addresses: {{ base: "{address}" }}
+tokens:
+  usdc: aomi/tokens
+"#
+        ));
+        let (result, ok) = core(&["check", path(guest.path()), "--registry", path(&tar)]);
+        assert_eq!(ok, expected, "{result}");
+        if !expected {
+            assert!(result.to_string().contains(address), "{result}");
+        }
     }
 }

@@ -46,7 +46,7 @@ jobs:
         run: bun install
       - name: Run coordinate (this repo only)
         env:
-          SMITHER_ANALYZE_MODEL: gpt-5.4-mini
+          SMITHER_ANALYZE_MODEL: gpt-6.1-terra
           SMITHER_OPENAI_API_KEY: ${{ secrets.SMITHER_OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.SMITHER_ANTHROPIC_API_KEY }}
           SMITHER_DISCORD_WEBHOOK_URL: ${{ secrets.SMITHER_DISCORD_WEBHOOK_URL }}

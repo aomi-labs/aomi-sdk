@@ -29,6 +29,29 @@ pub fn contracts(input: TokenStream) -> TokenStream {
     }
 }
 
+/// What `package!` expands first: `contracts!()` for the crate's own folder
+/// when it has a `generated/descriptor.json`, nothing otherwise.
+#[doc(hidden)]
+#[proc_macro]
+pub fn package_contracts(_input: TokenStream) -> TokenStream {
+    let present = std::env::var("CARGO_MANIFEST_DIR")
+        .map(|dir| {
+            PathBuf::from(dir)
+                .join("generated/descriptor.json")
+                .exists()
+        })
+        .unwrap_or(false);
+    if !present {
+        return TokenStream::new();
+    }
+    match expand("") {
+        Ok(tokens) => tokens.into(),
+        Err(message) => syn::Error::new(Span::call_site(), message)
+            .to_compile_error()
+            .into(),
+    }
+}
+
 fn expand(folder: &str) -> Result<Tokens, String> {
     let crate_dir = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?;
     let root = PathBuf::from(crate_dir).join(folder);

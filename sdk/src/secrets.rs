@@ -1,4 +1,4 @@
-//! Secret slots declared in `aomi.toml`. Values stay in the host unless a
+//! Secret slots declared in `aomi.yaml` (`permissions.secrets`). Values stay in the host unless a
 //! builder slot says `reveal = true`; header and query slots are injected by
 //! the host into requests to the slot's hosts.
 

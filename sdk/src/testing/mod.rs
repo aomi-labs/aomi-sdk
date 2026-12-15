@@ -39,6 +39,10 @@ pub(crate) mod host;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 mod mock;
 
+pub use crate::bindings::aomi::package::chain::ReadReply;
+pub use crate::bindings::aomi::package::types::HostError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use host::{ChainHost, with_chain_host};
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub use mock::{Case, run_dir};
 

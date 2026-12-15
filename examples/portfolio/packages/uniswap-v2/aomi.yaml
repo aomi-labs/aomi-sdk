@@ -1,0 +1,21 @@
+# aomi/uniswap, part v2: a pair is any token the factory made. getPair takes
+# the two tokens, not the pair, so there is no `confirm` function here: the
+# reader's Rust confirm asks the pair for its tokens and the factory for
+# the pair of those tokens.
+package:
+  name: uniswap-v2
+  display_name: Uniswap V2
+  description: Reads Uniswap V2 pair shares.
+  version: 0.2.0
+  engine: ^2.0
+  chains: [ethereum, base]
+  tags: [dex]
+contracts:
+  factory:
+    abi: abi/factory.json
+    addresses:
+      ethereum: "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f"
+      base: "0x8909Dc15e40173Ff4699343b6eB8132c65e18eC6"
+  pair:
+    abi: abi/pair.json
+    claim: { parent: factory }

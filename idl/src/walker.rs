@@ -78,10 +78,84 @@ pub enum WalkError {
     Unsupported(String),
     #[error("type `{0}` referenced via `defined` not found in IDL types[]")]
     UnknownDefined(String),
+    #[error("type `{0}` goes through more than {RESOLVE_DEPTH} references (a cycle?)")]
+    TooManyReferences(String),
+    #[error("data nested more than {NESTING_MAX} levels deep")]
+    TooDeep,
+    #[error("IDL expansion limit exceeded")]
+    TooManyElements,
     #[error("malformed IDL type node: {0}")]
     BadTypeNode(String),
     #[error("trailing {bytes} bytes after struct decode — schema mismatch")]
     TrailingBytes { bytes: usize },
+}
+
+/// The most references ([`resolve`]) one type goes through.
+pub const RESOLVE_DEPTH: usize = 16;
+
+/// The deepest a decoded value nests (structs, options, vecs, arrays,
+/// enums): a recursive type and crafted data never exhaust the stack.
+const NESTING_MAX: u8 = 64;
+
+/// A fixed allowance for fields consuming no bytes, plus a bounded
+/// allowance for the input. Count every decoded node, including structs.
+pub(crate) fn node_limit(bytes: usize) -> usize {
+    65_536 + bytes.min(1 << 20)
+}
+
+/// Keep the same depth and expansion limits on either side of the codec.
+pub(crate) struct Budget {
+    depth: u8,
+    pub(crate) left: usize,
+}
+
+impl Budget {
+    pub(crate) fn new(bytes: usize) -> Self {
+        Self {
+            depth: 0,
+            left: node_limit(bytes),
+        }
+    }
+    pub(crate) fn enter(&mut self) -> Result<(), WalkError> {
+        if self.depth >= NESTING_MAX {
+            return Err(WalkError::TooDeep);
+        }
+        self.left = self.left.checked_sub(1).ok_or(WalkError::TooManyElements)?;
+        self.depth += 1;
+        Ok(())
+    }
+    pub(crate) fn leave(&mut self) {
+        self.depth -= 1;
+    }
+}
+
+/// Checks that every reference a value of type `node` can reach resolves
+/// as [`resolve_present`] reads it (the display's reading too): through
+/// structs, enum payloads, options, vecs and arrays, each type once. A
+/// recursive struct is a type; a reference chain longer than
+/// [`RESOLVE_DEPTH`] (one through options to itself) is not.
+pub fn check_type(types: &[Value], node: &Value) -> Result<(), WalkError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![node];
+    while let Some(node) = todo.pop() {
+        let node = resolve_present(types, node)?;
+        if !seen.insert(std::ptr::from_ref(node)) {
+            continue;
+        }
+        let wrapped = ["coption", "vec"].iter().find_map(|w| node.get(*w));
+        if let Some(inner) = wrapped.or_else(|| node.get("array").and_then(|a| a.get(0))) {
+            todo.push(inner);
+            continue;
+        }
+        let variants = node.get("variants").and_then(Value::as_array);
+        let fields = (node.get("fields").and_then(Value::as_array).into_iter()).chain(
+            (variants.into_iter().flatten())
+                .filter_map(|v| v.get("fields").and_then(Value::as_array)),
+        );
+        // A named field is `{ name, type }`; a tuple variant's, the type.
+        todo.extend(fields.flatten().map(|f| f.get("type").unwrap_or(f)));
+    }
+    Ok(())
 }
 
 /// Cursor over a `&[u8]` slice. Forward-only; each `take_*` advances.
@@ -90,9 +164,8 @@ struct Cursor<'a> {
     offset: usize,
     /// A field whose length the data decides was read.
     sized_by_data: bool,
-    depth: usize,
+    budget: Budget,
     native: bool,
-    nodes_left: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -101,9 +174,8 @@ impl<'a> Cursor<'a> {
             buf,
             offset: 0,
             sized_by_data: false,
-            depth: 0,
+            budget: Budget::new(buf.len()),
             native: false,
-            nodes_left: 65_536usize.saturating_add(buf.len().min(1 << 20)),
         }
     }
 
@@ -176,21 +248,67 @@ fn walk_account<'a>(
     account_name: &str,
     body: &'a [u8],
 ) -> Result<(Value, Cursor<'a>), WalkError> {
-    let entry = idl
-        .accounts
-        .iter()
-        .find(|a| a.name == account_name)
-        .ok_or_else(|| WalkError::UnknownDefined(account_name.to_string()))?;
-
-    // `entry.r#type` is the raw `type` JSON. Two shapes are common:
-    //  1. inline: `{ "kind": "struct", "fields": [...] }`
-    //  2. forward-ref: the type is empty / { "defined": ... } and the
-    //     real struct lives in `idl.types[*]` under the same name.
-    let type_node = effective_type_node(&idl.types, &entry.r#type, account_name);
+    let type_node = account_type(idl, account_name)?;
 
     let mut cursor = Cursor::new(body);
     let value = walk(&idl.types, &mut cursor, type_node)?;
     Ok((value, cursor))
+}
+
+/// The type account `account_name` decodes as, which
+/// [`decode_account_fields`] walks. `accounts[*].type` is the raw `type`
+/// JSON. Two shapes are common:
+///  1. inline: `{ "kind": "struct", "fields": [...] }`
+///  2. forward-ref: the type is empty / { "defined": ... } and the real
+///     struct lives in `idl.types[*]`, under the name it gives or the
+///     account's own.
+pub fn account_type<'a>(idl: &'a Idl, account_name: &str) -> Result<&'a Value, WalkError> {
+    let entry = (idl.accounts.iter())
+        .find(|a| a.name == account_name)
+        .ok_or_else(|| WalkError::UnknownDefined(account_name.to_string()))?;
+    let node = effective_type_node(&idl.types, &entry.r#type, account_name);
+    resolve(&idl.types, node)
+}
+
+/// `node` with each `defined` reference followed through `types` (the
+/// entry's `type`, or the entry): the first node that is no reference. The
+/// one reading of a reference, which [`decode_account_fields`] and the
+/// display both use: a reference `types` does not have, or more than
+/// [`RESOLVE_DEPTH`] of them in a row (a cycle), is an error.
+pub fn resolve<'a>(types: &'a [Value], node: &'a Value) -> Result<&'a Value, WalkError> {
+    follow(types, node, false)
+}
+
+/// [`resolve`], looking through each `option` it reaches too: the type of
+/// the value when one is present. Options are wrappers, not references:
+/// only references count toward [`RESOLVE_DEPTH`], so an optional type that
+/// refers to itself is an error and seventeen options around a byte are
+/// not.
+pub fn resolve_present<'a>(types: &'a [Value], node: &'a Value) -> Result<&'a Value, WalkError> {
+    follow(types, node, true)
+}
+
+fn follow<'a>(types: &'a [Value], start: &'a Value, options: bool) -> Result<&'a Value, WalkError> {
+    let mut node = start;
+    let mut references = 0;
+    loop {
+        if !crate::types::supported_layout(node) {
+            return Err(WalkError::Unsupported("serialization".into()));
+        }
+        node = match (defined_name(node), node.get("option")) {
+            (Some(name), _) if references == RESOLVE_DEPTH => {
+                let first = defined_name(start).unwrap_or(name);
+                return Err(WalkError::TooManyReferences(first.to_owned()));
+            }
+            (Some(name), _) => {
+                references += 1;
+                lookup_type(types, name)
+                    .ok_or_else(|| WalkError::UnknownDefined(name.to_owned()))?
+            }
+            (None, Some(inner)) if options => inner,
+            _ => return Ok(node),
+        };
+    }
 }
 
 /// Only an omitted layout can use the implicit same-name definition.
@@ -205,24 +323,14 @@ fn effective_type_node<'a>(types: &'a [Value], node: &'a Value, account_name: &s
 
 /// The core dispatch — match a `type_node` against the next bytes.
 fn walk(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
-    // A recursive defined type may refer to itself without consuming bytes.
-    if cur.depth >= 64 {
-        return Err(WalkError::Unsupported("IDL nesting exceeds 64".into()));
-    }
-    if cur.nodes_left == 0 {
-        return Err(WalkError::Unsupported("IDL expansion limit".into()));
-    }
-    cur.nodes_left -= 1;
-    cur.depth += 1;
-    let result = walk_node(types, cur, type_node);
-    cur.depth -= 1;
+    let resolved = resolve(types, type_node)?;
+    cur.budget.enter()?;
+    let result = walk_node(types, cur, resolved);
+    cur.budget.leave();
     result
 }
 
 fn walk_node(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
-    if !crate::types::supported_layout(type_node) {
-        return Err(WalkError::Unsupported("serialization".into()));
-    }
     // String primitives: "u8", "bool", "string", "publicKey", ...
     if let Some(prim) = type_node.as_str() {
         return walk_primitive(cur, prim);
@@ -247,12 +355,6 @@ fn walk_node(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result
     if let Some(arr) = type_node.get("array") {
         return walk_array(types, cur, arr);
     }
-    if let Some(name) = defined_name(type_node) {
-        let resolved =
-            lookup_type(types, name).ok_or_else(|| WalkError::UnknownDefined(name.to_string()))?;
-        return walk(types, cur, resolved);
-    }
-
     Err(WalkError::BadTypeNode(type_node.to_string()))
 }
 
@@ -501,8 +603,8 @@ fn walk_items(
             have: cur.remaining(),
         });
     }
-    if n > cur.nodes_left {
-        return Err(WalkError::Unsupported("IDL expansion limit".into()));
+    if n > cur.budget.left {
+        return Err(WalkError::TooManyElements);
     }
     let mut out = Vec::with_capacity(n.min(cur.remaining()).min(256));
     for _ in 0..n {
@@ -885,5 +987,51 @@ mod tests {
             ]),
         );
         assert!(decode_stored_account(&idl, "A", &[7]).is_err());
+    }
+    /// RV-SDK3 C6: a type referring to itself is an error, never a stack
+    /// overflow.
+    #[test]
+    fn a_reference_to_itself_is_an_error() {
+        let idl = idl_with(
+            "Loop",
+            json!({ "kind": "struct", "fields": [{ "name": "a", "type": { "defined": "A" } }] }),
+            json!([{ "name": "A", "type": { "defined": "A" } }]),
+        );
+        let error = decode_account_fields(&idl, "Loop", &[0; 8]).unwrap_err();
+        assert!(
+            matches!(error, WalkError::TooManyReferences(ref a) if a == "A"),
+            "{error}"
+        );
+    }
+
+    /// RV-SDK3 C6: a recursive type nests at most `NESTING_MAX` deep,
+    /// whatever the data says.
+    #[test]
+    fn deep_data_is_an_error_not_a_stack_overflow() {
+        let idl = idl_with(
+            "Node",
+            json!({ "kind": "struct", "fields": [{ "name": "next", "type": { "option": { "defined": "Node" } } }] }),
+            json!([{ "name": "Node", "type": { "kind": "struct", "fields": [{ "name": "next", "type": { "option": { "defined": "Node" } } }] } }]),
+        );
+        let mut body = vec![1u8; 200_000];
+        body.push(0);
+        let error = decode_account_fields(&idl, "Node", &body).unwrap_err();
+        assert!(matches!(error, WalkError::TooDeep), "{error}");
+        // Shallow data still decodes.
+        let value = decode_account_fields(&idl, "Node", &[1, 1, 0]).unwrap();
+        assert!(value["next"]["next"]["next"].is_null(), "{value}");
+    }
+
+    /// RV-SDK3 C6, RV-SDK4 C3: a fixed array of elements of no width is
+    /// bounded apart from the data, never a huge allocation.
+    #[test]
+    fn an_array_of_empty_elements_is_bounded() {
+        let idl = idl_with(
+            "Many",
+            json!({ "kind": "struct", "fields": [{ "name": "xs", "type": { "array": [{ "defined": "Empty" }, 1_000_000_000_000u64] } }] }),
+            json!([{ "name": "Empty", "type": { "kind": "struct", "fields": [] } }]),
+        );
+        let error = decode_account_fields(&idl, "Many", &[0; 8]).unwrap_err();
+        assert!(matches!(error, WalkError::TooManyElements), "{error}");
     }
 }

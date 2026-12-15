@@ -1,0 +1,23 @@
+package:
+  name: mock-package
+  display_name: mock-package
+  description: "Fixture cases for the SDK's native mock host."
+  version: 1.0.0
+  engine: ^2.0
+permissions:
+  http: [api.example.com, other.example.com]
+  secrets:
+    - format: "Bearer {}"
+      header: authorization
+      hosts: [api.example.com]
+      name: API_KEY
+      owner: builder
+    - { hosts: [api.example.com], name: QUERY_KEY, owner: person, query: key }
+    - { name: PRIVATE, owner: builder, reveal: true }
+    - { hmac: true, name: SIGNER, owner: builder }
+  transactions: [evm]
+  signatures:
+    - domains:
+        - { name: Orders }
+      kind: evm-typed-data
+      primary_types: [Order]

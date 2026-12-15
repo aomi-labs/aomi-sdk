@@ -1,0 +1,12 @@
+[package]
+name = "sandbox-svm-reader-guest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# `svm` alone: a Solana reader builds without the EVM feature.
+aomi-sdk = { workspace = true, features = ["svm"] }

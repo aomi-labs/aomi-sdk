@@ -1,0 +1,22 @@
+package:
+  name: evm-lend
+  display_name: "Lend on Base"
+  description: "Supply to or withdraw from Aave V3 on Base, and read a position."
+  version: 1.0.0
+  engine: ^2.0
+  tags: [lending]
+  skills:
+    - description: "Supply to or withdraw from Aave V3 on Base, and read a position."
+      id: evm-lend
+      path: skills/evm-lend.md
+contracts:
+  pool:
+    abi: abi/pool.json
+    addresses: { base: "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
+calls:
+  pool:
+    spender: true
+    functions:
+      supply: { onBehalfOf: $wallet }
+      withdraw: { to: $wallet }
+    titles: { supply: "Supply {asset}", withdraw: "Withdraw {asset}" }

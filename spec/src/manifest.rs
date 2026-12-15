@@ -1,6 +1,8 @@
-//! A package folder's whole `aomi.toml` (CONTRACT.md §8). The host-enforced
-//! part is the sandbox's [`PackageConfig`]; this adds the Library card, skills
-//! and guards, and checks the file against the bundle it ships in.
+//! A package folder's whole `aomi.yaml` (CONTRACT.md §8, Part C of the
+//! design). [`crate::aomi_yaml`] reads the file into the sections below; the
+//! host-enforced part is the sandbox's [`PackageConfig`]; this adds the
+//! Library card, skills and guards, and checks the file against the bundle
+//! it ships in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,7 +23,11 @@ use crate::vocabulary::{
 };
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
-pub(crate) const MANIFEST: &str = "aomi.toml";
+pub(crate) const MANIFEST: &str = crate::aomi_yaml::AOMI_YAML;
+/// The 1.x manifest, refused with the converter's name.
+pub(crate) const OLD_MANIFEST: &str = "aomi.toml";
+/// What a folder or bundle with only an `aomi.toml` is told.
+pub(crate) const MIGRATE: &str = "aomi.toml is the 1.x manifest; convert the project or package with `aomi-build-core migrate <dir>` (aomi build migrate)";
 pub(crate) const COMPONENT: &str = "package.wasm";
 /// The names `[package] engine` had before versioning, each read in stored
 /// releases only as `engine = "^<N>.0"`: `world` (SDK 8 before versioning)
@@ -57,6 +63,8 @@ pub struct PackageManifest {
     pub guards: Option<String>,
     /// `[contracts.<label>]` sections, by label (D2).
     pub contracts: BTreeMap<String, Contract>,
+    /// What only `aomi.yaml` says: tokens, watched events, claim rules.
+    pub extras: crate::aomi_yaml::Extras,
     /// The file as written, as JSON, with the default `chains`: the release
     /// row's manifest.
     pub json: Value,
@@ -110,69 +118,119 @@ struct CardInfo {
     guards: Option<String>,
 }
 
+pub struct PackageHead {
+    pub name: String,
+    /// Generates a contract descriptor: has contracts or defines (not only references) tokens.
+    pub contracts: bool,
+}
+
 impl PackageManifest {
-    /// The JSON Schema of a project or package `aomi.toml`, for editors: the
-    /// sandbox's keys and the rest, each from its Rust types.
+    /// The JSON Schema for editors of a package `aomi.yaml` or a project root
+    /// `aomi.yaml`, from the Rust types.
     pub fn schema() -> Value {
         let mut generator = SchemaSettings::draft07().into_generator();
-        let config = generator.subschema_for::<PackageConfig>();
-        let card = generator.subschema_for::<Card>();
         let root = generator.subschema_for::<crate::RootManifest>();
+        let package = generator.subschema_for::<crate::aomi_yaml::AomiYaml>();
         json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
-            "title": "aomi.toml",
-            "oneOf": [root, { "allOf": [config, card] }],
+            "title": "aomi.yaml: a project root (project:) or a package (package:)",
+            "oneOf": [root, package],
             "definitions": generator.take_definitions(true),
         })
     }
 
-    /// The `[package] name` of an `aomi.toml`, read alone: what finds a
-    /// package before packing it checks the rest.
-    pub fn name(text: &str) -> Result<String, ReleaseRejection> {
-        #[derive(Deserialize)]
-        struct Named {
-            package: Name,
-        }
-        #[derive(Deserialize)]
-        struct Name {
-            name: String,
-        }
-        let named: Named = toml::from_str(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
-        Ok(named.package.name)
+    /// A package `aomi.yaml` read alone, before packing it checks the rest.
+    pub fn head(text: &str) -> Result<PackageHead, ReleaseRejection> {
+        use aomi_sandbox::yaml::Node;
+
+        let node =
+            aomi_sandbox::yaml::load(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
+        let Some(Node::Str(name)) = node.get("package").and_then(|p| p.get("name")) else {
+            return Err(invalid(format!("{MANIFEST}: package.name is required")));
+        };
+        let contracts = matches!(node.get("contracts"), Some(Node::Map(rows)) if !rows.is_empty())
+            || matches!(node.get("tokens"), Some(Node::Map(rows))
+                if rows.iter().any(|(_, token)| matches!(token, Node::Map(_))));
+        let name = name.clone();
+        Ok(PackageHead { name, contracts })
     }
 
+    /// Parses `aomi.yaml`.
     pub fn parse(text: &str) -> Result<Self, ReleaseRejection> {
-        let value: toml::Value =
-            toml::from_str(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
-        // Unknown keys are not read, so the old section name would drop the
-        // package's contracts and their checks without a word.
-        if value.get("onchain").is_some() {
-            return Err(invalid("[onchain] is now [contracts]: rename the section"));
+        let (value, extras) =
+            crate::aomi_yaml::read(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
+        let mut manifest = Self::read(toml_of(&value).expect("a map"))?;
+        // The release row keeps what only aomi.yaml says beside the rest.
+        if !extras.tokens.is_empty() {
+            manifest.json["tokens"] = json!(extras.tokens);
         }
-        Self::read(value)
+        if !extras.watch.is_empty() {
+            let watch: Map<String, Value> = (extras.watch.iter())
+                .map(|(label, events)| {
+                    let events: Map<String, Value> = (events.iter())
+                        .map(|(event, w)| {
+                            let at = match (&w.position, &w.holder, &w.range) {
+                                (Some(a), _, _) => json!({ "position": a }),
+                                (_, Some(a), _) => json!({ "holder": a }),
+                                (_, _, Some(r)) => json!({ "range": r }),
+                                _ => Value::Null,
+                            };
+                            (event.clone(), at)
+                        })
+                        .collect();
+                    (label.clone(), Value::Object(events))
+                })
+                .collect();
+            manifest.json["portfolio"] = json!({ "watch": watch });
+        }
+        if !extras.parts.is_empty() {
+            manifest.json["parts"] = json!(extras.parts);
+        }
+        if !extras.uses.is_empty() {
+            manifest.json["uses"] = json!(extras.uses);
+        }
+        manifest.extras = extras;
+        Ok(manifest)
     }
 
     /// The manifest a release row stores (its [`PackageManifest::json`]).
+    /// Its tokens and watched events come back as [`Self::extras`] and
+    /// stay in [`Self::json`].
     pub fn stored(json: &Value) -> Result<Self, ReleaseRejection> {
-        fn toml(json: &Value) -> Option<toml::Value> {
-            Some(match json {
-                Value::Null => return None,
-                Value::Bool(b) => toml::Value::Boolean(*b),
-                Value::Number(n) => match n.as_i64() {
-                    Some(i) => toml::Value::Integer(i),
-                    None => toml::Value::Float(n.as_f64()?),
-                },
-                Value::String(s) => toml::Value::String(s.clone()),
-                Value::Array(items) => toml::Value::Array(items.iter().filter_map(toml).collect()),
-                Value::Object(map) => toml::Value::Table(
-                    map.iter()
-                        .filter_map(|(k, v)| Some((k.clone(), toml(v)?)))
-                        .collect(),
-                ),
-            })
+        let mut rest = json.clone();
+        let parts = rest.as_object_mut().and_then(|m| m.remove("parts"));
+        let uses = rest.as_object_mut().and_then(|m| m.remove("uses"));
+        let (tokens, portfolio) = match rest.as_object_mut() {
+            Some(map) => (map.remove("tokens"), map.remove("portfolio")),
+            None => (None, None),
+        };
+        let value = toml_of(&rest).ok_or_else(|| invalid(format!("{MANIFEST}: not a table")))?;
+        let mut manifest = Self::read(value)?;
+        let bad = |key: &str, e: serde_json::Error| invalid(format!("{MANIFEST}: {key}: {e}"));
+        if let Some(tokens) = tokens {
+            manifest.extras.tokens =
+                serde_json::from_value(tokens.clone()).map_err(|e| bad("tokens", e))?;
+            manifest.json["tokens"] = tokens;
         }
-        let value = toml(json).ok_or_else(|| invalid(format!("{MANIFEST}: not a table")))?;
-        Self::read(value)
+        if let Some(portfolio) = portfolio {
+            let watch = portfolio.get("watch").cloned().unwrap_or_default();
+            manifest.extras.watch = match watch {
+                Value::Null => Default::default(),
+                watch => serde_json::from_value(watch).map_err(|e| bad("portfolio", e))?,
+            };
+            manifest.json["portfolio"] = portfolio;
+        }
+        if let Some(parts) = parts {
+            manifest.extras.parts =
+                serde_json::from_value(parts.clone()).map_err(|e| bad("parts", e))?;
+            manifest.json["parts"] = parts;
+        }
+        if let Some(uses) = uses {
+            manifest.extras.uses =
+                serde_json::from_value(uses.clone()).map_err(|e| bad("uses", e))?;
+            manifest.json["uses"] = uses;
+        }
+        Ok(manifest)
     }
 
     fn read(value: toml::Value) -> Result<Self, ReleaseRejection> {
@@ -213,7 +271,7 @@ impl PackageManifest {
             (None, None) => {
                 return Err(ReleaseRejection::new(
                     RejectionCode::EngineInvalid,
-                    "[package] engine is required: write engine = \"^1.0\"",
+                    "[package] engine is required: write engine = \"^2.0\"",
                 ));
             }
         };
@@ -252,6 +310,7 @@ impl PackageManifest {
             skills: package.skills,
             guards: package.guards,
             contracts,
+            extras: Default::default(),
             json,
         })
     }
@@ -296,6 +355,8 @@ impl PackageManifest {
         &self,
         members: &BTreeMap<String, Vec<u8>>,
     ) -> Result<Option<Descriptor>, ReleaseRejection> {
+        // Token addresses and feeds first, so their errors name the token.
+        self.check_token_addresses().map_err(invalid)?;
         if self.contracts.is_empty() {
             return Ok(None);
         }
@@ -305,13 +366,35 @@ impl PackageManifest {
             .map_err(invalid)
     }
 
-    /// The icon, skill and guards paths.
+    /// The canonical `descriptor.json` the file compiles to, its interface
+    /// files read from `folder`; `None` without contracts.
+    pub fn compile_descriptor(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<Option<Vec<u8>>, ReleaseRejection> {
+        let mut members = BTreeMap::new();
+        for path in self.members() {
+            if let Ok(bytes) = std::fs::read(folder.join(&path)) {
+                members.insert(path, bytes);
+            }
+        }
+        Ok(self.descriptor(&members)?.map(|d| d.bytes(&members)))
+    }
+
+    /// The icon, skill, guards, contract and token icon paths.
     fn assets(&self) -> impl Iterator<Item = &str> {
-        self.icon
-            .as_deref()
-            .into_iter()
+        let mut paths: Vec<&str> = (self.icon.as_deref().into_iter())
             .chain(self.skills.iter().map(|skill| skill.path.as_str()))
             .chain(self.guards.as_deref())
+            .chain(self.contracts.values().filter_map(|c| c.icon.as_deref()))
+            .chain(self.contracts.values().filter_map(|c| match &c.token {
+                Some(crate::contracts::TokenEntry::Own(t)) => t.icon.as_deref(),
+                _ => None,
+            }))
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        paths.into_iter()
     }
 
     /// What a release packed or published now must say: `engine`, not an
@@ -320,12 +403,12 @@ impl PackageManifest {
         match self.old_engine_key {
             Some("contract") => {
                 return Err(invalid(
-                    "[package] contract is the name before SDK 8; write engine = \"^1.0\" and a version",
+                    "[package] contract is the name before SDK 8; write engine = \"^2.0\" and a version",
                 ));
             }
             Some(key) => {
                 return Err(invalid(format!(
-                    "[package] {key} is the name before SDK 8 versioning; write engine = \"^1.0\" and a version"
+                    "[package] {key} is the name before SDK 8 versioning; write engine = \"^2.0\" and a version"
                 )));
             }
             None => {}
@@ -406,6 +489,20 @@ impl PackageManifest {
         if let Some(icon) = &self.icon {
             check_icon(icon, &members[icon]).map_err(|e| invalid(format!("icon {icon}: {e}")))?;
         }
+        // Contract and token icons are SVGs held to the package icon's rules.
+        for (label, contract) in &self.contracts {
+            let token = match &contract.token {
+                Some(crate::contracts::TokenEntry::Own(t)) => t.icon.as_deref(),
+                _ => None,
+            };
+            for (key, icon) in [("contracts", contract.icon.as_deref()), ("tokens", token)] {
+                let Some(icon) = icon.filter(|i| Some(*i) != self.icon.as_deref()) else {
+                    continue;
+                };
+                check_icon(icon, &members[icon])
+                    .map_err(|e| invalid(format!("{key}.{label}.icon {icon}: {e}")))?;
+            }
+        }
         for skill in &self.skills {
             std::str::from_utf8(&members[&skill.path])
                 .map_err(|_| invalid(format!("skill {} is not UTF-8 text", skill.path)))?;
@@ -415,6 +512,7 @@ impl PackageManifest {
                 .map_err(|e| invalid(format!("{path}: {e:#}")))?;
         }
         let descriptor = self.descriptor(members)?;
+        self.check_watch(members).map_err(invalid)?;
         if let Some(descriptor) = &descriptor
             && !descriptor.written(&members[DESCRIPTOR], members)
         {
@@ -496,6 +594,164 @@ impl PackageManifest {
         Ok(())
     }
 
+    /// Token addresses and oracle feeds through the one address-map check
+    /// (known chains the package covers, valid addresses).
+    fn check_token_addresses(&self) -> Result<(), String> {
+        let chains = self.chains.as_deref().unwrap_or_default();
+        for (label, token) in &self.extras.tokens {
+            let map = |v: &Value| -> Vec<(String, String)> {
+                (v.as_object().into_iter().flatten())
+                    .map(|(c, a)| (c.clone(), a.as_str().unwrap_or_default().to_owned()))
+                    .collect()
+            };
+            if let Some(address) = token.get("address") {
+                // A native coin's chains are checked where its entry compiles.
+                let mut entries = map(address);
+                let written = entries.len();
+                entries.retain(|(_, a)| a != crate::contracts::NATIVE);
+                if written > 0 && entries.is_empty() {
+                    continue;
+                }
+                crate::contracts::address_map(
+                    &format!("tokens.{label}.address"),
+                    entries.iter().map(|(c, a)| (c, a)),
+                    chains,
+                )?;
+            }
+            if let Some(oracle) = token
+                .get("price")
+                .and_then(|p| p.get("oracle"))
+                .filter(|o| !o.is_null())
+            {
+                let entries = map(oracle);
+                crate::contracts::address_map(
+                    &format!("tokens.{label}.price.oracle"),
+                    entries.iter().map(|(c, a)| (c, a)),
+                    chains,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `portfolio.watch`: each event and argument is in the contract's ABI.
+    fn check_watch(&self, members: &BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+        for (label, events) in &self.extras.watch {
+            let contract = &self.contracts[label];
+            let path = contract.interface(label).unwrap_or_default();
+            let abi: alloy_json_abi::JsonAbi = (members.get(&path))
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .ok_or_else(|| format!("portfolio.watch.{label}: {path} is not in the bundle"))?;
+            for (event, watch) in events {
+                let found = (abi.events.get(event))
+                    .and_then(|overloads| overloads.first())
+                    .ok_or_else(|| format!("portfolio.watch.{label}.{event}: no such event"))?;
+                let args: Vec<&String> = (watch.position.iter())
+                    .chain(&watch.holder)
+                    .chain(watch.range.iter().flatten())
+                    .collect();
+                for arg in args {
+                    if !found.inputs.iter().any(|i| &i.name == arg) {
+                        return Err(format!(
+                            "portfolio.watch.{label}.{event}: no argument {arg}"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The host dispatches by export name across all parts. Check claims
+    /// against the same set of local and imported exports it will load.
+    pub(crate) fn check_readers(
+        &self,
+        readers: &[(String, Option<String>)],
+    ) -> Result<(), ReleaseRejection> {
+        let local = readers
+            .iter()
+            .map(|(name, part)| (name.clone(), part.as_deref()));
+        let imported = self
+            .extras
+            .uses
+            .keys()
+            .map(|label| (label.replace('-', "_"), self.reader_part(label)));
+        let mut exports = BTreeMap::new();
+        for (name, part) in local.chain(imported) {
+            if let Some(part) = part
+                && !self.extras.parts.contains_key(part)
+            {
+                return Err(invalid(format!(
+                    "reader {name} reads part {part}, which {MANIFEST} does not declare; a reader of the whole package has PART = None"
+                )));
+            }
+            if exports.insert(name.clone(), part).is_some() {
+                return Err(invalid(format!("duplicate reader name {name}")));
+            }
+        }
+        let readers = exports.iter().map(|(name, part)| (name.as_str(), *part));
+        for (label, contract) in &self.contracts {
+            if contract.claim.is_some()
+                && crate::reader_index(label, self.reader_part(label), readers.clone()).is_none()
+            {
+                return Err(invalid(format!(
+                    "contracts.{label}: claimed but no Portfolio reader reads it"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The scope a claim belongs to, independent of the order of exported readers.
+    pub fn reader_part(&self, label: &str) -> Option<&str> {
+        self.extras
+            .parts
+            .iter()
+            .find(|(_, labels)| labels.iter().any(|l| l == label))
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The deployments of the tokens this package defines, resolved once:
+    /// (label, chain, address normalized by family, address as written).
+    /// A definition without `address` has its contract's, so this is what
+    /// the descriptor stores. EVM addresses are lowercased; a Solana mint
+    /// keeps its case, which is significant.
+    pub fn token_deployments(&self) -> Vec<(&str, &str, String, &str)> {
+        let mut out = Vec::new();
+        for (label, contract) in &self.contracts {
+            let Some(crate::contracts::TokenEntry::Own(_)) = &contract.token else {
+                continue;
+            };
+            for (chain, address) in &contract.address {
+                let normal = match family(chain) {
+                    Some(aomi_sandbox::Family::Evm) => address.to_ascii_lowercase(),
+                    _ => address.clone(),
+                };
+                out.push((label.as_str(), chain.as_str(), normal, address.as_str()));
+            }
+        }
+        out
+    }
+
+    /// C5: a token this package defines at an address a listed token has
+    /// (`listed`: (chain, address normalized as [`Self::token_deployments`]
+    /// does) → its reference, such as `aomi/tokens:usdc`) must refer to it
+    /// instead. The token list comes from the registry's release, so the
+    /// host runs this at publish; a local build runs it when given a list.
+    pub fn check_tokens(
+        &self,
+        listed: &BTreeMap<(String, String), String>,
+    ) -> Result<(), ReleaseRejection> {
+        for (label, chain, normal, written) in self.token_deployments() {
+            if let Some(reference) = listed.get(&(chain.to_owned(), normal)) {
+                return Err(invalid(format!(
+                    "tokens.{label}: {chain} {written:?} is {reference}; refer to it"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// `[limits]` within the §9 maxima.
     fn check_limits(&self) -> Result<(), String> {
         let limits = &self.config.limits;
@@ -525,6 +781,52 @@ impl PackageManifest {
             None => Ok(()),
         }
     }
+}
+
+/// What an `aomi.yaml` is: a project root (`project:`) or a package
+/// (`package:`). A file with both, or neither, is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Project,
+    Package,
+}
+
+/// The kind of a parsed `aomi.yaml`.
+pub fn kind(node: &aomi_sandbox::yaml::Node) -> Result<Kind, String> {
+    match (node.get("project").is_some(), node.get("package").is_some()) {
+        (true, false) => Ok(Kind::Project),
+        (false, true) => Ok(Kind::Package),
+        (true, true) => {
+            Err("a file has project: (a project root) or package: (a package), not both".into())
+        }
+        (false, false) => {
+            Err("project: (a project root) or package: (a package) is required".into())
+        }
+    }
+}
+
+/// The kind of an `aomi.yaml` text.
+pub fn kind_of(text: &str) -> Result<Kind, String> {
+    kind(&aomi_sandbox::yaml::load(text)?)
+}
+
+/// JSON as TOML: a stored manifest, or what `aomi.yaml` compiles to.
+pub(crate) fn toml_of(json: &Value) -> Option<toml::Value> {
+    Some(match json {
+        Value::Null => return None,
+        Value::Bool(b) => toml::Value::Boolean(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => toml::Value::Integer(i),
+            None => toml::Value::Float(n.as_f64()?),
+        },
+        Value::String(s) => toml::Value::String(s.clone()),
+        Value::Array(items) => toml::Value::Array(items.iter().filter_map(toml_of).collect()),
+        Value::Object(map) => toml::Value::Table(
+            map.iter()
+                .filter_map(|(k, v)| Some((k.clone(), toml_of(v)?)))
+                .collect(),
+        ),
+    })
 }
 
 fn invalid(message: impl Into<String>) -> ReleaseRejection {
@@ -598,6 +900,11 @@ impl StoredManifest<'_> {
         self.0["limits"].as_object().cloned().unwrap_or_default()
     }
 
+    /// `tools.<short>.icon`: the path of its rows' icon in the bundle.
+    pub fn tool_icon(&self, short: &str) -> Option<String> {
+        self.0["tools"][short]["icon"].as_str().map(str::to_owned)
+    }
+
     /// Whether tool `short` (its short name) writes: its `[tools.<short>]
     /// writes`; unclassified, whether the package reaches any network host,
     /// so an unclassified network tool counts (fail closed).
@@ -620,9 +927,10 @@ fn entries<T: DeserializeOwned>(list: &Value) -> Vec<T> {
 mod tests {
     use super::*;
 
-    fn manifest(fields: &str) -> Result<PackageManifest, ReleaseRejection> {
+    /// An `aomi.yaml` with `package` lines added, then the other sections.
+    fn manifest(package: &str, rest: &str) -> Result<PackageManifest, ReleaseRejection> {
         PackageManifest::parse(&format!(
-            "[package]\nname = \"example\"\ndescription = \"Example\"\nversion = \"1.0.0\"\nengine = \"^1.0\"\n{fields}"
+            "package:\n  name: example\n  display_name: Example\n  description: Example\n  version: 1.0.0\n  engine: ^2.0\n{package}{rest}"
         ))
     }
 
@@ -636,9 +944,10 @@ mod tests {
             ("evm:*", "svm", false),
             ("svm:*", "evm", false),
         ] {
-            let package = manifest(&format!(
-                "chains = [{chain:?}]\n[capabilities]\ntransactions = [{permission:?}]"
-            ))
+            let package = manifest(
+                &format!("  chains: [{chain:?}]\n"),
+                &format!("permissions:\n  transactions: [{permission}]\n"),
+            )
             .unwrap();
             assert_eq!(
                 package.check_chains().is_ok(),
@@ -652,13 +961,17 @@ mod tests {
             ("evm:*", true),
             ("svm:*", false),
         ] {
-            let package = manifest(&format!("chains = [{chain:?}]\n[[capabilities.signatures]]\nkind = \"evm-typed-data\"\ndomains = [{{ chain_id = 8453 }}]")).unwrap();
+            let package = manifest(
+                &format!("  chains: [{chain:?}]\n"),
+                "permissions:\n  signatures:\n    - { kind: evm-typed-data, domains: [{ chain_id: 8453 }] }\n",
+            )
+            .unwrap();
             assert_eq!(package.check_chains().is_ok(), covered, "{chain}");
         }
         for bad in ["*", "base:*", "solana:*", "1", "unknown"] {
-            assert!(manifest(&format!("chains = [{bad:?}]")).is_err());
+            assert!(manifest(&format!("  chains: [{bad:?}]\n"), "").is_err());
         }
-        assert!(manifest("chains = [\"svm\", \"svm:*\"]").is_err());
+        assert!(manifest("  chains: [svm, \"svm:*\"]\n", "").is_err());
     }
 
     #[test]
@@ -673,8 +986,14 @@ mod tests {
         ] {
             let wildcard = format!("{f}:*");
             for selector in [name, &wildcard] {
-                let package = |key| {
-                    manifest(&format!("chains = [{selector:?}]\n[contracts.pool]\naddress = {{ {key:?} = {address:?} }}")).unwrap()
+                let package = |key: &str| {
+                    manifest(
+                        &format!("  chains: [{selector:?}]\n"),
+                        &format!(
+                            "contracts:\n  pool:\n    addresses: {{ {key:?}: {address:?} }}\n"
+                        ),
+                    )
+                    .unwrap()
                 };
                 assert!(package(name).descriptor(&BTreeMap::new()).is_ok());
                 assert!(package(&wildcard).descriptor(&BTreeMap::new()).is_err());
@@ -685,7 +1004,7 @@ mod tests {
 
     #[test]
     fn stored_and_written_chain_words_have_one_spelling() {
-        let written = manifest("chains = [\"evm\", \"svm\", \"base\"]").unwrap();
+        let written = manifest("  chains: [evm, svm, base]\n", "").unwrap();
         assert_eq!(
             written.json["package"]["chains"],
             json!(["evm:*", "svm:*", "base"])
@@ -697,11 +1016,589 @@ mod tests {
             written.chains
         );
         assert_eq!(StoredManifest(&old).chains(), written.chains);
-        assert!(manifest("").unwrap().chains.is_none());
+        assert!(manifest("", "").unwrap().chains.is_none());
         let inferred = manifest(
-            "[contracts.pool]\naddress = { base = \"0x0000000000000000000000000000000000000001\" }",
+            "",
+            "contracts:\n  pool:\n    addresses: { base: \"0x0000000000000000000000000000000000000001\" }\n",
         )
         .unwrap();
         assert_eq!(inferred.json["package"]["chains"], json!(["base"]));
+    }
+
+    /// A13: a stored release reloads with its tokens and watched events.
+    #[test]
+    fn a_stored_release_keeps_its_tokens_and_watches() {
+        let m = manifest(
+            "  chains: [base]\n",
+            "contracts:\n  positions: { addresses: { base: \"0x0000000000000000000000000000000000000001\" } }\ntokens:\n  usdc: aomi/tokens:usdc\n  mine: { address: { base: \"0x0000000000000000000000000000000000000002\" }, symbol: MINE, name: Mine, decimals: 18, price: market }\nportfolio:\n  watch:\n    positions:\n      Collect: { position: tokenId }\n      Transfer: { holder: to }\n",
+        )
+        .unwrap();
+        let again = PackageManifest::stored(&m.json).unwrap();
+        assert_eq!(again.json, m.json);
+        assert_eq!(again.extras.tokens, m.extras.tokens);
+        assert_eq!(again.extras.tokens.len(), 2);
+        assert_eq!(
+            format!("{:?}", again.extras.watch),
+            format!("{:?}", m.extras.watch)
+        );
+        assert_eq!(again.extras.watch["positions"].len(), 2);
+        assert_eq!(again.contracts, m.contracts);
+    }
+
+    /// A11: readers are held to their part and each claim to a reader of
+    /// its scope, not counted.
+    #[test]
+    fn every_claim_has_a_reader_of_its_scope() {
+        let m = manifest(
+            "  chains: [base]\n",
+            "contracts:\n  factory: { addresses: { base: \"0x0000000000000000000000000000000000000001\" } }\n  pair:\n    claim: { parent: factory }\n",
+        )
+        .unwrap();
+        let reader = |part: Option<&str>| vec![("pairs".to_owned(), part.map(str::to_owned))];
+        assert!(m.check_readers(&reader(None)).is_ok());
+        let e = m.check_readers(&reader(Some("v9"))).unwrap_err().message;
+        assert!(e.contains("reader pairs reads part v9"), "{e}");
+        let e = m.check_readers(&[]).unwrap_err().message;
+        assert_eq!(
+            e,
+            "contracts.pair: claimed but no Portfolio reader reads it"
+        );
+        // A package without claims may still ship a whole-package reader.
+        let plain = manifest("", "").unwrap();
+        assert!(plain.check_readers(&reader(None)).is_ok());
+        assert!(plain.check_readers(&[]).is_ok());
+    }
+
+    #[test]
+    fn named_readers_and_standard_references_round_trip() {
+        let m = manifest(
+            "  chains: [base]\n",
+            r#"parts:
+  v3:
+    name: Lending V3
+    contracts:
+      loans: { claim: { api: rust } }
+contracts:
+  vault:
+    claim: { api: rust }
+    uses: aomi/erc4626@^1
+"#,
+        )
+        .unwrap();
+        let stored = PackageManifest::stored(&m.json).unwrap();
+        assert_eq!(stored.json, m.json);
+        assert_eq!(stored.reader_part("loans"), Some("v3"));
+        assert_eq!(stored.extras.uses["vault"], "aomi/erc4626@^1");
+        assert!(
+            stored
+                .check_readers(&[("read".into(), Some("v3".into()))])
+                .is_ok()
+        );
+        assert!(stored.check_readers(&[("read".into(), None)]).is_err());
+        // The global export table cannot hold a duplicate even in another part.
+        let local = ("vault".to_owned(), Some("v3".to_owned()));
+        let error = stored.check_readers(&[local]).unwrap_err();
+        assert!(error.message.contains("duplicate reader name vault"));
+    }
+
+    #[test]
+    fn imported_aliases_count_when_binding_local_claims() {
+        let m = manifest(
+            "  chains: [base]\n",
+            r#"contracts:
+  pool: { claim: { api: rust } }
+  v3-vault:
+    claim: { api: rust }
+    uses: aomi/erc4626@^1
+"#,
+        )
+        .unwrap();
+        let local = |name: &str| [(name.to_owned(), None)];
+        m.check_readers(&local("pool")).unwrap();
+        let error = m.check_readers(&local("positions")).unwrap_err();
+        assert!(error.message.contains("contracts.pool"));
+        let error = m.check_readers(&local("v3_vault")).unwrap_err();
+        assert!(error.message.contains("duplicate reader name v3_vault"));
+    }
+
+    #[test]
+    fn reader_index_preserves_export_order_and_refuses_ambiguity() {
+        let readers = [
+            ("other", None),
+            ("base", Some("v3")),
+            ("v3_pool", Some("v3")),
+        ];
+        let index = |label, part| crate::reader_index(label, part, readers.into_iter());
+        assert_eq!(index("v3-pool", Some("v3")), Some(2));
+        assert_eq!(index("pool", Some("v3")), None);
+        assert_eq!(index("pool", None), Some(0));
+        assert_eq!(index("pool", Some("v2")), None);
+    }
+
+    /// C5: what the build refuses once the interface files are in hand.
+    mod build_refusals {
+        use super::*;
+
+        const ADDR: &str = "\"0x0000000000000000000000000000000000000001\"";
+
+        fn abi(functions: &[(&str, &[&str], &[&str])], events: &[(&str, &[&str])]) -> Vec<u8> {
+            let param = |t: &&str| {
+                let (ty, name) = t.split_once(' ').unwrap_or((t, ""));
+                json!({ "name": name, "type": ty, "internalType": ty })
+            };
+            let field = |t: &&str| {
+                let mut p = param(t);
+                p["indexed"] = json!(false);
+                p
+            };
+            let mut items: Vec<Value> = (functions.iter())
+                .map(|(name, inputs, outputs)| {
+                    json!({
+                        "type": "function", "name": name, "stateMutability": "view",
+                        "inputs": inputs.iter().map(param).collect::<Vec<_>>(),
+                        "outputs": outputs.iter().map(param).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            items.extend(events.iter().map(|(name, inputs)| {
+                json!({
+                    "type": "event", "name": name, "anonymous": false,
+                    "inputs": inputs.iter().map(field).collect::<Vec<_>>(),
+                })
+            }));
+            serde_json::to_vec(&items).unwrap()
+        }
+
+        fn compiled(rest: &str, files: &[(&str, Vec<u8>)]) -> Result<(), String> {
+            let m = manifest("  chains: [base]\n", rest).map_err(|e| e.message)?;
+            let members: BTreeMap<String, Vec<u8>> = files
+                .iter()
+                .map(|(p, b)| (p.to_string(), b.clone()))
+                .collect();
+            m.descriptor(&members).map_err(|e| e.message)?;
+            m.check_watch(&members)
+        }
+
+        #[test]
+        fn confirm_must_be_a_function_of_the_parent_taking_an_address_and_returning_bool() {
+            let factory = abi(&[("isMetaMorpho", &["address"], &["bool"])], &[]);
+            let wrong = abi(&[("isMetaMorpho", &["uint256"], &["bool"])], &[]);
+            let rest = format!(
+                "contracts:\n  factory: {{ abi: abi/factory.json, addresses: {{ base: {ADDR} }} }}\n  vault:\n    claim: {{ parent: factory, confirm: isMetaMorpho }}\n"
+            );
+            compiled(&rest, &[("abi/factory.json", factory)]).unwrap();
+            let e = compiled(&rest, &[("abi/factory.json", wrong)]).unwrap_err();
+            assert!(
+                e.contains("claim.confirm: isMetaMorpho must take (address) and return bool"),
+                "{e}"
+            );
+            let missing = rest.replace("isMetaMorpho }", "isVault }");
+            let e = compiled(&missing, &[("abi/factory.json", abi(&[], &[]))]).unwrap_err();
+            assert!(e.contains("claim.confirm: isVault must take"), "{e}");
+        }
+
+        #[test]
+        fn the_answer_comes_from_a_contract_at_a_fixed_address() {
+            let rest = "contracts:\n  registry:\n    claim: { api: rust }\n  atoken:\n    claim: { parent: registry }\npermissions:\n  http: [api.example.com]\n";
+            let e = compiled(rest, &[]).unwrap_err();
+            assert!(
+                e.contains("claim.parent: registry has no fixed address"),
+                "{e}"
+            );
+            let rest = "contracts:\n  atoken:\n    claim: { parent: nobody }\n";
+            let e = compiled(rest, &[]).unwrap_err();
+            assert!(
+                e.contains("claim.parent: nobody is not a contracts label"),
+                "{e}"
+            );
+        }
+
+        #[test]
+        fn an_address_rule_names_a_list_function() {
+            let good = abi(&[("getAllATokens", &[], &["address[]"])], &[]);
+            let bad = abi(&[("getAllATokens", &[], &["address"])], &[]);
+            let rest = format!(
+                "contracts:\n  provider: {{ abi: abi/provider.json, addresses: {{ base: {ADDR} }} }}\n  atoken:\n    claim: {{ address: provider.getAllATokens }}\n"
+            );
+            compiled(&rest, &[("abi/provider.json", good)]).unwrap();
+            let e = compiled(&rest, &[("abi/provider.json", bad)]).unwrap_err();
+            assert!(
+                e.contains("claim.address: getAllATokens must take () and return address[]"),
+                "{e}"
+            );
+        }
+
+        #[test]
+        fn a_watched_event_and_argument_are_in_the_abi() {
+            let positions = abi(
+                &[],
+                &[("Collect", &["uint256 tokenId", "address recipient"])],
+            );
+            let rest = |arg: &str, event: &str| {
+                format!(
+                    "contracts:\n  positions: {{ abi: abi/positions.json, addresses: {{ base: {ADDR} }} }}\nportfolio:\n  watch:\n    positions:\n      {event}: {{ position: {arg} }}\n"
+                )
+            };
+            let files = [("abi/positions.json", positions)];
+            compiled(&rest("tokenId", "Collect"), &files).unwrap();
+            let e = compiled(&rest("tokenId2", "Collect"), &files).unwrap_err();
+            assert_eq!(e, "portfolio.watch.positions.Collect: no argument tokenId2");
+            let e = compiled(&rest("tokenId", "Burn"), &files).unwrap_err();
+            assert_eq!(e, "portfolio.watch.positions.Burn: no such event");
+        }
+
+        #[test]
+        fn a_defined_token_at_a_listed_address_must_refer_to_it() {
+            let usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+            let m = manifest(
+                "  chains: [base]\n",
+                &format!(
+                    "tokens:\n  my-usdc: {{ address: {{ base: \"{usdc}\" }}, symbol: MYUSDC, name: Mine, decimals: 6, price: market }}\n"
+                ),
+            )
+            .unwrap();
+            let listed = BTreeMap::from([(
+                ("base".to_string(), usdc.to_ascii_lowercase()),
+                "aomi/tokens:usdc".to_string(),
+            )]);
+            let e = m.check_tokens(&listed).unwrap_err().message;
+            assert_eq!(
+                e,
+                format!("tokens.my-usdc: base \"{usdc}\" is aomi/tokens:usdc; refer to it")
+            );
+            assert!(m.check_tokens(&BTreeMap::new()).is_ok());
+
+            // A3: a definition on its contract's address is checked at that
+            // address; a Solana mint matches with its case kept.
+            let jup = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN";
+            let m = manifest(
+                "  chains: [base, solana]\n",
+                &format!(
+                    "contracts:\n  usdc: {{ addresses: {{ base: \"{usdc}\" }} }}\n  jup: {{ addresses: {{ solana: \"{jup}\" }} }}\ntokens:\n  usdc: {{ symbol: USDC, name: USD Coin, decimals: 6 }}\n  jup: {{ symbol: JUP, name: Jupiter, decimals: 6 }}\n"
+                ),
+            )
+            .unwrap();
+            let e = m.check_tokens(&listed).unwrap_err().message;
+            assert_eq!(
+                e,
+                format!("tokens.usdc: base \"{usdc}\" is aomi/tokens:usdc; refer to it")
+            );
+            let listed_jup = |mint: &str| {
+                BTreeMap::from([(
+                    ("solana".to_string(), mint.to_string()),
+                    "aomi/tokens:jup".to_string(),
+                )])
+            };
+            let e = m.check_tokens(&listed_jup(jup)).unwrap_err().message;
+            assert!(e.starts_with("tokens.jup: solana"), "{e}");
+            assert!(m.check_tokens(&listed_jup(&jup.to_lowercase())).is_ok());
+        }
+
+        #[test]
+        fn an_address_of_the_wrong_shape_is_refused() {
+            let e = compiled(
+                "contracts:\n  pool:\n    addresses: { base: \"0x1234\" }\n",
+                &[],
+            )
+            .unwrap_err();
+            assert!(e.contains("[contracts.pool]"), "{e}");
+            let e = compiled(
+                "contracts:\n  pool:\n    addresses: { solana: \"0x0000000000000000000000000000000000000001\" }\n",
+                &[],
+            )
+            .unwrap_err();
+            assert!(e.contains("[contracts.pool]"), "{e}");
+        }
+
+        /// N1: a package declaring native coins (the token registry) serves
+        /// each of its chains with exactly one, with an icon; an alias is a
+        /// token at an address on each of the native coin's chains.
+        #[test]
+        fn a_served_chain_without_a_native_coin_is_refused() {
+            const ETH: &str = "symbol: ETH, name: Ether, decimals: 18";
+            const ARC: &str = "\"0x3600000000000000000000000000000000000000\"";
+            let natives = |chains: &str, rest: &str| {
+                let m =
+                    manifest(&format!("  chains: [{chains}]\n"), rest).map_err(|e| e.message)?;
+                m.descriptor(&BTreeMap::new()).map_err(|e| e.message)
+            };
+            let icon = "icon: icons/eth.svg";
+            let price = "price: { market: \"coingecko:ethereum\" }";
+            let ok = format!(
+                "contracts:\n  eth: {{ addresses: {{ ethereum: native, base: native }} }}\ntokens:\n  eth: {{ {ETH}, {icon}, {price} }}\n"
+            );
+            let descriptor = natives("ethereum, base", &ok).unwrap().unwrap();
+            let eth = &descriptor.contracts["eth"];
+            assert_eq!(eth.address["base"], crate::contracts::NATIVE);
+            let Some(crate::TokenEntry::Own(token)) = &eth.token else {
+                panic!("an own token");
+            };
+            assert_eq!(token.price, Some(json!({ "market": "coingecko:ethereum" })));
+
+            let e = natives("ethereum, base, solana", &ok).unwrap_err();
+            assert_eq!(e, "natives: solana is served but has no native coin");
+            let e = natives(
+                "ethereum, base",
+                &format!("contracts:\n  eth: {{ addresses: {{ ethereum: native, base: native }} }}\ntokens:\n  eth: {{ {ETH}, {price} }}\n"),
+            )
+            .unwrap_err();
+            assert_eq!(e, "[contracts.eth] token: a native coin needs an icon");
+            let e = natives(
+                "ethereum",
+                &format!("contracts:\n  eth: {{ addresses: {{ ethereum: native }} }}\n  weth: {{ addresses: {{ ethereum: native }} }}\ntokens:\n  eth: {{ {ETH}, {icon} }}\n  weth: {{ {ETH}, {icon} }}\n"),
+            )
+            .unwrap_err();
+            assert_eq!(e, "natives: ethereum has two native coins (eth, weth)");
+            let e = natives(
+                "ethereum",
+                &format!("contracts:\n  eth: {{ abi: abi/eth.json, addresses: {{ ethereum: native }} }}\ntokens:\n  eth: {{ {ETH}, {icon} }}\n"),
+            )
+            .unwrap_err();
+            assert!(e.contains("is a token definition only"), "{e}");
+            let e = natives(
+                "ethereum",
+                &format!("contracts:\n  eth: {{ addresses: {{ ethereum: native }} }}\ntokens:\n  eth: {{ {ETH}, {icon}, price: market }}\n"),
+            )
+            .unwrap_err();
+            assert!(e.contains("priced by { market: id }"), "{e}");
+
+            // Arc's USDC: the native coin, also a 6-decimal token at 0x3600….
+            let arc = |alias_chains: &str| {
+                natives(
+                    "arc, arc-testnet",
+                    &format!(
+                        "contracts:\n  usdc-native: {{ addresses: {{ arc: native, arc-testnet: native }} }}\n  usdc-arc: {{ addresses: {{ {alias_chains} }} }}\ntokens:\n  usdc-native: {{ symbol: USDC, name: USD Coin, decimals: 18, icon: icons/usdc.svg, alias: usdc-arc }}\n  usdc-arc: {{ symbol: USDC, name: USD Coin, decimals: 6 }}\n"
+                    ),
+                )
+            };
+            arc(&format!("arc: {ARC}, arc-testnet: {ARC}")).unwrap();
+            let e = arc(&format!("arc: {ARC}")).unwrap_err();
+            assert!(
+                e.contains("token alias usdc-arc: not a token with an address on each"),
+                "{e}"
+            );
+            let e = natives(
+                "base",
+                &format!("contracts:\n  usdc: {{ addresses: {{ base: {ARC} }} }}\n  t: {{ addresses: {{ base: {ARC} }} }}\ntokens:\n  usdc: {{ symbol: USDC, name: USD Coin, decimals: 6 }}\n  t: {{ symbol: T, name: T, decimals: 6, alias: usdc }}\n"),
+            )
+            .unwrap_err();
+            assert!(e.contains("only a native coin has an alias"), "{e}");
+        }
+
+        /// A7: token addresses, oracle feeds and listed claims go through the
+        /// one address-map check, through pack.
+        #[test]
+        fn token_oracle_and_listed_addresses_are_checked_by_chain() {
+            let pack = |rest: &str| {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(
+                    dir.path().join("aomi.yaml"),
+                    format!("package:\n  name: t\n  display_name: T\n  description: T.\n  version: 1.0.0\n  engine: ^2.0\n  chains: [base, solana]\n{rest}"),
+                )
+                .unwrap();
+                crate::Bundle::pack(
+                    dir.path(),
+                    None,
+                    &crate::EvaluatorIds,
+                    &crate::BuiltBy::spec(),
+                )
+                .map(|_| ())
+                .map_err(|e| e.message)
+            };
+            let usdc = "\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\"";
+            let jup = "\"JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN\"";
+            const T: &str = "symbol: T, name: T, decimals: 6";
+            pack(&format!("tokens:\n  usdc: {{ address: {{ base: {usdc} }}, {T}, price: market }}\n  jup: {{ address: {{ solana: {jup} }}, {T} }}\n")).unwrap();
+            for (rest, error) in [
+                (
+                    format!("tokens:\n  t: {{ address: {{ base: \"0x1234\" }}, {T} }}\n"),
+                    "tokens.t.address.base",
+                ),
+                (
+                    format!("tokens:\n  t: {{ address: {{}}, {T} }}\n"),
+                    "tokens.t.address: no address",
+                ),
+                (
+                    format!("tokens:\n  t: {{ address: {{ ethereum: {usdc} }}, {T} }}\n"),
+                    "ethereum is not in package.chains",
+                ),
+                (
+                    format!("tokens:\n  t: {{ address: {{ solana: {usdc} }}, {T} }}\n"),
+                    "tokens.t.address.solana",
+                ),
+                (
+                    format!(
+                        "tokens:\n  t: {{ address: {{ base: {usdc} }}, {T}, underlying: x, price: {{ oracle: {{ base: \"0x12\" }} }} }}\n"
+                    ),
+                    "tokens.t.price.oracle.base",
+                ),
+                (
+                    format!(
+                        "tokens:\n  t: {{ address: {{ solana: JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN }}, {T} }}\n"
+                    ),
+                    "in quotes",
+                ),
+                (
+                    format!("contracts:\n  v:\n    claim: {{ address: {{ solana: [{usdc}] }} }}\n"),
+                    "claim.address.solana",
+                ),
+                (
+                    format!("contracts:\n  v:\n    claim: {{ address: {{ mars: [{usdc}] }} }}\n"),
+                    "mars is not a known chain",
+                ),
+            ] {
+                let e = pack(&rest).unwrap_err();
+                assert!(e.contains(error), "{rest}: {e}");
+            }
+        }
+
+        /// A2: token facts are in the descriptor, so the release's envelope
+        /// (and the approval of it) binds them: the host's token loader reads
+        /// them there, decimals per chain, and moving a token voids the
+        /// approval.
+        #[test]
+        fn token_facts_are_bound_to_the_release_approval() {
+            let pack = |usdc: &str| {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(
+                    dir.path().join("aomi.yaml"),
+                    format!("package:\n  name: t\n  display_name: T\n  description: T.\n  version: 1.0.0\n  engine: ^2.0\n  chains: [base, solana]\ncontracts:\n  ausdc: {{ addresses: {{ base: \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }} }}\ntokens:\n  usdc: {{ address: {{ base: \"{usdc}\" }}, symbol: USDC, name: USD Coin, decimals: 6 }}\n  ausdc: {{ symbol: aBasUSDC, name: Aave Base USDC, decimals: {{ base: 6 }}, underlying: usdc, price: market }}\n  jup: {{ address: {{ solana: \"JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN\" }}, symbol: JUP, name: Jupiter, decimals: 6 }}\n"),
+                )
+                .unwrap();
+                crate::Bundle::pack(
+                    dir.path(),
+                    None,
+                    &crate::EvaluatorIds,
+                    &crate::BuiltBy::spec(),
+                )
+                .unwrap()
+            };
+            let first = pack("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913");
+            let d = first.descriptor().unwrap();
+            let own = |label: &str| match &d.contracts[label].token {
+                Some(crate::contracts::TokenEntry::Own(t)) => t.clone(),
+                other => panic!("{label}: {other:?}"),
+            };
+            // A token-only label, and one on a contract's address.
+            assert_eq!(
+                d.contracts["usdc"].address["base"],
+                "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+            );
+            assert_eq!(own("usdc").decimals.on("base"), Some(6));
+            assert_eq!(
+                d.contracts["ausdc"].address["base"],
+                "0x4e65fe4dba92790696d040ac24aa414708f5c0ab"
+            );
+            assert_eq!(own("ausdc").price, Some(json!("market")));
+            assert_eq!(own("jup").decimals.on("solana"), Some(6));
+            assert_eq!(
+                d.contracts["jup"].address["solana"],
+                "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+            );
+
+            let approved = first.envelope();
+            let moved = pack("0xaf88d065e77c8cC2239327C5EDb3A432268e5831").envelope();
+            assert_ne!(approved.hash(), moved.hash());
+            let approval = (Some(approved.hash()), Some(approved.json()));
+            assert!(!crate::guards::Envelope::verified(
+                (&moved.hash(), &moved.json()),
+                (approval.0.as_deref(), approval.1.as_ref()),
+            ));
+            let same = pack("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913").envelope();
+            assert_eq!(same.hash(), approved.hash());
+        }
+
+        /// A14: a token-only label works in a spender list; a rate names
+        /// a view function of the token's ABI and its underlying a token.
+        #[test]
+        fn token_labels_and_rate_functions_resolve() {
+            let usdc = "\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\"";
+            let vault = abi(&[("convertToAssets", &["uint256"], &["uint256"])], &[]);
+            let rest = |rate: &str, underlying: &str| {
+                format!(
+                    "contracts:\n  pool: {{ addresses: {{ base: {ADDR} }} }}\n  ausdc: {{ abi: abi/ausdc.json, addresses: {{ base: \"0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB\" }} }}\ntokens:\n  usdc: {{ address: {{ base: {usdc} }}, symbol: USDC, name: USD Coin, decimals: 6 }}\n  ausdc: {{ symbol: aUSDC, name: Aave USDC, decimals: 6, underlying: {underlying}, price: {{ rate: {rate} }} }}\ncalls:\n  pool:\n    spender: [usdc]\n    functions: {{}}\n"
+                )
+            };
+            let files = [("abi/ausdc.json", vault)];
+            compiled(&rest("convertToAssets", "usdc"), &files).unwrap();
+            let e = compiled(&rest("convertToAsset", "usdc"), &files).unwrap_err();
+            assert!(
+                e.contains("token price rate convertToAsset: no view function"),
+                "{e}"
+            );
+            let e = compiled(&rest("convertToAssets", "usd"), &files).unwrap_err();
+            assert!(
+                e.contains("token underlying usd is not another token"),
+                "{e}"
+            );
+        }
+
+        #[test]
+        fn debt_tokens_describe_liabilities_only() {
+            let yaml = r#"tokens:
+  unit: { address: { base: "0x0000000000000000000000000000000000000011" }, symbol: UNIT, name: Unit, decimals: 6 }
+  owed: { address: { base: "0x0000000000000000000000000000000000000012" }, symbol: dUNIT, name: Unit debt, decimals: 6, tags: [debt], underlying: unit }
+"#;
+            compiled(yaml, &[]).unwrap();
+            for invalid in [
+                yaml.replace(", underlying: unit", ""),
+                yaml.replace("[debt]", "[debt, policy]"),
+                yaml.replace("[debt]", "[debt], price: market"),
+            ] {
+                assert!(compiled(&invalid, &[]).unwrap_err().contains("token debt"));
+            }
+        }
+
+        /// A12: contract and token icons are checked as the package icon is.
+        #[test]
+        fn contract_and_token_icons_are_svgs() {
+            let icon = std::fs::read(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../sandbox/tests/fixtures/icon.svg"
+            ))
+            .unwrap();
+            let pack = |key: &str, bytes: &[u8]| {
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(dir.path().join("pool.svg"), &icon).unwrap();
+                std::fs::write(dir.path().join("t.svg"), &icon).unwrap();
+                std::fs::write(dir.path().join(key), bytes).unwrap();
+                std::fs::write(
+                    dir.path().join("aomi.yaml"),
+                    format!("package:\n  name: t\n  display_name: T\n  description: T.\n  version: 1.0.0\n  engine: ^2.0\n  chains: [base]\ncontracts:\n  pool: {{ addresses: {{ base: {ADDR} }}, icon: pool.svg }}\ntokens:\n  t: {{ address: {{ base: \"0x0000000000000000000000000000000000000002\" }}, symbol: T, name: T, decimals: 6, icon: t.svg }}\n"),
+                )
+                .unwrap();
+                crate::Bundle::pack(
+                    dir.path(),
+                    None,
+                    &crate::EvaluatorIds,
+                    &crate::BuiltBy::spec(),
+                )
+                .map(|_| ())
+                .map_err(|e| e.message)
+            };
+            pack("pool.svg", &icon).unwrap();
+            let e = pack("pool.svg", b"not an svg").unwrap_err();
+            assert!(e.starts_with("contracts.pool.icon pool.svg"), "{e}");
+            let e = pack("t.svg", b"not an svg").unwrap_err();
+            assert!(e.starts_with("tokens.t.icon t.svg"), "{e}");
+        }
+
+        #[test]
+        fn a_claimed_contract_compiles_without_an_address() {
+            let pair = abi(&[("token0", &[], &["address"])], &[]);
+            let rest = format!(
+                "contracts:\n  factory: {{ addresses: {{ base: {ADDR} }} }}\n  pair:\n    abi: abi/pair.json\n    claim: {{ parent: factory }}\n"
+            );
+            let m = manifest("  chains: [base]\n", &rest).unwrap();
+            let members = BTreeMap::from([("abi/pair.json".to_string(), pair)]);
+            let d = m.descriptor(&members).unwrap().unwrap();
+            let pair = &d.contracts["pair"];
+            assert!(pair.address.is_empty());
+            assert_eq!(pair.reads, ["token0()"]);
+            assert_eq!(
+                pair.claim.as_ref().and_then(|c| c.parent.as_deref()),
+                Some("factory")
+            );
+        }
     }
 }

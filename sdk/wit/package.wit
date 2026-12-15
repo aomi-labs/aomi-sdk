@@ -1,7 +1,7 @@
 // aomi:package — the frozen contract between a sandboxed package and the Aomi backend.
-// Contract version 1. Design: CONTRACT.md in this folder. Every host check named below
+// Contract version 2. Design: CONTRACT.md in this folder. Every host check named below
 // fails the call with one named error line (CONTRACT.md §9) unless it says otherwise.
-package aomi:%package@1.1.0;
+package aomi:%package@2.0.0;
 
 interface types {
   /// A JSON document as UTF-8 text. The host parses it and refuses invalid JSON.
@@ -78,12 +78,137 @@ interface types {
     schema: json,
     audience: tool-audience,
     continuation: bool,
+    /// Places orders or changes state off-chain: read-only agents refuse it.
+    /// None is unclassified, which counts as writing when the package reaches
+    /// any network host.
+    writes: option<bool>,
+    /// Bundle path of the SVG for the tool's rows; the package icon when none.
+    icon: option<string>,
+  }
+
+  /// A position reader (`Portfolio` in the SDK).
+  record reader-def {
+    /// Short name, `[a-z0-9_]`, unique in the package.
+    name: string,
+    /// The part of the package it reads (`v3`), or none for the whole package.
+    part: option<string>,
   }
 
   record manifest {
     /// Must equal the contract version the host runs (1).
     contract: u32,
     tools: list<tool-def>,
+    readers: list<reader-def>,
+  }
+
+  /// Where a reader reads: one chain, pinned to one block (EVM) when given.
+  /// Reads see `view.block(n)`, or latest with none.
+  record read-context {
+    chain: chain,
+    block: option<u64>,
+  }
+
+  /// What a position is. Raw facts only: the host adds symbols, decimals,
+  /// prices and values.
+  enum position-kind {
+    /// A token that is a claim on another (aTokens, LSTs held as receipts).
+    receipt,
+    /// Shares of a vault, redeemable for an underlying asset.
+    vault,
+    /// A share of a pool's reserves (an LP token).
+    pool-share,
+    /// A concentrated-liquidity position (an NFT with a tick range).
+    concentrated,
+    /// One account in a lending market: what is supplied and borrowed.
+    lending,
+    /// Tokens staked or locked in a contract, with rewards.
+    staked,
+    /// Something to claim later: a withdrawal request, vesting, rewards.
+    claim,
+    /// A perpetual or margin position.
+    perp,
+    /// A position that pays only on an outcome (prediction markets, options).
+    contingent,
+  }
+
+  /// What a leg's amount means.
+  enum leg-role {
+    /// The wallet's balance of the position token itself (shares, LP tokens).
+    held,
+    /// The position token's total supply.
+    total-supply,
+    /// The pool's whole reserve of the asset.
+    reserve,
+    /// The underlying the wallet's holding is worth or redeems for now.
+    underlying,
+    /// Supplied to a lending market.
+    supplied,
+    /// Borrowed from a lending market.
+    borrowed,
+    /// Posted as collateral (perps, CDPs).
+    collateral,
+    /// Staked or locked.
+    staked,
+    /// Rewards earned and not yet claimed.
+    reward,
+    /// Claimable now or later (a withdrawal, a vesting amount).
+    claimable,
+    /// Fees owed to the position (concentrated liquidity).
+    fees,
+    /// Size of a long position, in the asset.
+    long,
+    /// Size of a short position, in the asset.
+    short,
+    /// Shares of one outcome.
+    outcome,
+  }
+
+  record leg {
+    role: leg-role,
+    /// Token address (EVM 0x, lowercase) or mint (SVM).
+    asset: string,
+    /// Raw integer amount in the asset's smallest unit, as a decimal string.
+    amount: string,
+  }
+
+  /// A concentrated position's range: ticks and raw liquidity.
+  record tick-range {
+    lower: s32,
+    upper: s32,
+    liquidity: string,
+  }
+
+  record position {
+    kind: position-kind,
+    /// The contract the position lives in: the vault, the pair, the market.
+    contract: string,
+    /// A position id inside the contract (an NFT id, an account), when it has one.
+    id: option<string>,
+    legs: list<leg>,
+    /// Concentrated positions only.
+    range: option<tick-range>,
+    /// Lending only: the protocol's own health factor as a decimal string
+    /// ("1.85"), as the protocol reports it; none without debt.
+    health: option<string>,
+  }
+
+  /// An NFT: its contract and token id (a decimal string).
+  record nft-id {
+    contract: string,
+    id: string,
+  }
+
+  /// One claimed thing a reader reads: a fixed set of shapes, so the host
+  /// never builds reader-specific data.
+  variant item {
+    /// A contract address (a vault, a pair, a market's pool).
+    contract(string),
+    /// An NFT the wallet owns (a Uniswap V3 position).
+    nft(nft-id),
+    /// An account key (a Solana obligation, a sub-account).
+    account(string),
+    /// A market id inside a contract (a Morpho Blue market, as 0x hex).
+    market(string),
   }
 
   enum image-type { png, jpeg }
@@ -343,6 +468,28 @@ interface log {
   emit: func(level: level, message: string);
 }
 
+/// The read-only door: what the host calls on a package's position readers
+/// (`describe` lists them). Each call runs on a fresh instance with no
+/// wallets in scope and no person secrets; chain reads only on `ctx.chain`.
+/// An interface, not world functions: a world-level export named `read`
+/// collides with libc's `read` in the core module.
+interface reader {
+  use types.{tool-error, read-context, position, item};
+
+  /// Claim step: is `contract` one of `reader`'s? Run once per contract for
+  /// everyone, never per wallet; the host caches the answer.
+  confirm: func(reader: string, contract: string, ctx: read-context) -> result<bool, tool-error>;
+
+  /// Discover step, for a reader of a `claim: api` contract: the items its
+  /// API knows for `wallet`, which no inventory lists. Candidates only: the
+  /// host reads them with `read`, and the chain decides.
+  discover: func(reader: string, wallet: string, ctx: read-context) -> result<list<item>, tool-error>;
+
+  /// Read step: the positions of `wallet` in the claimed `items`, at `ctx`'s
+  /// block. Every item is of the shape the reader takes; another fails the call.
+  read: func(reader: string, items: list<item>, wallet: string, ctx: read-context) -> result<list<position>, tool-error>;
+}
+
 interface continuation {
   use types.{host-error};
 
@@ -351,6 +498,44 @@ interface continuation {
   /// Returns `none` for non-venue commits or commits in other states.
   /// Fails with `continuation_invalid` if this call has no continuation.
   signed-transaction: func() -> result<option<string>, host-error>;
+}
+
+/// How the package describes its call in the person's trace (CONTRACT.md §18). A
+/// hint, not a result: the host resolves every token, chain and address itself, sanitizes
+/// and shortens every string, and decides which parts apply to the outcome.
+interface trace {
+  /// A token by symbol, or by address (EVM) or mint (Solana), on a chain named as the
+  /// host names chains ("base", "solana").
+  record token-ref { chain: option<string>, query: string }
+  /// A decimal amount the venue gave. `reported`: the venue says it happened (a fill);
+  /// otherwise a quote. Never the amount the transaction moves; the host derives that.
+  record quoted { token: token-ref, amount: string, reported: bool }
+  /// `glyph`: a name from the host's glyph list; others are dropped.
+  record text-tag { glyph: option<string>, text: string }
+  /// A market ("BTC-USD perp", "BTC/USDT"), a side ("Long", "YES"), a size ("10 @ 55¢").
+  record market-tag { name: string, side: option<string>, size: option<string> }
+  record count-tag { n: u64, noun: string }
+  record address-tag { chain: option<string>, address: string }
+  enum state { pending, open, partial, filled, delivered, canceled, failed, sandbox }
+
+  variant tag {
+    chain(string),
+    token(token-ref),
+    quoted(quoted),
+    text(text-tag),
+    market(market-tag),
+    count(count-tag),
+    address(address-tag),
+    status(state),
+  }
+
+  record detail { label: string, value: string }
+
+  record summary { glyph: option<string>, tags: list<tag>, details: list<detail> }
+
+  /// The call's summary; a later `set` replaces it, and a call that ends in an error
+  /// has none. The host keeps 8 tags and 16 details and cuts every string to 256 bytes.
+  set: func(summary: summary);
 }
 
 world %package {
@@ -380,6 +565,7 @@ world %package {
   import simulation;
   import log;
   import continuation;
+  import trace;
 
   use types.{manifest, call-context, outcome, tool-error};
 
@@ -392,4 +578,7 @@ world %package {
   /// host fields (`wallet_id`, `commit_id`) removed. Host checks the outcome per
   /// CONTRACT.md §3 and the limits in §9.
   export call-tool: func(name: string, args: string, ctx: call-context) -> result<outcome, tool-error>;
+
+  /// The read-only door for position readers.
+  export reader;
 }

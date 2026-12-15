@@ -2,7 +2,7 @@
 //! answered from a [`Fixture`] with the sandbox's per-call checks.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -68,7 +68,7 @@ const SVM_METHODS: [&str; 11] = [
     "getProgramAccounts",
 ];
 
-/// The part of `aomi.toml` the sandbox enforces per call.
+/// The part of `aomi.yaml` (its `permissions`) the sandbox enforces per call.
 #[derive(Clone, Debug, Deserialize)]
 struct Manifest {
     #[serde(default)]
@@ -127,10 +127,17 @@ struct LimitsToml {
 
 impl Manifest {
     fn read(dir: &Path) -> Result<Self, String> {
-        let path = dir.join("aomi.toml");
+        let path = dir.join("aomi.yaml");
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let node =
+            aomi_sandbox::yaml::load(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let permissions = (node.get("permissions"))
+            .map(aomi_sandbox::yaml::Node::json)
+            .unwrap_or_default();
+        let sections = aomi_sandbox::permission_sections(&permissions);
+        serde_json::from_value(Value::Object(sections))
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn slot(&self, name: &str) -> Option<&Slot> {
@@ -146,7 +153,7 @@ pub struct Case {
 }
 
 impl Case {
-    /// Reads `path` (relative to `package_dir`, the crate holding `aomi.toml`).
+    /// Reads `path` (relative to `package_dir`, the crate holding `aomi.yaml`).
     pub fn load(package_dir: impl AsRef<Path>, path: impl AsRef<Path>) -> Result<Self, String> {
         let dir = package_dir.as_ref().to_path_buf();
         let file = dir.join(path.as_ref());
@@ -176,9 +183,16 @@ impl Case {
         });
         let state = mock.state.borrow();
         let observed = state.observe(result);
+        // A refused call keeps no trace; on a package error the SDK never sets one.
+        let traced = match observed {
+            Observed::Refused { .. } => None,
+            _ => state.traced(),
+        };
         fixture::verdict(
             &fixture.expect,
             &observed,
+            fixture.trace.as_ref(),
+            traced.as_ref(),
             &state.replies,
             &state.exchanges,
             state.records,
@@ -251,6 +265,9 @@ struct State {
     failure: Option<HostError>,
     revealed: Vec<String>,
     signed_tx: Option<String>,
+    /// Every secret value the call fetched, for the trace's redaction.
+    accessed: BTreeSet<String>,
+    trace: Option<aomi_sandbox::trace::Summary>,
 }
 
 impl Mock {
@@ -328,6 +345,8 @@ impl Mock {
                     .continuation
                     .as_ref()
                     .and_then(|c| c.signed_tx.clone()),
+                accessed: BTreeSet::new(),
+                trace: None,
             }),
         }
     }
@@ -366,12 +385,21 @@ impl State {
         })
     }
 
-    fn secret(&self, name: &str) -> Option<String> {
+    fn secret(&mut self, name: &str) -> Option<String> {
         let slot = self.manifest.slot(name)?;
         if slot.owner == Owner::Person && (self.ctx.account_id.is_none() || self.ctx.public) {
             return None;
         }
-        self.secrets.get(name).filter(|v| !v.is_empty()).cloned()
+        let value = self.secrets.get(name).filter(|v| !v.is_empty()).cloned()?;
+        self.accessed.insert(value.clone());
+        Some(value)
+    }
+
+    /// The summary as the sandbox hands it over: bounded, and redacted against every secret
+    /// the call fetched.
+    fn traced(&self) -> Option<aomi_sandbox::trace::Summary> {
+        let clean = aomi_sandbox::trace::redactor(self.accessed.iter().cloned().collect());
+        self.trace.clone().map(|summary| summary.bounded(clean))
     }
 
     fn in_scope(&self, chain: &Chain) -> bool {
@@ -770,7 +798,7 @@ impl Host for Mock {
     }
 
     fn has_secret(&self, slot: &str) -> bool {
-        self.state.borrow().secret(slot).is_some()
+        self.state.borrow_mut().secret(slot).is_some()
     }
 
     fn hmac_sha256(&self, slot: &str, message: &[u8]) -> Result<Vec<u8>, HostError> {
@@ -807,6 +835,70 @@ impl Host for Mock {
             )));
         }
         Ok(state.signed_tx.clone())
+    }
+
+    fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary) {
+        self.state.borrow_mut().trace = Some(summary_json(summary));
+    }
+}
+
+/// The summary in the form the sandbox returns and a fixture's `trace` is written in.
+fn summary_json(
+    s: &crate::bindings::aomi::package::trace::Summary,
+) -> aomi_sandbox::trace::Summary {
+    use crate::bindings::aomi::package::trace as wit;
+    use aomi_sandbox::trace::{
+        AddressTag, CountTag, Detail, MarketTag, Quoted, State, Summary, Tag, TextTag, TokenRef,
+    };
+    let token = |t: &wit::TokenRef| TokenRef {
+        chain: t.chain.clone(),
+        query: t.query.clone(),
+    };
+    let tag = |tag: &wit::Tag| match tag {
+        wit::Tag::Chain(chain) => Tag::Chain(chain.clone()),
+        wit::Tag::Token(t) => Tag::Token(token(t)),
+        wit::Tag::Quoted(q) => Tag::Quoted(Quoted {
+            token: token(&q.token),
+            amount: q.amount.clone(),
+            reported: q.reported,
+        }),
+        wit::Tag::Text(t) => Tag::Text(TextTag {
+            glyph: t.glyph.clone(),
+            text: t.text.clone(),
+        }),
+        wit::Tag::Market(m) => Tag::Market(MarketTag {
+            name: m.name.clone(),
+            side: m.side.clone(),
+            size: m.size.clone(),
+        }),
+        wit::Tag::Count(c) => Tag::Count(CountTag {
+            n: c.n,
+            noun: c.noun.clone(),
+        }),
+        wit::Tag::Address(a) => Tag::Address(AddressTag {
+            chain: a.chain.clone(),
+            address: a.address.clone(),
+        }),
+        wit::Tag::Status(state) => Tag::Status(match state {
+            wit::State::Pending => State::Pending,
+            wit::State::Open => State::Open,
+            wit::State::Partial => State::Partial,
+            wit::State::Filled => State::Filled,
+            wit::State::Delivered => State::Delivered,
+            wit::State::Canceled => State::Canceled,
+            wit::State::Failed => State::Failed,
+            wit::State::Sandbox => State::Sandbox,
+        }),
+    };
+    Summary {
+        glyph: s.glyph.clone(),
+        tags: s.tags.iter().map(tag).collect(),
+        details: (s.details.iter())
+            .map(|d| Detail {
+                label: d.label.clone(),
+                value: d.value.clone(),
+            })
+            .collect(),
     }
 }
 

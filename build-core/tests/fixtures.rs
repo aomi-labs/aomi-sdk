@@ -49,7 +49,7 @@ fn varied(case: &str, vary: impl FnOnce(&mut Value)) -> (TempDir, PathBuf) {
     let (folder, wasm) = example("hello-reader");
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("fixtures")).unwrap();
-    for file in ["aomi.toml", "icon.svg"] {
+    for file in ["aomi.yaml", "icon.svg"] {
         std::fs::copy(folder.join(file), dir.path().join(file)).unwrap();
     }
     for entry in std::fs::read_dir(folder.join("fixtures")).unwrap() {
@@ -151,7 +151,7 @@ fn a_host_off_the_allowlist_is_refused_by_the_sandbox() {
 fn a_component_without_cases_still_checks_its_description() {
     let (folder, wasm) = example("hello-reader");
     let dir = tempfile::tempdir().unwrap();
-    for file in ["aomi.toml", "icon.svg"] {
+    for file in ["aomi.yaml", "icon.svg"] {
         std::fs::copy(folder.join(file), dir.path().join(file)).unwrap();
     }
     let (report, ok) = test(dir.path(), &wasm, &[]);
@@ -163,10 +163,10 @@ fn a_component_without_cases_still_checks_its_description() {
 fn describe_cannot_reach_an_allowed_host_even_without_cases() {
     let dir = tempfile::tempdir().unwrap();
     let (folder, _) = example("hello-reader");
-    let manifest = std::fs::read_to_string(folder.join("aomi.toml"))
+    let manifest = std::fs::read_to_string(folder.join("aomi.yaml"))
         .unwrap()
         .replace("coins.llama.fi", "describe.invalid");
-    std::fs::write(dir.path().join("aomi.toml"), manifest).unwrap();
+    std::fs::write(dir.path().join("aomi.yaml"), manifest).unwrap();
     std::fs::copy(folder.join("icon.svg"), dir.path().join("icon.svg")).unwrap();
     let wasm = Path::new(ROOT).join("sandbox/tests/fixtures/describe-http.wasm");
     for with_case in [false, true] {

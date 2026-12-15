@@ -2,7 +2,6 @@ use clap::Args;
 use eyre::{Context, Result};
 use std::path::Path;
 use std::process::Command;
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 
 use crate::client::GenClientArgs;
 use crate::specs::{GenSpecsArgs, Source};
@@ -88,7 +87,7 @@ pub fn run(args: NewArgs) -> Result<()> {
 
     let root = project_root()?;
     if let Some(path) = list(&root, &name)? {
-        println!("✓ listed {path} in {}", root.join("aomi.toml").display());
+        println!("✓ listed {path} in {}", root.join("aomi.yaml").display());
     }
 
     if !args.no_build {
@@ -114,18 +113,18 @@ pub fn run(args: NewArgs) -> Result<()> {
     Ok(())
 }
 
-/// Lists `packages/<name>` in the root `aomi.toml` as a `[[packages]]`
-/// entry, as `aomi build new package` does; nothing when the root has no
-/// `[project]` or already lists the package. Returns the path it added.
+/// Lists `packages/<name>` in the root `aomi.yaml` (`packages:`), as
+/// `aomi build new package` does; nothing when the root has no `project:` or
+/// already lists the package. Returns the path it added. The rest of the
+/// file, comments too, is left as written.
 fn list(root: &Path, name: &str) -> Result<Option<String>> {
-    let manifest = root.join("aomi.toml");
+    let manifest = root.join("aomi.yaml");
     let Ok(text) = std::fs::read_to_string(&manifest) else {
         return Ok(None);
     };
-    let mut doc: DocumentMut = text
-        .parse()
-        .with_context(|| format!("{} is not valid TOML", manifest.display()))?;
-    if !doc.contains_key("project") {
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text)
+        .with_context(|| format!("{} is not valid YAML", manifest.display()))?;
+    if doc.get("project").is_none() {
         return Ok(None);
     }
     let folder = package_dir(root, name);
@@ -134,23 +133,41 @@ fn list(root: &Path, name: &str) -> Result<Option<String>> {
         .unwrap_or(&folder)
         .to_string_lossy()
         .replace('\\', "/");
-    let packages = doc
-        .entry("packages")
-        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
-        .as_array_of_tables_mut()
-        .ok_or_else(|| eyre::eyre!("packages in {} is not [[packages]]", manifest.display()))?;
-    if packages
-        .iter()
-        .any(|entry| entry.get("path").and_then(Item::as_str) == Some(path.as_str()))
-    {
+    let listed = doc.get("packages").and_then(serde_yaml::Value::as_sequence);
+    if listed.is_some_and(|items| items.iter().any(|p| p.as_str() == Some(path.as_str()))) {
         return Ok(None);
     }
-    let mut entry = Table::new();
-    entry["path"] = value(&path);
-    packages.push(entry);
-    std::fs::write(&manifest, doc.to_string())
+    std::fs::write(&manifest, with_package(&text, &path))
         .with_context(|| format!("failed to write {}", manifest.display()))?;
     Ok(Some(path))
+}
+
+/// `text` with `path` added to its `packages:` list: on the list's own line
+/// when it is written inline, after its last item when it is a block, or as
+/// a new `packages:` line.
+fn with_package(text: &str, path: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    match lines.iter().position(|l| l.starts_with("packages:")) {
+        Some(i) => {
+            let rest = lines[i]["packages:".len()..].trim();
+            if let Some(inner) = rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                let inner = inner.trim();
+                out[i] = match inner.is_empty() {
+                    true => format!("packages: [{path}]"),
+                    false => format!("packages: [{inner}, {path}]"),
+                };
+            } else {
+                let mut last = i;
+                while last + 1 < lines.len() && lines[last + 1].trim_start().starts_with("- ") {
+                    last += 1;
+                }
+                out.insert(last + 1, format!("  - {path}"));
+            }
+        }
+        None => out.push(format!("packages: [{path}]")),
+    }
+    out.join("\n") + "\n"
 }
 
 #[cfg(test)]
@@ -160,20 +177,24 @@ mod tests {
     #[test]
     fn a_new_package_is_listed_once() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("aomi.toml"),
-            "[project]\npublisher = \"me\"\n",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("aomi.yaml"), "project:\n  publisher: me\n").unwrap();
         assert_eq!(
             list(dir.path(), "demo").unwrap().as_deref(),
             Some("packages/demo")
         );
         assert_eq!(list(dir.path(), "demo").unwrap(), None);
-        let text = std::fs::read_to_string(dir.path().join("aomi.toml")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("aomi.yaml")).unwrap();
         assert_eq!(
             text,
-            "[project]\npublisher = \"me\"\n\n[[packages]]\npath = \"packages/demo\"\n"
+            "project:\n  publisher: me\npackages: [packages/demo]\n"
+        );
+        // A block list gains an item; comments stay.
+        assert_eq!(
+            with_package(
+                "# root\nproject:\n  publisher: me\npackages:\n  - a\nagents: []\n",
+                "b"
+            ),
+            "# root\nproject:\n  publisher: me\npackages:\n  - a\n  - b\nagents: []\n"
         );
         // A Cargo workspace without a project root is left alone.
         let bare = tempfile::tempdir().unwrap();
@@ -184,14 +205,14 @@ mod tests {
     fn a_listed_package_is_found_by_name() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
-            dir.path().join("aomi.toml"),
-            "[project]\npublisher = \"me\"\n\n[[packages]]\npath = \"tools/llama\"\n",
+            dir.path().join("aomi.yaml"),
+            "project:\n  publisher: me\npackages: [tools/llama]\n",
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("tools/llama")).unwrap();
         std::fs::write(
-            dir.path().join("tools/llama/aomi.toml"),
-            "[package]\nname = \"defillama\"\n",
+            dir.path().join("tools/llama/aomi.yaml"),
+            "package:\n  name: defillama\n",
         )
         .unwrap();
         assert_eq!(

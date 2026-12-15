@@ -313,7 +313,7 @@ fn exchanges_are_strict_and_the_verdict_runs_in_order() {
     let replies = case.replies();
     let mut exchanges = case.exchanges();
     let ok = Observed::Data(json!({ "ok": true }));
-    let unused = verdict(&case.expect, &ok, &replies, &exchanges, 0).unwrap_err();
+    let unused = verdict(&case.expect, &ok, None, None, &replies, &exchanges, 0).unwrap_err();
     assert!(
         unused.contains("expected requests not made: POST api.example.com/v1"),
         "{unused}"
@@ -322,7 +322,7 @@ fn exchanges_are_strict_and_the_verdict_runs_in_order() {
     assert!(exchanges.answer(&seen("/v2", "", b"")).is_none());
     let reply = exchanges.answer(&seen("/v1", "", b"")).unwrap();
     assert_eq!(reply.body_bytes(), br#"{"ok":true}"#);
-    let unexpected = verdict(&case.expect, &ok, &replies, &exchanges, 2).unwrap_err();
+    let unexpected = verdict(&case.expect, &ok, None, None, &replies, &exchanges, 2).unwrap_err();
     assert!(
         unexpected.starts_with("unexpected requests:"),
         "{unexpected}"
@@ -330,9 +330,9 @@ fn exchanges_are_strict_and_the_verdict_runs_in_order() {
 
     let mut exchanges = case.exchanges();
     exchanges.answer(&seen("/v1", "", b"")).unwrap();
-    assert!(verdict(&case.expect, &ok, &replies, &exchanges, 1).is_ok());
+    assert!(verdict(&case.expect, &ok, None, None, &replies, &exchanges, 1).is_ok());
     assert_eq!(
-        verdict(&case.expect, &ok, &replies, &exchanges, 2).unwrap_err(),
+        verdict(&case.expect, &ok, None, None, &replies, &exchanges, 2).unwrap_err(),
         "2 HTTP records for 1 exchanges"
     );
 }

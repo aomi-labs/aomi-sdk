@@ -25,7 +25,10 @@ pub use schema::{
     InstructionSchema, ProgramSchema, SchemaError, SchemaFormat, WrapperLayout, decode_instruction,
 };
 pub use types::{Framework, Idl, IdlAccountDef, IdlInstruction};
-pub use walker::{WalkError, decode_account_fields, decode_stored_account};
+pub use walker::{
+    RESOLVE_DEPTH, WalkError, account_type, check_type, decode_account_fields,
+    decode_stored_account, resolve, resolve_present,
+};
 
 /// Errors surfaced while parsing / decoding an IDL.
 #[derive(Debug, Error)]

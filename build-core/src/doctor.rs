@@ -31,14 +31,14 @@ struct Doctor {
     code: bool,
 }
 
-/// Checks `path`: a project root (`[project]` in its `aomi.toml`) with its
-/// agents and packages, or one package folder.
+/// Checks `path`: a project root (`project:` in its `aomi.yaml`) with its
+/// agents and packages, or one package folder (`package:`).
 pub fn run(path: &Path) -> Value {
     let mut doctor = Doctor::default();
-    match std::fs::read_to_string(path.join("aomi.toml")) {
-        Err(e) => doctor.error(".", format!("aomi.toml: {e}")),
-        Ok(text) if crate::is_root(&text) => doctor.root(path, &text),
-        Ok(_) => doctor.package(path, "."),
+    match crate::read_manifest(path) {
+        Err(e) => doctor.error(".", e.message),
+        Ok((aomi_spec::Kind::Project, text)) => doctor.root(path, &text),
+        Ok((aomi_spec::Kind::Package, _)) => doctor.package(path, "."),
     }
     if doctor.code {
         doctor.toolchain();
@@ -86,9 +86,15 @@ impl Doctor {
             Ok(root) => root,
             Err(e) => return self.error(".", e.to_string()),
         };
-        let written = text.parse::<toml::Table>().unwrap_or_default();
-        let written = written.get("agents").and_then(toml::Value::as_array);
-        for (agent, entry) in root.agents.iter().zip(written.into_iter().flatten()) {
+        // The agents as written, before they are read canonically.
+        let written = aomi_spec::yaml::load(text).ok();
+        let written: Vec<toml::Value> = (written.as_ref())
+            .and_then(|node| node.get("agents"))
+            .map(aomi_spec::yaml::Node::json)
+            .and_then(|agents| toml::Value::try_from(json!({ "agents": agents })).ok())
+            .and_then(|v| v.get("agents").and_then(toml::Value::as_array).cloned())
+            .unwrap_or_default();
+        for (agent, entry) in root.agents.iter().zip(&written) {
             self.old_spellings(&agent.name, entry);
         }
         for agent in &root.agents {
@@ -115,11 +121,17 @@ impl Doctor {
         match crate::pack_unbuilt(folder) {
             Err(e) => self.error(subject, e.to_string()),
             Ok(bundle) => {
-                let written = bundle
-                    .member("aomi.toml")
-                    .and_then(|text| std::str::from_utf8(text).ok()?.parse::<toml::Table>().ok());
-                if let Some(package) = written.as_ref().and_then(|table| table.get("package")) {
-                    self.old_spellings(subject, package);
+                // The chains as written, before they are read canonically.
+                let written = (bundle.member("aomi.yaml"))
+                    .and_then(|text| std::str::from_utf8(text).ok())
+                    .and_then(|text| aomi_spec::yaml::load(text).ok());
+                let chains = (written.as_ref())
+                    .and_then(|node| node.get("package")?.get("chains"))
+                    .map(aomi_spec::yaml::Node::json);
+                if let Some(Ok(chains)) =
+                    chains.map(|chains| toml::Value::try_from(json!({ "chains": chains })))
+                {
+                    self.old_spellings(subject, &chains);
                 }
                 let name = &bundle.manifest().config.package.name;
                 if folder.file_name().is_some_and(|f| f != name.as_str()) {

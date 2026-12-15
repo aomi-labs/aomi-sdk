@@ -440,13 +440,34 @@ pub(crate) fn validate_fields(
     native: bool,
     fields: &[Value],
 ) -> Result<(), SchemaError> {
+    validate_layout(types, native, fields, false)
+}
+
+/// An account may contain a recursive struct behind an option. Its runtime
+/// depth is bounded by the value codec. Instruction layouts remain acyclic.
+pub(crate) fn validate_account(types: &[Value], node: &Value) -> Result<(), SchemaError> {
+    let field = serde_json::json!({"name":"value","type":node});
+    validate_layout(types, false, &[field], true)
+}
+
+fn validate_layout(
+    types: &[Value],
+    native: bool,
+    fields: &[Value],
+    account: bool,
+) -> Result<(), SchemaError> {
+    struct LayoutBudget {
+        left: usize,
+        checked: Option<BTreeSet<String>>,
+    }
+
     fn named(
         entries: &[Value],
         variants: bool,
         types: &[Value],
         native: bool,
         depth: usize,
-        budget: &mut usize,
+        budget: &mut LayoutBudget,
     ) -> Result<(), SchemaError> {
         let mut names = BTreeSet::new();
         for e in entries {
@@ -483,12 +504,12 @@ pub(crate) fn validate_fields(
         types: &[Value],
         native: bool,
         depth: usize,
-        budget: &mut usize,
+        budget: &mut LayoutBudget,
     ) -> Result<(), SchemaError> {
-        if depth >= 32 || *budget == 0 {
+        if depth >= 32 || budget.left == 0 {
             return Err(SchemaError::InvalidLayout("layout expansion limit".into()));
         }
-        *budget -= 1;
+        budget.left -= 1;
         if !crate::types::supported_layout(node) {
             return Err(SchemaError::InvalidLayout(
                 "unsupported serialization".into(),
@@ -568,6 +589,11 @@ pub(crate) fn validate_fields(
                     "unsupported serialization for {name}"
                 )));
             }
+            if let Some(checked) = budget.checked.as_mut()
+                && !checked.insert(name.to_owned())
+            {
+                return Ok(());
+            }
             return check(def.get("type").unwrap_or(def), types, native, d, budget);
         }
         Err(SchemaError::InvalidLayout(
@@ -575,5 +601,15 @@ pub(crate) fn validate_fields(
         ))
     }
 
-    named(fields, false, types, native, 0, &mut 4096)
+    named(
+        fields,
+        false,
+        types,
+        native,
+        0,
+        &mut LayoutBudget {
+            left: 4096,
+            checked: account.then(BTreeSet::new),
+        },
+    )
 }

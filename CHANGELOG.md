@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Contract `aomi:package@2.0.0` (one cut, CONTRACT.md §15) now also carries the `trace`
+interface of the `trace/display` line (§18): `aomi_sdk::Trace`, `Outcome::trace`,
+`aomi_sandbox::trace::Summary`, `CallOutput.trace`, and a fixture's `trace` field. There is
+no `trace` feature and no frozen 1.1 copy: a component imports `trace` only when it sets one.
+`aomi_spec::TokenRegistry` (the live `aomi/tokens` release's tokens by address) feeds the
+release check: `Bundle::check(sandbox, publisher, tokens)`.
+
 ### Changed (breaking)
 
 - The `aomi.toml` section `[onchain.<label>]` is now `[contracts.<label>]`.
@@ -44,6 +51,34 @@
   without blocking. Solana keeps its existing scalar `"$wallet"` and
   `token_owner` checks. Existing compiled single-value blocking checks
   keep their serialized form.
+- `[onchain.<label>]`: `name` (at most 32 characters), `icon` (a monochrome SVG, checked as the
+  package icon), `interface` (a shared or renamed `.json` ABI or IDL in the package; default
+  `abi/<label>.json`, `idl/<label>.json` on Solana) and `token` (`"aomi/tokens"` for a token
+  Aomi's registry names, or `{ symbol, name, decimals, icon?, underlying?, tags? }` for the
+  package's own; decimals one number or per chain; `tags` from `aomi_spec::TOKEN_TAGS`:
+  `usd-stable`, `policy`, `wrapped`, `bridged`).
+- `[package] onchain = "onchain.toml"`: more `[onchain]` sections in a file of the same schema,
+  merged; a label in both is refused. The release row's manifest holds the merged sections.
+- `[tools.<name>] icon`.
+- Token checks: `TokenRegistry::of(<aomi/tokens descriptor>)`, `Descriptor::check_tokens`,
+  `Bundle::check_tokens`; `Bundle::check` takes the registry (`aomi-build-core check --tokens`).
+  Under 1.1 no two `[onchain]` labels share an address.
+- Icons: every 1.1 icon is static SVG shapes (an element and attribute allowlist); token icons
+  at most 8 KB. The envelope's `onchain.icons` binds each contract and token icon's sha256.
+- A new release holds every Solana write's argument types to resolving, whatever the engine.
+
+### Changed
+
+- `aomi_sandbox::SERVED = ["1.1.0"]`; the WIT package is `aomi:package@1.1.0`.
+- A 1.1 key needs an engine no 1.0 host could run (`^1.0.1` is refused too).
+- `Descriptor::review(label, chain, data, value, wallet)` and `review_ix(label, accounts, data,
+  wallet)` return the decoded call only (no heading, no package name, no lookup); a Solana
+  instruction whose arguments do not decode shows their raw bytes.
+- 1.0's write titles (`[onchain.<label>.title]`) still pack into `descriptor.json` as written where
+  a 1.0 host could run the package, so a 1.0 package repacks to the same descriptor and its stored
+  rows load; nothing reads them. Under 1.1 they are refused.
+- `pack` refuses a member whose real path (symlinked parent directories included) leaves the package.
+- `descriptor.json` carries `name`, `icon` and `token` when set.
 
 ### Fixed
 

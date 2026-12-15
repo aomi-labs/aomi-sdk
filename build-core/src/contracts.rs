@@ -10,9 +10,8 @@ use alloy_json_abi::{JsonAbi, StateMutability};
 use aomi_idl::Idl;
 use aomi_sandbox::Family;
 use aomi_spec::vocabulary::{canonical_chain, wildcard};
-use aomi_spec::{CHAINS, Contract, PackageManifest};
+use aomi_spec::{CHAINS, PackageManifest};
 use serde_json::{Value, json};
-use toml_edit::{DocumentMut, Item};
 
 use crate::Refusal;
 
@@ -27,7 +26,7 @@ pub enum Interface {
 }
 
 impl Interface {
-    /// An ABI is a JSON array, trimmed to its functions, or the
+    /// An ABI is a JSON array, trimmed to its functions and events, or the
     /// human-readable lines a lookup shows the model; an IDL is an object
     /// with `instructions`.
     pub fn file(value: Value) -> Result<Self, Refusal> {
@@ -41,14 +40,15 @@ impl Interface {
         };
         match value {
             Value::Array(items) => {
-                let functions: Vec<_> = items
-                    .into_iter()
-                    .filter(|item| item["type"] == "function")
-                    .collect();
-                if functions.is_empty() {
+                if !items.iter().any(|item| item["type"] == "function") {
                     return Err(invalid("the ABI has no functions"));
                 }
-                Ok(Self::Abi(Value::Array(functions)))
+                // Events stay: `portfolio.watch` names them.
+                let kept: Vec<_> = items
+                    .into_iter()
+                    .filter(|item| item["type"] == "function" || item["type"] == "event")
+                    .collect();
+                Ok(Self::Abi(Value::Array(kept)))
             }
             Value::Object(map) if map.contains_key("instructions") => {
                 Ok(Self::Idl(Value::Object(map)))
@@ -114,20 +114,19 @@ impl Interface {
                 format!("label {label:?} is not [a-z0-9-], or is wallet"),
             ));
         }
-        let manifest = package.join("aomi.toml");
+        let manifest = package.join("aomi.yaml");
         let text = std::fs::read_to_string(&manifest).map_err(|_| {
             Refusal::new(
                 "not_a_package",
-                format!("{} has no aomi.toml", package.display()),
+                format!("{} has no aomi.yaml", package.display()),
             )
         })?;
-        let mut doc: DocumentMut = text
-            .parse()
-            .map_err(|e| Refusal::new("manifest_invalid", format!("aomi.toml: {e}")))?;
-        if doc.get("contracts").and_then(|t| t.get(label)).is_some() {
+        let node = aomi_spec::yaml::load(&text)
+            .map_err(|e| Refusal::new("manifest_invalid", format!("aomi.yaml: {e}")))?;
+        if node.get("contracts").and_then(|c| c.get(label)).is_some() {
             return Err(Refusal::new(
                 "label_exists",
-                format!("[contracts.{label}] is already in aomi.toml"),
+                format!("contracts.{label} is already in aomi.yaml"),
             ));
         }
         let (dir, family, json, writes, proposals) = match self {
@@ -164,8 +163,9 @@ impl Interface {
                 format!("{chain} is not a known {dir} chain name"),
             ));
         }
-        add_chains(&mut doc, &address, family)?;
-        let text = doc.to_string() + &stub(label, &address, &writes, &proposals);
+        let text = add_chains(&text, &address, family)?;
+        let text = insert_contract(&text, label, &format!("{dir}/{label}.json"), &address)
+            + &stub(label, &writes, &proposals);
         PackageManifest::parse(&text).map_err(|e| Refusal::new("manifest_invalid", e.message))?;
 
         let path = format!("{dir}/{label}.json");
@@ -181,32 +181,76 @@ impl Interface {
     }
 }
 
-/// Adds each chain a listed `[package] chains` does not cover yet, by name
-/// or by its family wildcard.
+/// Adds each chain a listed `package.chains` (written on one line) does not
+/// cover yet, by name or by its family wildcard.
 fn add_chains(
-    doc: &mut DocumentMut,
+    text: &str,
     address: &BTreeMap<String, String>,
     family: Family,
-) -> Result<(), Refusal> {
-    let package = doc
-        .get_mut("package")
-        .and_then(Item::as_table_mut)
-        .ok_or_else(|| Refusal::new("manifest_invalid", "aomi.toml has no [package]"))?;
-    let Some(chains) = package.get_mut("chains") else {
-        return Ok(());
-    };
-    let chains = chains
-        .as_array_mut()
-        .ok_or_else(|| Refusal::new("manifest_invalid", "[package] chains is not an array"))?;
-    for chain in address.keys() {
-        if !chains.iter().any(|c| {
-            c.as_str() == Some(chain.as_str())
-                || c.as_str().map(canonical_chain) == Some(wildcard(family))
-        }) {
-            chains.push(chain.as_str());
+) -> Result<String, Refusal> {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        match line
+            .strip_prefix("  chains: [")
+            .and_then(|l| l.strip_suffix(']'))
+        {
+            Some(list) => {
+                let mut chains: Vec<String> = (list.split(','))
+                    .map(|c| c.trim().trim_matches('"').to_owned())
+                    .filter(|c| !c.is_empty())
+                    .collect();
+                for chain in address.keys() {
+                    let covered = chains
+                        .iter()
+                        .any(|c| c == chain || canonical_chain(c) == wildcard(family));
+                    if !covered {
+                        chains.push(chain.clone());
+                    }
+                }
+                let quoted: Vec<String> = (chains.iter())
+                    .map(|c| match c.contains(':') {
+                        true => format!("{c:?}"),
+                        false => c.clone(),
+                    })
+                    .collect();
+                out += &format!("  chains: [{}]\n", quoted.join(", "));
+            }
+            None => {
+                out += line;
+                out.push('\n');
+            }
         }
     }
-    Ok(())
+    Ok(out)
+}
+
+/// The `contracts.<label>` entry, under an existing `contracts:` or in a
+/// new section at the end; the rest of the file (comments too) unchanged.
+fn insert_contract(
+    text: &str,
+    label: &str,
+    path: &str,
+    address: &BTreeMap<String, String>,
+) -> String {
+    let addresses: Vec<String> = (address.iter())
+        .map(|(chain, a)| format!("{chain}: {a:?}"))
+        .collect();
+    let key = if path.starts_with("idl/") {
+        "idl"
+    } else {
+        "abi"
+    };
+    let entry = format!(
+        "  {label}:\n    addresses: {{ {} }}\n    {key}: {path}\n",
+        addresses.join(", ")
+    );
+    match text.find("\ncontracts:\n") {
+        Some(at) => {
+            let at = at + "\ncontracts:\n".len();
+            format!("{}{entry}{}", &text[..at], &text[at..])
+        }
+        None => format!("{}contracts:\n{entry}", text),
+    }
 }
 
 /// The ABI's writes (non-view functions, by name or by signature when
@@ -230,7 +274,7 @@ fn propose_abi(abi: &JsonAbi) -> (Vec<String>, Vec<String>) {
             .inputs
             .iter()
             .filter(|p| p.ty == "address" && RECIPIENTS.contains(&p.name.as_str()))
-            .map(|p| format!("{} = \"$wallet\"", p.name))
+            .map(|p| format!("{}: $wallet", p.name))
             .collect();
         let transfer = [
             "transfer(address,uint256)",
@@ -238,7 +282,7 @@ fn propose_abi(abi: &JsonAbi) -> (Vec<String>, Vec<String>) {
         ]
         .contains(&function.signature().as_str());
         if !checks.is_empty() && !transfer {
-            proposals.push(format!("{} = {{ {} }}", key(&name), checks.join(", ")));
+            proposals.push(format!("{}: {{ {} }}", key(&name), checks.join(", ")));
         }
         writes.push(name);
     }
@@ -265,11 +309,11 @@ fn propose_idl(idl: &Idl) -> (Vec<String>, Vec<String>) {
                         .any(|r| name.contains(r))
             })
             .filter_map(|a| a["name"].as_str())
-            .map(|name| format!("{name} = \"$wallet\""))
+            .map(|name| format!("{name}: $wallet"))
             .collect();
         if !checks.is_empty() {
             proposals.push(format!(
-                "{} = {{ {} }}",
+                "{}: {{ {} }}",
                 key(&instruction.name),
                 checks.join(", ")
             ));
@@ -279,7 +323,7 @@ fn propose_idl(idl: &Idl) -> (Vec<String>, Vec<String>) {
     (writes, proposals)
 }
 
-/// A TOML key: bare when it can be, else quoted.
+/// A YAML key: bare when it can be, else quoted.
 fn key(name: &str) -> String {
     if name
         .bytes()
@@ -293,23 +337,15 @@ fn key(name: &str) -> String {
 
 /// The `[contracts.<label>]` table: the deployments, and the proposed writes
 /// and checks as comments.
-fn stub(
-    label: &str,
-    address: &BTreeMap<String, String>,
-    writes: &[String],
-    proposals: &[String],
-) -> String {
-    let writes: Vec<_> = writes.iter().map(|w| format!("{w:?}")).collect();
+fn stub(label: &str, writes: &[String], proposals: &[String]) -> String {
     let mut stub = format!(
-        "\n{}# Proposed by aomi build contracts add: uncomment the writes this package\n# stages and the money checks you confirm.\n# write = [{}]\n",
-        Contract::reference(label, address),
-        writes.join(", ")
+        "\n# Proposed by aomi build contracts add: the functions this package may\n# stage, with the money checks you confirm, go under the one calls: section.\n#   {label}:\n#     functions:\n"
     );
-    if !proposals.is_empty() {
-        stub += &format!("#\n# [contracts.{label}.check]\n");
-        for line in proposals {
-            stub += &format!("# {line}\n");
-        }
+    for write in writes {
+        let rule = (proposals.iter())
+            .find_map(|p| p.strip_prefix(&format!("{}: ", key(write))))
+            .unwrap_or("{}");
+        stub += &format!("#       {}: {rule}\n", key(write));
     }
     stub
 }

@@ -20,9 +20,8 @@ fn schema_matches_types() {
         panic!("aomi.schema.json was stale; rewrote it, review and commit it");
     }
     let schema: Value = serde_json::from_str(&committed).unwrap();
-    // `[package] version` and `engine` are required strings; `world` is
-    // gone (read only from stored releases).
-    let card = &schema["definitions"]["CardInfo"];
+    // `package.version` and `engine` are required strings; `world` is gone.
+    let card = &schema["definitions"]["Package"];
     for key in ["version", "engine"] {
         assert_eq!(card["properties"][key]["type"], "string", "{key}");
         assert!(
@@ -69,16 +68,30 @@ fn schema_matches_types() {
             .iter()
             .any(|key| key == "description")
     );
-    let contract = &schema["definitions"]["Contract"];
+    assert_eq!(schema["oneOf"][1]["$ref"], "#/definitions/AomiYaml");
+    let file = &schema["definitions"]["AomiYaml"];
+    assert_eq!(file["additionalProperties"], false);
+    let sections: Vec<&String> = file["properties"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        sections,
+        [
+            "calls",
+            "contracts",
+            "package",
+            "parts",
+            "permissions",
+            "portfolio",
+            "tokens",
+            "uses"
+        ]
+    );
+    let contract = &schema["definitions"]["ContractYaml"];
     assert_eq!(contract["additionalProperties"], false);
-    for key in [
-        "address",
-        "write",
-        "approval_spender",
-        "native_value",
-        "check",
-        "verify",
-    ] {
+    for key in ["name", "abi", "idl", "addresses", "claim", "uses"] {
         assert!(contract["properties"].get(key).is_some(), "{key}");
+    }
+    // 1.x keys have moved: calls, permissions, the Tool trait.
+    for key in ["address", "write", "check", "verify", "approval_spender"] {
+        assert!(contract["properties"].get(key).is_none(), "{key}");
     }
 }

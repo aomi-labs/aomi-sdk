@@ -1,12 +1,13 @@
 # Examples
 
 The packages and the project the [Build docs](https://docs.aomi.dev/build) embed. Each folder is a
-project, as `aomi build init` leaves it: a root `aomi.toml` and `packages/<name>/`.
+project, as `aomi build init` leaves it: a root `aomi.yaml` and `packages/<name>/`.
 
 | Example | What it shows |
 |---|---|
 | `evm-lend/` | A package with `[contracts]` money checks on Base (Aave V3 pool) and one Rust tool (`position`) that reads through `contracts!()` and `chain::evm`. Three fixtures. |
 | `solana-stake/` | A package with an Anchor IDL (Marinade) and `[contracts]` account checks, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
+| `portfolio/` | Three portfolio readers for Aave V3 lending, ERC-4626 vaults and Uniswap V2 pool shares. Native and component tests replay the same block-pinned calls. |
 | `agent-project/` | A project with one text-only package and an agent that `extends = "aomi/main"`. |
 
 Run one as a builder would:
@@ -17,7 +18,14 @@ aomi build test --root examples/evm-lend    # builds the component, packs, check
 cargo test -p evm-lend                      # the same fixtures natively (aomi_sdk::testing::run_fixtures!)
 ```
 
-In this repository the two Rust packages are workspace members. Their `Cargo.toml` says
+The portfolio examples use `cargo test --locked -p portfolio-examples` for native replay.
+Run `scripts/examples.sh` to build their components and replay the same cases in the sandbox.
+The tests in [portfolio/tests](portfolio/tests) check exact positions, confirmation decisions
+and host read counts. Calls are keyed by chain, block, target and calldata. Each Multicall3
+batch is answered from its individual calls, so the 2, 20, 50 and 500 vault cases can share
+one recording. No RPC credentials are needed.
+
+In this repository the Rust packages are workspace members. Their `Cargo.toml` says
 `aomi-sdk = { version = "8", … }`, which resolves here only through the root `[patch.crates-io]`
 (pointing it at `sdk/`): aomi-sdk 8 is not on crates.io yet. Copied out of this repository, a
 package needs the git revision instead, as in [`sdk/README.md`](../sdk/README.md#a-package):
@@ -29,7 +37,7 @@ checkout's `aomi-build-core`.
 
 Notes:
 - `generated/descriptor.json` is committed: `contracts!()` compiles it, and publishing refuses a
-  component built from another one. `aomi build gen` rewrites it from `aomi.toml`;
+  component built from another one. `aomi build gen` rewrites it from `aomi.yaml`;
   `generated/contracts.ts` is not committed.
 - A package with `[contracts]` entries and tools must compile `aomi_sdk::contracts!()`.
   `solana-stake` uses `staking::ADDRESS` and enables `svm` to decode transactions.

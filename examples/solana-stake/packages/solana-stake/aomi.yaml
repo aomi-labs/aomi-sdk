@@ -1,0 +1,29 @@
+package:
+  name: solana-stake
+  display_name: "Stake SOL"
+  description: "Liquid staking on Solana with Marinade: SOL to mSOL and back."
+  version: 1.0.0
+  engine: ^2.0
+  chains: [solana]
+  tags: [staking]
+  skills:
+    - description: "Stake SOL for mSOL with Marinade, or unstake at once."
+      id: solana-stake
+      path: skills/solana-stake.md
+contracts:
+  staking:
+    idl: idl/staking.json
+    addresses: { solana: "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD" }
+calls:
+  staking:
+    functions:
+      deposit:
+        mint_to: { token_owner: $wallet }
+        transfer_from: $wallet
+      liquid_unstake:
+        get_msol_from: { token_owner: $wallet }
+        get_msol_from_authority: $wallet
+        transfer_sol_to: $wallet
+    titles: { deposit: "Stake SOL", liquid_unstake: "Unstake mSOL" }
+permissions:
+  transactions: [svm]

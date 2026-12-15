@@ -1,0 +1,12 @@
+[package]
+name = "aave-v3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+# cdylib: the component; rlib: the parity tests link it natively.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aomi-sdk = { version = "8", features = ["evm"] }

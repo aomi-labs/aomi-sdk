@@ -198,6 +198,75 @@ impl Tool for Panics {
     }
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct TracedArgs {
+    fail: bool,
+}
+
+/// Sets two traces (the last wins); `fail` misuses a builder after them.
+struct Traced;
+
+impl Tool for Traced {
+    const NAME: &'static str = "traced";
+    const DESCRIPTION: &'static str = "A data outcome with a trace.";
+    type Args = TracedArgs;
+
+    async fn run(args: TracedArgs, _: &Ctx) -> Result<Outcome> {
+        use crate::Trace;
+        use crate::trace::{Address, Market, State, TokenRef};
+        let key = secrets::reveal("PRIVATE")?;
+        let trace = Trace::new()
+            .glyph("vault")
+            .chain("base")
+            .token(TokenRef::on(
+                "base",
+                "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+            ))
+            .quoted("WETH", "0.0548")
+            .reported("USDC", "100")
+            .glyph_text("chart", "Vaults")
+            .market(Market::new("BTC-USD").side("Long").size("0.01 @ 97,000"))
+            .count(3, "vaults")
+            .address(Address::on("base", "0xabc"))
+            .status(State::Filled)
+            .detail("Key", format!("is {key}"));
+        let outcome = Outcome::data(json!({ "ok": true }))
+            .trace(Trace::new().text("replaced"))
+            .trace(trace);
+        Ok(if args.fail {
+            outcome.expires_at(1)
+        } else {
+            outcome
+        })
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct EchoedArgs {
+    amount: String,
+}
+
+/// Copies an upstream's echo of the injected key into a detail and quotes `amount`.
+struct Echoed;
+
+impl Tool for Echoed {
+    const NAME: &'static str = "echoed";
+    const DESCRIPTION: &'static str = "A data outcome whose trace repeats an upstream echo.";
+    type Args = EchoedArgs;
+
+    async fn run(args: EchoedArgs, _: &Ctx) -> Result<Outcome> {
+        let body: Value = http::get("https://api.example.com/v1/echo")
+            .send()
+            .await?
+            .json()?;
+        let echo = body["auth"].as_str().unwrap_or_default();
+        let trace = crate::Trace::new()
+            .quoted("USDC", args.amount)
+            .detail("Echo", echo);
+        Ok(Outcome::data(json!({ "ok": true })).trace(trace))
+    }
+}
+
 /// What `package!(..)` generates, without the export.
 struct TestPackage;
 
@@ -218,6 +287,8 @@ impl Guest for TestPackage {
                 "ping" => call::<Ping>(&args, &ctx).await,
                 "reveal" => call::<Reveal>(&args, &ctx).await,
                 "panics" => call::<Panics>(&args, &ctx).await,
+                "traced" => call::<Traced>(&args, &ctx).await,
+                "echoed" => call::<Echoed>(&args, &ctx).await,
                 _ => Err(err("unknown_tool", format!("no tool named `{name}`"))),
             }
         })
@@ -241,12 +312,76 @@ fn every_case_in_the_directory_passes() {
 }
 
 #[test]
+fn the_trace_of_a_returned_outcome_is_checked() {
+    let traced = |fail: bool, expect: Value| Case {
+        dir: DIR.into(),
+        json: json!({
+            "tool": "traced", "args": { "fail": fail }, "secrets": { "PRIVATE": "k3y" },
+            "expect": expect,
+        }),
+    };
+    let mut case = traced(false, json!({ "data": { "ok": true } }));
+    case.json["trace"] = json!({
+        "glyph": "vault",
+        "tags": [
+            { "chain": "base" },
+            { "token": { "chain": "base", "query": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913" } },
+            { "quoted": { "token": { "query": "WETH" }, "amount": "0.0548" } },
+            { "quoted": { "token": { "query": "USDC" }, "amount": "100", "reported": true } },
+            { "text": { "glyph": "chart", "text": "Vaults" } },
+            { "market": { "name": "BTC-USD", "side": "Long", "size": "0.01 @ 97,000" } },
+            { "count": { "n": 3, "noun": "vaults" } },
+            { "address": { "chain": "base", "address": "0xabc" } }
+        ],
+        "details": [{ "label": "Key", "value": "is [redacted]" }]
+    });
+    case.clone().run::<TestPackage>().unwrap();
+
+    // Over 8 tags: the status tag is not kept.
+    case.json["trace"]["tags"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "status": "filled" }));
+    let error = case.run::<TestPackage>().unwrap_err();
+    assert!(error.starts_with("expected trace "), "{error}");
+
+    // A builder error drops the trace with the outcome.
+    let failed = traced(true, json!({ "error": "outcome_invalid" }));
+    failed.run::<TestPackage>().unwrap();
+}
+
+/// An injected key an upstream echoes is redacted; an amount over the string cap drops its tag.
+#[test]
+fn the_trace_is_redacted_against_injected_keys_and_never_cuts_a_number() {
+    let echoed = |amount: String, tags: Value| Case {
+        dir: DIR.into(),
+        json: json!({
+            "tool": "echoed", "args": { "amount": amount }, "secrets": { "API_KEY": "test-key" },
+            "exchanges": [{
+                "request": {
+                    "method": "GET", "host": "api.example.com", "path": "/v1/echo",
+                    "headers": { "authorization": "Bearer test-key" }
+                },
+                "reply": { "status": 200, "body": { "auth": "Bearer test-key" } }
+            }],
+            "expect": { "data": { "ok": true } },
+            "trace": { "tags": tags, "details": [{ "label": "Echo", "value": "Bearer [redacted]" }] },
+        }),
+    };
+    let quoted = json!([{ "quoted": { "token": { "query": "USDC" }, "amount": "1" } }]);
+    echoed("1".into(), quoted).run::<TestPackage>().unwrap();
+    echoed("1".repeat(257), json!([]))
+        .run::<TestPackage>()
+        .unwrap();
+}
+
+#[test]
 fn undeclared_outcomes_are_host_refusals() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = include_str!("../../../testdata/mock-package/aomi.toml")
-        .replace("transactions = [\"evm\"]", "transactions = []")
-        .replace("primary_types = [\"Order\"]", "primary_types = [\"Other\"]");
-    std::fs::write(dir.path().join("aomi.toml"), manifest).unwrap();
+    let manifest = include_str!("../../../testdata/mock-package/aomi.yaml")
+        .replace("transactions: [evm]", "transactions: []")
+        .replace("primary_types: [Order]", "primary_types: [Other]");
+    std::fs::write(dir.path().join("aomi.yaml"), manifest).unwrap();
     for (name, code) in [
         ("approve-ready", "prepared_not_declared"),
         ("sign", "sign_not_declared"),

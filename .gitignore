@@ -16,3 +16,6 @@
 # build reads it, as in the packages repo), the TypeScript copy is not.
 /examples/*/packages/*/generated/contracts.ts
 /examples/*/aomi.schema.json
+
+# Local example reports.
+/examples/portfolio/**/out/

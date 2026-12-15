@@ -4,8 +4,8 @@
 //! - [`guards`]: the guard rule language (envelope, `guards.json`, `[contracts]`
 //!   rows) and its checks; evaluating a transaction is the host's.
 //! - [`tool_schema`]: the tool parameter schema grammar model providers accept.
-//! - [`vocabulary`]: the chain and tag words an `aomi.toml` may use.
-//! - With the default `release` feature, the package and root `aomi.toml`
+//! - [`vocabulary`]: the chain and tag words an `aomi.yaml` may use.
+//! - With the default `release` feature, the package and project root `aomi.yaml`
 //!   validators, the deterministic release bundle and the release check
 //!   (CONTRACT.md §8–§9, GUARDS.md A2). The Manager checks an upload with
 //!   [`Bundle::open`] and [`Bundle::check`]; the runtime opens a live release
@@ -22,6 +22,8 @@ pub mod vocabulary;
 #[cfg(feature = "release")]
 mod agent;
 #[cfg(feature = "release")]
+pub mod aomi_yaml;
+#[cfg(feature = "release")]
 mod bundle;
 #[cfg(feature = "release")]
 mod contracts;
@@ -30,9 +32,13 @@ mod icon;
 #[cfg(feature = "release")]
 mod manifest;
 #[cfg(feature = "release")]
+pub mod migrate;
+#[cfg(feature = "release")]
 mod provenance;
 #[cfg(feature = "release")]
 pub mod version;
+/// The YAML reader and writer of `aomi.yaml`.
+pub use aomi_sandbox::yaml;
 
 #[cfg(feature = "release")]
 use std::fmt;
@@ -57,11 +63,14 @@ pub use bundle::{
 };
 #[cfg(feature = "release")]
 pub use contracts::{
-    Approvals, Check, Contract, Deployment, Descriptor, Expect, Position, TokenOwner, Tokens,
-    Write, is_address,
+    AccountRule, AddressRule, Approvals, Check, Claim, Contract, Decimals, Deployment, Descriptor,
+    Expect, NATIVE, OwnToken, Position, TOKEN_REGISTRY, TOKEN_TAGS, TokenEntry, TokenOwner,
+    TokenRegistry, Tokens, Write, is_address,
 };
 #[cfg(feature = "release")]
-pub use manifest::{PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot};
+pub use manifest::{
+    Kind, PackageHead, PackageManifest, Skill, StoredManifest, StoredSkill, StoredSlot, kind_of,
+};
 #[cfg(feature = "release")]
 pub use provenance::{BUNDLE_FORMAT, BuiltBy, PROVENANCE, Provenance};
 
@@ -133,6 +142,25 @@ impl fmt::Display for ReleaseRejection {
 
 #[cfg(feature = "release")]
 impl std::error::Error for ReleaseRejection {}
+
+/// Select the sole reader of a claim's part, or its uniquely named export
+/// when that part has several readers. Imported aliases count as exports.
+pub fn reader_index<'a>(
+    label: &str,
+    part: Option<&str>,
+    readers: impl Iterator<Item = (&'a str, Option<&'a str>)> + Clone,
+) -> Option<usize> {
+    let candidates = readers.enumerate().filter(|(_, (_, scope))| *scope == part);
+    let mut probe = candidates.clone();
+    let (first, _) = probe.next()?;
+    if probe.next().is_none() {
+        return Some(first);
+    }
+    let alias = label.replace('-', "_");
+    let mut named = candidates.filter(|(_, (name, _))| *name == alias);
+    let (index, _) = named.next()?;
+    named.next().is_none().then_some(index)
+}
 
 /// `[a-z0-9-]`, non-empty: package, agent and publisher names.
 #[cfg(feature = "release")]

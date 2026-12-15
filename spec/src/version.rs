@@ -332,14 +332,15 @@ mod tests {
     fn reads_the_top_level_aomi_package_imports() {
         assert_eq!(
             ids(&fixture("hello_reader.wasm")),
-            ["aomi:package/types@1.0.0"]
+            ["aomi:package/trace@2.0.0", "aomi:package/types@2.0.0"]
         );
         assert_eq!(
             ids(&fixture("abuse-contract2.wasm")),
             [
-                "aomi:package/chain@1.0.0",
-                "aomi:package/secrets@1.0.0",
-                "aomi:package/types@1.0.0"
+                "aomi:package/chain@2.0.0",
+                "aomi:package/secrets@2.0.0",
+                "aomi:package/trace@2.0.0",
+                "aomi:package/types@2.0.0"
             ]
         );
     }
@@ -381,12 +382,13 @@ mod tests {
 
     #[test]
     fn served_versions_are_the_hosts_majors_at_or_below_their_entry() {
-        assert!(served(&Version::new(1, 0, 0)));
-        assert!(served(&Version::new(1, 1, 0)));
-        assert!(!served(&Version::new(1, 2, 0)));
-        assert!(!served(&Version::new(2, 0, 0)));
-        assert!(!served(&Version::new(0, 9, 0)));
-        assert!(!served(&Version::parse("1.0.0-rc.1").unwrap()));
+        // One cut: 2.0 only; no 1.x beside it.
+        assert!(served(&Version::new(2, 0, 0)));
+        assert!(!served(&Version::new(1, 0, 0)));
+        assert!(!served(&Version::new(1, 1, 0)));
+        assert!(!served(&Version::new(2, 1, 0)));
+        assert!(!served(&Version::new(3, 0, 0)));
+        assert!(!served(&Version::parse("2.0.0-rc.1").unwrap()));
     }
 
     #[test]
@@ -395,57 +397,56 @@ mod tests {
         let check = |engine: &str, imports: &[Interface]| {
             check_engine(&parse_engine(engine).unwrap(), engine, imports)
         };
-        assert_eq!(check("^1.0", &hello), Ok(()));
-        assert_eq!(check("1.0", &hello), Ok(()));
-        assert_eq!(check(">=1.0, <2", &hello), Ok(()));
+        assert_eq!(check("^2.0", &hello), Ok(()));
+        assert_eq!(check("2.0", &hello), Ok(()));
+        assert_eq!(check(">=2.0, <3", &hello), Ok(()));
         assert_eq!(check("*", &hello), Ok(()));
 
-        let refused = check("^1.1", &hello).unwrap_err();
+        let refused = check("^2.1", &hello).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineMismatch);
         assert_eq!(
             refused.message,
-            "the component imports aomi:package/types@1.0.0, which engine ^1.1 does not allow"
+            "the component imports aomi:package/trace@2.0.0, which engine ^2.1 does not allow"
         );
-        let refused = check("^2.0", &hello).unwrap_err();
+        let refused = check("^1.0", &hello).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "engine ^2.0: this host serves aomi:package 1.1.0"
+            "engine ^1.0: this host serves aomi:package 2.0.0"
         );
         // Text-only: only the engine itself.
-        assert_eq!(check("^1.0", &[]), Ok(()));
-        assert_eq!(check("^1.1", &[]), Ok(()));
-        let refused = check("^2.0", &[]).unwrap_err();
+        assert_eq!(check("^2.0", &[]), Ok(()));
+        let refused = check("^1.1", &[]).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
-        assert_eq!(check(">1.0.0, <2", &[]), Ok(()));
-        assert!(check("<1.0.0", &[]).is_err());
+        assert_eq!(check(">1.0.0, <3", &[]), Ok(()));
+        assert!(check("<2.0.0", &[]).is_err());
         // A component built against a newer minor than this host links.
-        let newer = [Interface::parse("aomi:package/chain@1.2.0").unwrap()];
-        let refused = check("^1.0", &newer).unwrap_err();
+        let newer = [Interface::parse("aomi:package/chain@2.2.0").unwrap()];
+        let refused = check("^2.0", &newer).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "the component imports aomi:package/chain@1.2.0; this host serves aomi:package 1.1.0"
+            "the component imports aomi:package/chain@2.2.0; this host serves aomi:package 2.0.0"
         );
     }
 
     #[test]
     fn a_stored_row_is_checked_from_its_columns() {
-        assert_eq!(check_stored(None, 1, &[]), Ok(()));
-        let types = ["aomi:package/types@1.0.0".to_owned()];
-        assert_eq!(check_stored(Some("^1.0"), 1, &types), Ok(()));
-        let refused = check_stored(Some("^2.0"), 1, &types).unwrap_err();
+        assert_eq!(check_stored(None, 2, &[]), Ok(()));
+        let types = ["aomi:package/types@2.0.0".to_owned()];
+        assert_eq!(check_stored(Some("^2.0"), 2, &types), Ok(()));
+        let refused = check_stored(Some("^1.0"), 2, &types).unwrap_err();
         assert_eq!(
             refused.message,
-            "engine ^2.0: this host serves aomi:package 1.1.0"
+            "engine ^1.0: this host serves aomi:package 2.0.0"
         );
         assert_eq!(
-            check_stored(None, 2, &[]).unwrap_err().code,
+            check_stored(None, 1, &[]).unwrap_err().code,
             RejectionCode::EngineUnsupported
         );
-        let newer = ["aomi:package/chain@1.3.0".to_owned()];
+        let newer = ["aomi:package/chain@2.3.0".to_owned()];
         assert_eq!(
-            check_stored(Some("^1.0"), 1, &newer).unwrap_err().code,
+            check_stored(Some("^2.0"), 2, &newer).unwrap_err().code,
             RejectionCode::EngineUnsupported
         );
     }

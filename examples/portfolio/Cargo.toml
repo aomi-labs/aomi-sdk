@@ -1,0 +1,16 @@
+[package]
+name = "portfolio-examples"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+aave-v3 = { path = "packages/aave-v3" }
+aomi-sandbox = { path = "../../sandbox" }
+aomi-sdk = { version = "8", features = ["evm"] }
+async-trait = "0.1"
+erc4626 = { path = "packages/erc4626" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { version = "1.47.0", features = ["macros", "rt"] }
+uniswap-v2 = { path = "packages/uniswap-v2" }

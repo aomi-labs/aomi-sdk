@@ -185,42 +185,50 @@ pub(crate) fn set_root(root: PathBuf) {
 }
 
 /// The project root: `--root`, else the nearest folder up from here whose
-/// `aomi.toml` has `[project]` (an `aomi build init` project), else the
+/// `aomi.yaml` has `project:` (an `aomi build init` project), else the
 /// nearest with a Cargo `[workspace]`.
 pub(crate) fn project_root() -> Result<PathBuf> {
     if let Some(root) = ROOT.get() {
         return Ok(root.clone());
     }
     let here = std::env::current_dir()?;
-    let found = |file: &str, table: &str| {
+    let project = || {
         here.ancestors()
             .find(|dir| {
-                std::fs::read_to_string(dir.join(file))
+                std::fs::read_to_string(dir.join("aomi.yaml"))
                     .ok()
-                    .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-                    .is_some_and(|doc| doc.contains_key(table))
+                    .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
+                    .is_some_and(|doc| doc.get("project").is_some())
             })
             .map(Path::to_path_buf)
     };
-    found("aomi.toml", "project")
-        .or_else(|| found("Cargo.toml", "workspace"))
-        .ok_or_else(|| {
-            eyre::eyre!("no project root (aomi.toml with [project]) above {here:?}; pass --root")
-        })
+    let workspace = || {
+        here.ancestors()
+            .find(|dir| {
+                std::fs::read_to_string(dir.join("Cargo.toml"))
+                    .ok()
+                    .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+                    .is_some_and(|doc| doc.contains_key("workspace"))
+            })
+            .map(Path::to_path_buf)
+    };
+    project().or_else(workspace).ok_or_else(|| {
+        eyre::eyre!("no project root (aomi.yaml with project:) above {here:?}; pass --root")
+    })
 }
 
-/// Package `name`'s folder: the root's `[[packages]]` entry whose
-/// `aomi.toml` names it, else `packages/<name>`.
+/// Package `name`'s folder: the root's `packages` entry whose
+/// `aomi.yaml` names it, else `packages/<name>`.
 pub(crate) fn package_dir(root: &Path, name: &str) -> PathBuf {
-    let listed = std::fs::read_to_string(root.join("aomi.toml"))
+    let listed = std::fs::read_to_string(root.join("aomi.yaml"))
         .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|text| serde_yaml::from_str::<serde_yaml::Value>(&text).ok())
         .and_then(|doc| {
-            let packages = doc.get("packages")?.as_array_of_tables()?;
+            let packages = doc.get("packages")?.as_sequence()?.clone();
             packages.iter().find_map(|entry| {
-                let path = root.join(entry.get("path")?.as_str()?);
-                let text = std::fs::read_to_string(path.join("aomi.toml")).ok()?;
-                let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+                let path = root.join(entry.as_str()?);
+                let text = std::fs::read_to_string(path.join("aomi.yaml")).ok()?;
+                let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
                 (doc.get("package")?.get("name")?.as_str()? == name).then_some(path)
             })
         });

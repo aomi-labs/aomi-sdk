@@ -1,0 +1,19 @@
+# aomi/erc4626 ("Vault"): the generic ERC-4626 reader. A protocol package
+# finds its vaults with its own claim rule (Morpho's factory, Yearn's
+# registry) and reaches this reader through `uses` once that resolves; this
+# example lists the vaults its fixtures read.
+package:
+  name: erc4626
+  display_name: Vault
+  description: Reads ERC-4626 vault shares and what they redeem for.
+  version: 0.2.0
+  engine: ^2.0
+  chains: [ethereum, base]
+  tags: [yield]
+contracts:
+  vault:
+    abi: abi/vault.json
+    claim:
+      address:
+        base: ["0xbeeF010f9cb27031ad51e3333f9aF9C6B1228183", "0xc1256Ae5FF1cf2719D4937adb3bbCCab2E00A2Ca"]
+        ethereum: ["0xBe53A109B494E5c9f97b9Cd39Fe969BE68BF6204", "0xBEEF01735c132Ada46AA9aA4c54623cAA92A64CB", "0xdd0f28e19C1780eb6396170735D45153D261490d"]

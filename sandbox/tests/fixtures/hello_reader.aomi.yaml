@@ -1,0 +1,9 @@
+package:
+  name: hello-reader
+  display_name: hello-reader
+  description: "Current token prices from DefiLlama. No key needed."
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+permissions:
+  http: [coins.llama.fi]

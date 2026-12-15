@@ -16,10 +16,10 @@ gen-specs ──▶ gen-client ──▶ gen-tool ──▶ curate ──▶ car
 ```
 
 Each stage runs on its own; `aomi-openapi new <name>` runs stages 1–3 and 5 and lists the
-package in the root `aomi.toml` (`[[packages]] path = "packages/<name>"`). Every subcommand
-takes the package name; the project root is the nearest folder up with a root `aomi.toml`
-(`[project]`), else the Cargo workspace root, or `--root <dir>`. A package listed in the root
-`[[packages]]` is found by its `[package] name`; any other is `packages/<name>/`.
+package in the root `aomi.yaml` (`packages: [packages/<name>]`). Every subcommand
+takes the package name; the project root is the nearest folder up with a root `aomi.yaml`
+(`project:`), else the Cargo workspace root, or `--root <dir>`. A package listed in the root
+`packages:` is found by its `package.name`; any other is `packages/<name>/`.
 
 ```
 aomi-openapi gen-specs    <name>   # discover or fetch an OpenAPI spec, write YAML
@@ -50,7 +50,7 @@ version 8. The switch to registry versions is `SDK_ON_CRATES_IO` in `openapi/src
 ```
 packages/<name>/openapi.yaml       crates/clients/<name>/openapi.yaml    (1) spec
 packages/<name>/src/client/        crates/clients/<name>/src/            (2) client
-packages/<name>/{Cargo.toml, aomi.toml, src/lib.rs, src/tool.rs}      (3) package and stubs
+packages/<name>/{Cargo.toml, aomi.yaml, src/lib.rs, src/tool.rs}      (3) package and stubs
 ```
 
 ## (1) `gen-specs`
@@ -94,7 +94,7 @@ The client's async methods send through `aomi_sdk::http` and return
 
 ## (3) `gen-tool`
 
-Writes `Cargo.toml`, `aomi.toml` (with the spec's server host under `[network]`),
+Writes `Cargo.toml`, `aomi.yaml` (with the spec's server host under `permissions.http`),
 `src/lib.rs` (the `package!` list) and `src/tool.rs` (one stub `Tool` per chosen
 operation). It asks which operations to expose; `--all` takes every one. Operations with a
 request body, enum or array parameters, a required credential parameter or a non-JSON reply

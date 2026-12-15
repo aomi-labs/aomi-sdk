@@ -27,7 +27,7 @@ pub struct GenToolArgs {
     #[arg(long)]
     pub all: bool,
 
-    /// Overwrite existing files (Cargo.toml, aomi.toml, src/lib.rs, src/tool.rs).
+    /// Overwrite existing files (Cargo.toml, aomi.yaml, src/lib.rs, src/tool.rs).
     #[arg(long)]
     pub force: bool,
 
@@ -145,7 +145,7 @@ pub fn run(args: GenToolArgs) -> Result<()> {
         .with_context(|| format!("failed to create {}", src_dir.display()))?;
 
     let cargo_toml_path = out_dir.join("Cargo.toml");
-    let manifest_path = out_dir.join("aomi.toml");
+    let manifest_path = out_dir.join("aomi.yaml");
     let lib_rs_path = src_dir.join("lib.rs");
     let tool_rs_path = src_dir.join("tool.rs");
 
@@ -172,7 +172,7 @@ pub fn run(args: GenToolArgs) -> Result<()> {
     };
 
     std::fs::write(&cargo_toml_path, cargo)?;
-    std::fs::write(&manifest_path, render::aomi_toml(&args.name, &chosen))?;
+    std::fs::write(&manifest_path, render::aomi_yaml(&args.name, &chosen))?;
     std::fs::write(&lib_rs_path, render::lib_rs(&args.name, &chosen, mode))?;
     std::fs::write(&tool_rs_path, render::tool_rs(&args.name, &chosen, mode))?;
 

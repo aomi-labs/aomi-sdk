@@ -19,6 +19,39 @@ pub(crate) mod fake;
 #[cfg(feature = "evm")]
 mod provider;
 
+/// The host's EVM chains by name and id (`[package] chains` words).
+pub const EVM_CHAINS: &[(&str, u64)] = &[
+    ("ethereum", 1),
+    ("sepolia", 11155111),
+    ("arbitrum", 42161),
+    ("optimism", 10),
+    ("polygon", 137),
+    ("base", 8453),
+    ("megaeth", 4326),
+    ("robinhood", 4663),
+    ("robinhood-testnet", 46630),
+    ("monad", 143),
+    ("monad-testnet", 10143),
+    ("arc", 5042),
+    ("arc-testnet", 5042002),
+    ("unifi-testnet", 2092151908),
+    ("bsc", 56),
+    ("gnosis", 100),
+    ("unichain", 130),
+    ("zksync-era", 324),
+    ("worldchain", 480),
+    ("stable", 988),
+    ("hyperevm", 999),
+    ("tempo", 4217),
+    ("avalanche", 43114),
+    ("katana", 747474),
+];
+
+/// The chain name of an EVM chain id, as generated `ADDRESS` tables key it.
+pub fn evm_chain_name(id: u64) -> Option<&'static str> {
+    EVM_CHAINS.iter().find(|(_, i)| *i == id).map(|(n, _)| *n)
+}
+
 /// Reads on an EVM chain, at the latest block unless [`Evm::at`] says otherwise.
 pub fn evm(chain_id: u64) -> Evm {
     Evm {

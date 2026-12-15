@@ -13,6 +13,6 @@ When a venue hands you a ready unsigned staking transaction instead, pass it to 
 
 ## Unstake now
 
-1. Find the wallet's mSOL with `svm_get_token_holdings` using the mSOL mint.
+1. Find the wallet's mSOL with `portfolio_read`. Set `view` to `holdings`, `chain` to `solana`, and `mint` to the mSOL mint in the IDL.
 2. Stage `liquid_unstake` from that token account, with the wallet as `get_msol_from_authority` and `transfer_sol_to`.
 3. Simulate it and show the SOL the wallet receives. The instant exit pays a fee that depends on pool liquidity.
