@@ -304,14 +304,17 @@ impl Discriminant {
 
 impl IdlInstruction {
     pub(crate) fn prefix(&self, framework: Framework) -> Option<std::borrow::Cow<'_, [u8]>> {
-        if let Some(bytes) = &self.discriminator {
-            return Some(bytes.as_slice().into());
-        }
-        match framework {
-            Framework::Anchor => Some(compute_legacy_ix_discriminator(&self.name).to_vec().into()),
-            Framework::Native => self.native_discriminator.as_deref().map(Into::into),
-            Framework::Shank | Framework::Codama => None,
-        }
+        let explicit = match framework {
+            Framework::Native => self
+                .native_discriminator
+                .as_ref()
+                .or(self.discriminator.as_ref()),
+            _ => self.discriminator.as_ref(),
+        };
+        explicit.map(|v| v.as_slice().into()).or_else(|| {
+            (framework == Framework::Anchor)
+                .then(|| compute_legacy_ix_discriminator(&self.name).to_vec().into())
+        })
     }
 
     fn from_wire(w: IdlInstructionWire) -> Result<Self, IdlError> {

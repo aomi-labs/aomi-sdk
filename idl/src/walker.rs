@@ -103,7 +103,7 @@ impl<'a> Cursor<'a> {
             sized_by_data: false,
             depth: 0,
             native: false,
-            nodes_left: usize::MAX,
+            nodes_left: 65_536,
         }
     }
 
@@ -224,7 +224,7 @@ fn walk(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Valu
         return Err(WalkError::Unsupported("IDL nesting exceeds 64".into()));
     }
     if cur.nodes_left == 0 {
-        return Err(WalkError::Unsupported("instruction expansion limit".into()));
+        return Err(WalkError::Unsupported("IDL expansion limit".into()));
     }
     cur.nodes_left -= 1;
     cur.depth += 1;
@@ -361,8 +361,6 @@ pub(crate) fn decode_args<'a>(
     body: &'a [u8],
 ) -> Result<(Value, &'a [u8]), WalkError> {
     let mut cur = Cursor::new(body);
-    // Arrays of zero-sized structs can expand without consuming input.
-    cur.nodes_left = 65_536;
     cur.native = native;
     if cur.native
         && args
@@ -443,7 +441,16 @@ fn walk_option(types: &[Value], cur: &mut Cursor<'_>, inner: &Value) -> Result<V
     let tag = cur.take_u8("Option tag")?;
     match tag {
         0 => Ok(Value::Null),
-        1 => walk(types, cur, inner),
+        1 => {
+            let value = walk(types, cur, inner)?;
+            // JSON null already represents the outer None. Never silently lose a tag.
+            if value.is_null() {
+                return Err(WalkError::Unsupported(
+                    "Some(None) cannot be represented as JSON".into(),
+                ));
+            }
+            Ok(value)
+        }
         got => Err(WalkError::BadOptionTag { got }),
     }
 }
@@ -480,9 +487,9 @@ fn walk_items(
     n: usize,
     what: &'static str,
 ) -> Result<Value, WalkError> {
-    // Neither a data length nor an IDL array length should drive an
-    // unbounded allocation. Supported collection items occupy at least a byte.
-    if n > cur.remaining() || n > cur.nodes_left {
+    // Empty structs consume no bytes. Bound expansion by nodes, and only
+    // reserve space for elements supported by the remaining input.
+    if n > cur.nodes_left {
         return Err(WalkError::EndOfBuffer {
             what,
             offset: cur.offset,
@@ -490,7 +497,7 @@ fn walk_items(
             have: cur.remaining(),
         });
     }
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n.min(cur.remaining()).min(256));
     for _ in 0..n {
         out.push(walk(types, cur, inner)?);
     }
@@ -790,6 +797,24 @@ mod tests {
         body.extend_from_slice(&(u128::from(u64::MAX) + 1).to_le_bytes());
         let value = decode_account_fields(&idl, "Big", &body).unwrap();
         assert_eq!(value["v"], (u128::from(u64::MAX) + 1).to_string());
+    }
+
+    #[test]
+    fn zero_sized_elements_are_bounded_even_in_stored_accounts() {
+        let empty = json!({"kind":"struct","fields":[]});
+        for n in [1, 65536] {
+            let idl = idl_with(
+                "List",
+                json!({"kind":"struct","fields":[{"name":"v","type":{"array":[empty,n]}}]}),
+                json!([]),
+            );
+            let out = decode_stored_account(&idl, "List", &[]);
+            if n == 1 {
+                assert_eq!(out.unwrap(), json!({"v":[{}]}));
+            } else {
+                assert!(out.is_err());
+            }
+        }
     }
 
     #[test]

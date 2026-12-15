@@ -111,6 +111,9 @@ impl ProgramEventSchema {
         let encoded = match (source, self.log_prefix.as_deref()) {
             (EventSource::ProgramData, None) => body,
             (EventSource::ProgramData, Some(p)) | (EventSource::ProgramLog, Some(p)) => {
+                if p.trim().is_empty() {
+                    return Ok(None);
+                }
                 let Some(rest) = body.trim_start().strip_prefix(p) else {
                     return Ok(None);
                 };
@@ -263,6 +266,14 @@ mod tests {
         assert_eq!(
             schema
                 .decode_line(EventSource::ProgramLog, "initialize: ok")
+                .unwrap(),
+            None
+        );
+        let mut blank = schema.clone();
+        blank.log_prefix = Some(String::new());
+        assert_eq!(
+            blank
+                .decode_line(EventSource::ProgramLog, "ordinary prose")
                 .unwrap(),
             None
         );

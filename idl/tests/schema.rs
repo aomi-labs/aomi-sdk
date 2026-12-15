@@ -131,6 +131,10 @@ fn anchor_and_shank_fixtures_normalize_decode_and_encode() {
         data
     );
 
+    let extra = phoenix.decode_instruction(&p_metas, &[&data[..], &[1]].concat());
+    assert_eq!(extra.status, Partial);
+    assert_eq!(extra.reasons, ["1 trailing bytes"]);
+
     // Zero discriminant + missing accounts surfaces Partial while preserving args.
     let sync = sanctum.decode_instruction(&[], &[0, 2, 1, 0, 0]);
     assert_eq!(
@@ -379,4 +383,21 @@ fn invalid_cyclic_and_hostile_layouts_fail_closed() {
     assert!(s.encode_instruction("go", &json!({"x": 1}), &[]).is_err());
     s.instructions[0].prefix.clear();
     assert_eq!(s.decode_instruction(&[], &[]).status, Undecoded);
+}
+
+#[test]
+fn nested_option_does_not_collapse_some_none_to_none() {
+    let mut s = empty();
+    s.instructions[0].args = Some(vec![json!({"name":"x","type":{"option":{"option":"u8"}}})]);
+    let lost = s.decode_instruction(&[], &[1, 1, 0]);
+    assert_eq!((lost.status, lost.args), (Partial, None));
+    for raw in [&[1, 0][..], &[1, 1, 1, 7]] {
+        let decoded = s.decode_instruction(&[], raw);
+        assert_eq!(decoded.status, Decoded);
+        assert_eq!(
+            s.encode_instruction("go", &decoded.args.unwrap(), &[])
+                .unwrap(),
+            raw
+        );
+    }
 }

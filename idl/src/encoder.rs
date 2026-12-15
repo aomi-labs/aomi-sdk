@@ -103,14 +103,14 @@ pub fn encode_instruction(
     })?;
 
     let mut out = match idl.framework {
-        crate::Framework::Anchor => idl
-            .instruction_discriminator(instruction)
-            .expect("known Anchor instruction has a discriminator"),
-        crate::Framework::Native => ix.native_discriminator.clone().ok_or_else(|| {
-            EncodeError::Unsupported(format!(
-                "native instruction `{instruction}` has no native_discriminator"
-            ))
-        })?,
+        crate::Framework::Anchor | crate::Framework::Native => ix
+            .prefix(idl.framework)
+            .map(|p| p.into_owned())
+            .ok_or_else(|| {
+                EncodeError::Unsupported(format!(
+                    "native instruction `{instruction}` has no native_discriminator"
+                ))
+            })?,
         framework => {
             return Err(EncodeError::Unsupported(format!(
                 "{framework:?} instruction encoding requires an explicit native codec"
@@ -723,12 +723,12 @@ mod tests {
     #[test]
     fn native_instruction_uses_variable_width_discriminator() {
         let idl = Idl::from_value(json!({
-            "name": "system",
+            "name": "system", "address":"p",
             "version": "1.0.0",
             "framework": "native",
             "instructions": [{
                 "name": "transfer",
-                "native_discriminator": [2, 0, 0, 0],
+                "native_discriminator": [2, 0, 0, 0], "discriminator":[3,0,0,0],
                 "accounts": [],
                 "args": [{ "name": "lamports", "type": "u64" }]
             }]
@@ -739,6 +739,13 @@ mod tests {
             .expect("native transfer encodes");
 
         assert_eq!(&data[..4], &2u32.to_le_bytes());
+        let schema = crate::ProgramSchema::from_idl(&idl).unwrap();
+        assert_eq!(
+            schema
+                .encode_instruction("transfer", &json!({"lamports":10_000_000}), &[])
+                .unwrap(),
+            data
+        );
         assert_eq!(&data[4..], &10_000_000u64.to_le_bytes());
     }
 

@@ -14,6 +14,8 @@ pub const TOKEN_2022_PROGRAM_ID: &str = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpP
 pub const BPF_LOADER_UPGRADEABLE_PROGRAM_ID: &str = "BPFLoaderUpgradeab1e11111111111111111111111";
 
 pub const TOKEN_ACCOUNT_LEN: usize = 165;
+// Token-2022 reserves this length for multisig. Byte 165 belongs to a signer key.
+const MULTISIG_LEN: usize = 355;
 pub const TOKEN_MINT_LEN: usize = 82;
 pub const ACCOUNT_TYPE_MINT: u8 = 1;
 pub const ACCOUNT_TYPE_ACCOUNT: u8 = 2;
@@ -225,6 +227,7 @@ pub fn decode_builtin(
 pub fn decode_token_account(program: TokenProgramVariant, data: &[u8]) -> Option<DecodedAccount> {
     if data.len() != TOKEN_ACCOUNT_LEN
         && !(program == TokenProgramVariant::SplToken2022
+            && data.len() != MULTISIG_LEN
             && data.len() > TOKEN_ACCOUNT_LEN
             && data[TOKEN_ACCOUNT_LEN] == ACCOUNT_TYPE_ACCOUNT)
     {
@@ -257,6 +260,7 @@ pub fn decode_token_account(program: TokenProgramVariant, data: &[u8]) -> Option
 pub fn decode_mint(program: TokenProgramVariant, data: &[u8]) -> Option<DecodedAccount> {
     if data.len() != TOKEN_MINT_LEN
         && !(program == TokenProgramVariant::SplToken2022
+            && data.len() != MULTISIG_LEN
             && data.len() > TOKEN_ACCOUNT_LEN
             && data[TOKEN_ACCOUNT_LEN] == ACCOUNT_TYPE_MINT
             && data[TOKEN_MINT_LEN..TOKEN_ACCOUNT_LEN]
@@ -289,7 +293,10 @@ pub fn decode_mint(program: TokenProgramVariant, data: &[u8]) -> Option<DecodedA
 /// Walk Token-2022 TLV extensions past byte 165. Preserves valid entries and
 /// emits [`DecodedExtension::Malformed`] for framing errors or invalid typed bodies.
 pub fn decode_token_extensions(data: &[u8], expect_account_type: u8) -> Vec<DecodedExtension> {
-    if data.len() <= TLV_START_OFFSET || data[TOKEN_ACCOUNT_LEN] != expect_account_type {
+    if data.len() == MULTISIG_LEN
+        || data.len() <= TLV_START_OFFSET
+        || data[TOKEN_ACCOUNT_LEN] != expect_account_type
+    {
         return Vec::new();
     }
     let mut c = Cursor::new(&data[TLV_START_OFFSET..]);
@@ -553,6 +560,16 @@ mod tests {
         b[44] = decimals;
         b[45] = init;
         b
+    }
+
+    #[test]
+    fn multisig_signer_bytes_are_not_extension_tags() {
+        for tag in [ACCOUNT_TYPE_ACCOUNT, ACCOUNT_TYPE_MINT] {
+            let mut data = [0; 355];
+            data[TOKEN_ACCOUNT_LEN] = tag;
+            assert!(decode_builtin(TOKEN_2022_PROGRAM_ID, 0, &data).is_none());
+            assert!(decode_token_extensions(&data, tag).is_empty());
+        }
     }
 
     #[test]
