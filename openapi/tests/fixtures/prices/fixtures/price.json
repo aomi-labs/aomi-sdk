@@ -1,0 +1,12 @@
+{
+  "tool": "get_price",
+  "args": { "venue": "spot", "coin": "btc/usd", "days": 7 },
+  "exchanges": [{
+    "request": {
+      "method": "GET", "host": "api.demo.test", "path": "/v1/markets/spot/prices/btc%2Fusd:quote",
+      "query": { "days": "7" }
+    },
+    "reply": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "price": 42 } }
+  }],
+  "expect": { "data": { "price": 42 } }
+}

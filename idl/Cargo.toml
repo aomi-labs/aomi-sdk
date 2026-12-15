@@ -1,0 +1,17 @@
+[package]
+name = "aomi-idl"
+version = "8.0.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Anchor IDL parsing for Aomi packages and hosts: types, discriminators, Borsh decoding from an IDL (no RPC)"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = "2.0"
+sha2 = { workspace = true }
+flate2 = "1"
+bs58 = "0.5"
+base64 = { workspace = true }

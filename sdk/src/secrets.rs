@@ -1,90 +1,29 @@
-//! Per-app secret declarations.
-//!
-//! Each plugin declares the named credentials it needs via the
-//! `secrets = [...]` field on the [`dyn_aomi_app!`](crate::dyn_aomi_app)
-//! macro. The host reads the declared slots from the plugin manifest and
-//! gates app load on the user having ingested every `required: true` slot
-//! into the runtime secret vault. At tool-call time the host pre-resolves
-//! the slots for this app and injects raw values into
-//! [`DynToolCallCtx::secrets`](crate::DynToolCallCtx::secrets); tools read
-//! them via [`resolve_secret_value`](crate::resolve_secret_value).
-//!
-//! ```rust,ignore
-//! use aomi_sdk::Secret;
-//!
-//! const KEY: Secret = Secret::new(
-//!     "LIMITLESS_API_KEY",
-//!     "Limitless CTF Exchange API key id (from the dashboard).",
-//!     true,
-//! );
-//! const SECRET: Secret = Secret::new(
-//!     "LIMITLESS_API_SECRET",
-//!     "Limitless API secret, base64-encoded as shown in the dashboard.",
-//!     true,
-//! );
-//!
-//! aomi_sdk::dyn_aomi_app!(
-//!     app = LimitlessApp,
-//!     name = "limitless",
-//!     version = "0.1.0",
-//!     preamble = "...",
-//!     tools = [...],
-//!     secrets = [KEY, SECRET],
-//!     namespaces = ["evm-core"],
-//! );
-//! ```
+//! Secret slots declared in `aomi.toml`. Values stay in the host unless a
+//! builder slot says `reveal = true`; header and query slots are injected by
+//! the host into requests to the slot's hosts.
 
-use serde::{Deserialize, Serialize};
+use crate::Result;
+#[cfg(target_arch = "wasm32")]
+use crate::bindings::aomi::package::secrets as host;
 
-/// A secret slot declared by a plugin. Static const-friendly so apps can
-/// declare slots at module scope without runtime initialization.
-#[derive(Debug, Clone, Copy)]
-pub struct Secret {
-    /// Canonical name. Must match the env-var / vault key the tool reads.
-    /// Convention: SCREAMING_SNAKE_CASE.
-    pub name: &'static str,
-    /// One-sentence description shown to users in the settings UI and the
-    /// app-load gate modal.
-    pub description: &'static str,
-    /// `true` if the app cannot load until this slot is filled. `false` if
-    /// the app loads and only specific tools fail at call time when missing.
-    pub required: bool,
+/// Natively the slots come from the test's mock host.
+#[cfg(not(target_arch = "wasm32"))]
+mod host {
+    pub(crate) use crate::testing::host::{has_secret as has, hmac_sha256, reveal};
 }
 
-impl Secret {
-    /// Declare a secret slot. `const fn` so plugins can keep declarations
-    /// at module scope alongside the rest of their constants.
-    pub const fn new(name: &'static str, description: &'static str, required: bool) -> Self {
-        Self {
-            name,
-            description,
-            required,
-        }
-    }
+/// True if the slot is declared and has a value for this call.
+pub fn has(slot: &str) -> bool {
+    host::has(slot)
 }
 
-/// Serialization shape of [`Secret`] that crosses the FFI boundary in
-/// [`DynManifest`](crate::DynManifest). The host reads this to populate
-/// `/api/control/apps` and decide whether to gate app load.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SecretSlot {
-    pub name: String,
-    pub description: String,
-    pub required: bool,
+/// HMAC-SHA256 with the slot's value over `message`; the 32-byte MAC.
+/// The slot must declare `hmac = true`.
+pub fn hmac_sha256(slot: &str, message: &[u8]) -> Result<Vec<u8>> {
+    Ok(host::hmac_sha256(slot, message)?)
 }
 
-impl From<&Secret> for SecretSlot {
-    fn from(s: &Secret) -> Self {
-        Self {
-            name: s.name.to_string(),
-            description: s.description.to_string(),
-            required: s.required,
-        }
-    }
-}
-
-impl From<Secret> for SecretSlot {
-    fn from(s: Secret) -> Self {
-        (&s).into()
-    }
+/// The slot's value. Only builder slots with `reveal = true`.
+pub fn reveal(slot: &str) -> Result<String> {
+    Ok(host::reveal(slot)?)
 }

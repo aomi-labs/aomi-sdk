@@ -1,0 +1,17 @@
+{
+  "tool": "price",
+  "args": { "coins": ["coingecko:ethereum"] },
+  "exchanges": [
+    {
+      "request": { "method": "GET", "host": "coins.llama.fi", "path": "/prices/current/coingecko:ethereum" },
+      "reply": {
+        "status": 200,
+        "headers": { "content-type": "application/json" },
+        "body": { "coins": { "coingecko:ethereum": {
+          "symbol": "ETH", "price": 3000.5, "confidence": 0.99, "timestamp": 1733000000, "decimals": 18
+        } } }
+      }
+    }
+  ],
+  "expect": { "data": { "coins": { "coingecko:ethereum": { "symbol": "ETH", "price": 3000.5, "confidence": 0.99 } } } }
+}

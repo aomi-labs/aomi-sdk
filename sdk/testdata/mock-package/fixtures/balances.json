@@ -1,0 +1,13 @@
+{
+  "tool": "balances",
+  "args": { "chain_id": 8453, "address": "0x00000000219ab540356cbb839cbe05303d7705fa", "cluster": "mainnet-beta", "key": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin" },
+  "svm_reads": [
+    { "cluster": "mainnet-beta", "method": "getBalance", "params": ["9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"],
+      "result": { "context": { "slot": 7 }, "value": 2000000000 }, "at": 7 }
+  ],
+  "evm_reads": [
+    { "chain_id": 8453, "view": "latest", "method": "eth_getBalance",
+      "params": ["0x00000000219ab540356cbb839cbe05303d7705fa", "latest"], "result": "0xde0b6b3a7640000", "at": 123 }
+  ],
+  "expect": { "data": { "evm": "0xde0b6b3a7640000", "svm": 2000000000 } }
+}

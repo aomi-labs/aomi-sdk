@@ -1,0 +1,15 @@
+{
+  "tool": "price",
+  "args": { "ids": ["So11111111111111111111111111111111111111112"] },
+  "secrets": { "JUPITER_API_KEY": "test-key" },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET", "host": "api.jup.ag", "path": "/price/v3",
+        "query": { "ids": "So11111111111111111111111111111111111111112" }
+      },
+      "reply": { "status": 429, "headers": { "retry-after": "2" }, "body": "" }
+    }
+  ],
+  "expect": { "error": "upstream_status" }
+}

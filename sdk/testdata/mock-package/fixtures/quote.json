@@ -1,0 +1,16 @@
+{
+  "tool": "quote",
+  "args": { "amount": "1.5" },
+  "secrets": { "API_KEY": "test-key", "QUERY_KEY": "q1" },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET", "host": "api.example.com", "path": "/v1/quote",
+        "query": { "amount": "1.5", "key": "q1" },
+        "headers": { "authorization": "Bearer test-key", "x-unset": null }
+      },
+      "reply": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "price": "3000" } }
+    }
+  ],
+  "expect": { "data": { "price": "3000", "record": 0 } }
+}

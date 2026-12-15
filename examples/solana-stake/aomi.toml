@@ -1,0 +1,5 @@
+[project]
+publisher = "example"
+
+[[packages]]
+path = "packages/solana-stake"

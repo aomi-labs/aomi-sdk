@@ -1,0 +1,9 @@
+{
+  "tool": "subscribe",
+  "args": { "id": "eth" },
+  "exchanges": [{
+    "request": { "method": "PUT", "host": "api.demo.test", "path": "/v1/subscriptions/eth" },
+    "reply": { "status": 204, "body": "" }
+  }],
+  "expect": { "data": null }
+}

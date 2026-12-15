@@ -1,0 +1,16 @@
+{
+  "tool": "approve",
+  "args": { "token": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" },
+  "evm_wallet": "0x00000000219ab540356cBB839Cbe05303d7705Fa",
+  "simulations": [
+    {
+      "request": {
+        "chain_id": 8453, "from": "0x00000000219ab540356cbb839cbe05303d7705fa",
+        "calls": [{ "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "data": "0x095ea7b3" }],
+        "reads": [{ "balance": "0x00000000219ab540356cbb839cbe05303d7705fa" }]
+      },
+      "result": { "block": 9, "block_hash": "0xab", "calls": [{ "status": "reverted" }], "reads": [{ "err": "reverted" }] }
+    }
+  ],
+  "expect": { "error": "would_revert" }
+}

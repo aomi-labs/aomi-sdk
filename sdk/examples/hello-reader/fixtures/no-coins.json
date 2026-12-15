@@ -1,0 +1,5 @@
+{
+  "tool": "price",
+  "args": { "coins": [] },
+  "expect": { "error": "invalid_args" }
+}

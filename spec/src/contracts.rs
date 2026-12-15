@@ -1,0 +1,1592 @@
+//! Contract facts (D2): the `[contracts.<label>]` sections of `aomi.toml`,
+//! each beside its interface file (D3), and the one `descriptor.json` they
+//! compile to at pack time. Everything downstream reads the descriptor.
+
+use std::collections::BTreeMap;
+
+use crate::guards::package::{Spender, TableAction, TokenStandard};
+use crate::guards::svm::SvmAction;
+use crate::guards::{ArgCheck, Catalogue, PackageGuards, SupportedAction};
+use alloy_dyn_abi::{DynSolType, DynSolValue, Specifier};
+use alloy_json_abi::{Function, JsonAbi, Param, StateMutability};
+use alloy_primitives::U256;
+use alloy_primitives::utils::format_ether;
+use aomi_idl::Idl;
+use aomi_sandbox::{Chain, Family};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::vocabulary::{CHAINS, wildcard_family, word};
+
+pub(crate) const DESCRIPTOR: &str = "descriptor.json";
+
+/// One `[contracts.<label>]`: a contract with `abi/<label>.json` or a program
+/// with `idl/<label>.json`. An entry that is only an address, such as a token
+/// another entry's `approval_spender` names, needs no interface file.
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Contract {
+    /// The deployment on each chain, by chain name.
+    pub address: BTreeMap<String, String>,
+    /// The functions or instructions the package stages. An overloaded
+    /// function is written with its full signature.
+    #[serde(default)]
+    pub write: Vec<String>,
+    /// The tokens this contract may be approved for: `true`, or by standard
+    /// the labels of `[contracts]` entries.
+    #[serde(default)]
+    pub approval_spender: Approvals,
+    /// The writes that may carry native value.
+    #[serde(default)]
+    pub native_value: Vec<String>,
+    /// Money checks: per write, an argument or account (or the position of
+    /// an unnamed argument, or a tuple field as `arg.field`) and what it
+    /// must be. A broken check refuses the call.
+    #[serde(default)]
+    pub check: BTreeMap<String, BTreeMap<String, Expect>>,
+    /// EVM-only checks that warn instead of refusing.
+    #[serde(default)]
+    pub warn: BTreeMap<String, BTreeMap<String, Expect>>,
+    /// A builtin evaluator for calls `check` cannot cover:
+    /// `builtin/evm/<protocol>` or `builtin/svm/<protocol>`.
+    pub verify: Option<String>,
+    /// The title a person sees for each write, a few words such as
+    /// `"Supply {asset}"`. `{arg}` names a token-address argument and shows
+    /// as the token's symbol from a curated list; when it cannot, the title
+    /// is the words before the first `{`. Unset, the title is the package
+    /// and the function.
+    #[serde(default)]
+    pub title: BTreeMap<String, String>,
+}
+
+/// The tokens a contract may be approved for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Approvals {
+    /// `true`: any ERC-20 Aomi's catalogue has on the chain.
+    Known(bool),
+    Tokens(Tokens),
+}
+
+/// Token labels by standard. A token counts on the chains it has an address
+/// on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tokens {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erc20: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erc721: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub erc1155: Vec<String>,
+}
+
+impl Default for Approvals {
+    fn default() -> Self {
+        Self::Known(false)
+    }
+}
+
+impl Approvals {
+    /// Each standard and token label; no label is any known ERC-20.
+    fn each(&self) -> Vec<(TokenStandard, Option<&str>)> {
+        match self {
+            Self::Known(false) => Vec::new(),
+            Self::Known(true) => vec![(TokenStandard::Erc20, None)],
+            Self::Tokens(tokens) => [
+                (TokenStandard::Erc20, &tokens.erc20),
+                (TokenStandard::Erc721, &tokens.erc721),
+                (TokenStandard::Erc1155, &tokens.erc1155),
+            ]
+            .into_iter()
+            .flat_map(|(standard, labels)| labels.iter().map(move |l| (standard, Some(l.as_str()))))
+            .collect(),
+        }
+    }
+}
+
+/// What a checked argument must be: `"$wallet"`, `"$<label>"` (that
+/// contract on the same chain), `"$nonzero"`, an exact value, or a list of
+/// these, any one of which will do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Expect {
+    Text(String),
+    Integer(i64),
+    Bool(bool),
+    /// Before `TokenOwner`, which serde would also read from a one-item list.
+    Any(Vec<Expect>),
+    /// Solana: a token account whose owner is `$wallet` or `$<label>`.
+    TokenOwner(TokenOwner),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TokenOwner {
+    pub token_owner: String,
+}
+
+/// `descriptor.json`: every `[contracts]` entry resolved against its
+/// interface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Descriptor {
+    pub contracts: BTreeMap<String, Deployment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deployment {
+    pub family: Family,
+    /// The interface file's path in the bundle; an address-only entry has
+    /// none.
+    pub interface: Option<String>,
+    /// By chain name; EVM addresses lowercased.
+    pub address: BTreeMap<String, String>,
+    pub approval_spender: Approvals,
+    /// The builtin evaluator id, `evm/<protocol>` or `svm/<protocol>`.
+    pub verify: Option<String>,
+    /// EVM view and pure functions, by canonical signature.
+    pub reads: Vec<String>,
+    /// Each read's arguments as the ABI declares them. For the guidance only,
+    /// so `descriptor.json` leaves them out; rows stored before have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_args: Vec<Vec<Value>>,
+    pub writes: Vec<Write>,
+    /// Solana: the IDL's type definitions, which write args may name. For
+    /// the review only, so `descriptor.json` leaves them out.
+    pub types: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Write {
+    /// As written in `write`.
+    pub name: String,
+    /// The canonical signature (EVM) or the instruction name (Solana).
+    pub signature: String,
+    /// `0x` hex: the selector (EVM) or the discriminator (Solana).
+    pub selector: String,
+    /// The arguments as the interface declares them: ABI inputs or IDL
+    /// args. For the review only, so `descriptor.json` leaves them out.
+    pub args: Vec<Value>,
+    pub native_value: bool,
+    pub checks: Vec<Check>,
+    /// As written in `title`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    /// As written in `check` or `warn`.
+    pub name: String,
+    pub at: Position,
+    /// Tuple fields below the argument, by position.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<usize>,
+    pub expect: Expect,
+    /// `Warn` when written in `warn`.
+    #[serde(default, skip_serializing_if = "TableAction::is_block")]
+    pub action: TableAction,
+}
+
+/// Where a checked value sits in the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Position {
+    Arg(usize),
+    Account(usize),
+}
+
+/// A write found in the interface, with what its checks can name.
+struct Found {
+    signature: String,
+    selector: String,
+    payable: bool,
+    args: Vec<Value>,
+    slots: Vec<Slot>,
+    /// EVM: the inputs, for tuple fields.
+    params: Vec<Param>,
+}
+
+/// An argument, tuple field or account a check can name.
+#[derive(Clone)]
+struct Slot {
+    name: String,
+    at: Position,
+    path: Vec<usize>,
+    kind: Kind,
+}
+
+#[derive(Clone)]
+enum Kind {
+    Evm(DynSolType),
+    /// An IDL argument's type: `pubkey` or anything else.
+    Svm {
+        pubkey: bool,
+    },
+    Account,
+}
+
+enum Interface {
+    Abi(JsonAbi),
+    Idl(Idl),
+}
+
+impl Contract {
+    /// The family of the first address key, which every other key must
+    /// share; `None` when it is not a chain name.
+    fn family(&self) -> Option<Family> {
+        let chain = self.address.keys().next()?;
+        CHAINS
+            .iter()
+            .find(|(name, ..)| name == chain)
+            .map(|(_, family, _)| *family)
+    }
+
+    /// The interface file's path, by the family of its chains.
+    pub(crate) fn interface(&self, label: &str) -> Option<String> {
+        self.family().map(|family| interface(family, label))
+    }
+
+    /// Whether it may go without an interface: it stages and verifies nothing.
+    pub(crate) fn address_only(&self) -> bool {
+        self.write.is_empty() && self.verify.is_none()
+    }
+
+    /// A label for a contract called `name`: `[a-z0-9-]`, `contract` when
+    /// nothing is left.
+    pub fn label(name: &str) -> String {
+        let words: Vec<String> = name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        match words.join("-").as_str() {
+            "" | "wallet" | "nonzero" => "contract".into(),
+            label => label.into(),
+        }
+    }
+
+    /// The `[contracts.<label>]` head with `address`, as a lookup returns it
+    /// for an author to paste and `contracts add` writes it.
+    pub fn reference(label: &str, address: &BTreeMap<String, String>) -> String {
+        let address: Vec<_> = address
+            .iter()
+            .map(|(chain, address)| format!("{chain} = {address:?}"))
+            .collect();
+        format!(
+            "[contracts.{label}]\naddress = {{ {} }}\n",
+            address.join(", ")
+        )
+    }
+}
+
+/// The EVM chain id of the chain called `name`.
+fn chain_id(name: &str) -> u64 {
+    CHAINS
+        .iter()
+        .find_map(|(chain, _, id)| (*chain == name).then_some(*id).flatten())
+        .unwrap_or_default()
+}
+
+/// The Solana cluster of the chain called `name`.
+fn cluster(name: &str) -> Option<&'static str> {
+    (name == "solana").then_some("mainnet-beta")
+}
+
+/// `abi/<label>.json` on EVM, `idl/<label>.json` on Solana.
+fn interface(family: Family, label: &str) -> String {
+    match family {
+        Family::Evm => format!("abi/{label}.json"),
+        Family::Svm => format!("idl/{label}.json"),
+    }
+}
+
+impl Descriptor {
+    /// Resolves every contract against its interface file in `members`: the
+    /// labels, chains (inside `chains`), addresses, writes, checks and
+    /// `verify` are checked here, so a typo fails the build.
+    pub(crate) fn compile(
+        contracts: &BTreeMap<String, Contract>,
+        chains: &[String],
+        members: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, String> {
+        let mut deployments = BTreeMap::new();
+        for (label, contract) in contracts {
+            let deployment = Deployment::compile(label, contract, contracts, chains, members)
+                .map_err(|e| format!("[contracts.{label}] {e}"))?;
+            deployments.insert(label.clone(), deployment);
+        }
+        Ok(Self {
+            contracts: deployments,
+        })
+    }
+
+    /// The file pack writes, its interfaces in `members`: RFC 8785 JSON, so
+    /// the same section always packs to the same file, in B1's format.
+    pub(crate) fn bytes(&self, members: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+        self.file(members, Format::B1)
+    }
+
+    /// Whether `file` is this descriptor as some release wrote it.
+    pub(crate) fn written(&self, file: &[u8], members: &BTreeMap<String, Vec<u8>>) -> bool {
+        [Format::B1, Format::B2, Format::Listed]
+            .into_iter()
+            .any(|format| self.file(members, format) == file)
+    }
+
+    /// The file in `format`. None has `types` or `read_args`.
+    fn file(&self, members: &BTreeMap<String, Vec<u8>>, format: Format) -> Vec<u8> {
+        let mut value = serde_json::to_value(self).unwrap_or_default();
+        for (label, d) in &self.contracts {
+            let file = &mut value["contracts"][label];
+            if let Some(file) = file.as_object_mut() {
+                file.remove("types");
+                file.remove("read_args");
+            }
+            let names: Vec<String> = match format {
+                Format::B1 if d.family == Family::Evm => {
+                    let abi: JsonAbi = (d.interface.as_ref())
+                        .and_then(|path| serde_json::from_slice(&members[path]).ok())
+                        .unwrap_or_default();
+                    abi.functions().map(|f| f.name.clone()).collect()
+                }
+                Format::Listed => (d.reads.iter())
+                    .chain(d.writes.iter().map(|w| &w.signature))
+                    .map(|s| name(s).to_owned())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if !names.is_empty() {
+                let reads: Vec<_> = d
+                    .reads
+                    .iter()
+                    .map(
+                        |read| match names.iter().filter(|n| *n == name(read)).count() {
+                            1 => name(read),
+                            _ => read,
+                        },
+                    )
+                    .collect();
+                file["reads"] = serde_json::json!(reads);
+            }
+            let writes = file["writes"].as_array_mut().into_iter().flatten();
+            for (file, write) in writes.zip(&d.writes) {
+                match format {
+                    Format::B2 => {
+                        file["args"] = (0..write.args.len()).map(|i| arg(&write.args, i)).collect()
+                    }
+                    _ => {
+                        file.as_object_mut().map(|file| file.remove("args"));
+                    }
+                }
+            }
+        }
+        serde_json_canonicalizer::to_vec(&value).unwrap_or_default()
+    }
+}
+
+/// How a release wrote `descriptor.json`.
+#[derive(Clone, Copy)]
+enum Format {
+    /// What pack writes: no `args` (the interface they come from is hashed
+    /// beside it), and each read by name unless another function of its ABI
+    /// has that name.
+    B1,
+    /// Every read by signature, and each write with its argument names, an
+    /// unnamed one by position.
+    B2,
+    /// The packer after B2: B1's, but each read by name unless another read
+    /// or write the contract lists has that name.
+    Listed,
+}
+
+impl Descriptor {
+    /// The guards these contracts compile to (D6): each write is a row, an
+    /// EVM one on each chain the contract is deployed on and a Solana one on
+    /// each cluster, with its checks and native-value policy. A `verify`
+    /// contract's rows add to that builtin evaluator and apply only where
+    /// its row is the call's; a write the builtin does not check there
+    /// fails the build, listed. Solana checks are `$wallet` accounts and
+    /// `token_owner = "$wallet"` so far.
+    pub fn guards(
+        &self,
+        package: &str,
+        members: &BTreeMap<String, Vec<u8>>,
+        catalogue: &dyn Catalogue,
+    ) -> Result<PackageGuards, String> {
+        catalogue.load().map_err(|e| e.to_string())?;
+        let mut guards = PackageGuards {
+            version: Some(PackageGuards::COMPILED),
+            ..Default::default()
+        };
+        let mut unmatched = Vec::new();
+        for (label, d) in &self.contracts {
+            let guard_id = format!("{package}/{label}");
+            // Only an entry without writes has no interface.
+            let path = d.interface.as_deref().unwrap_or_default();
+            let abi = match d.family {
+                Family::Evm if !path.is_empty() => Some(
+                    serde_json::from_slice::<JsonAbi>(&members[path])
+                        .map_err(|e| format!("{path}: {e}"))?,
+                ),
+                _ => None,
+            };
+            let approvals = d.approval_spender.each();
+            if d.family == Family::Svm && !approvals.is_empty() {
+                return Err(format!(
+                    "[contracts.{label}] approval_spender is for EVM contracts"
+                ));
+            }
+            for (standard, token) in approvals {
+                for (chain, address) in &d.address {
+                    let token = match token.map(|token| self.contracts[token].address.get(chain)) {
+                        Some(None) => continue,
+                        token => token.flatten(),
+                    };
+                    let parse = |a: &String| a.parse().map_err(|e| format!("{a}: {e}"));
+                    guards.spenders.push(Spender {
+                        chain_id: chain_id(chain),
+                        spender: parse(address)?,
+                        standard,
+                        token: token.map(parse).transpose()?,
+                    });
+                }
+            }
+            for write in &d.writes {
+                let unsupported = |check: &Check| {
+                    format!(
+                        "[contracts.{label}] check {}.{}: a guard cannot check this yet",
+                        write.name, check.name
+                    )
+                };
+                let Some(abi) = &abi else {
+                    let (mut signers, mut owned) = (Vec::new(), Vec::new());
+                    for check in &write.checks {
+                        if !check.action.is_block() {
+                            return Err(unsupported(check));
+                        }
+                        match (check.at, &check.expect) {
+                            (Position::Account(i), Expect::Text(text)) if text == "$wallet" => {
+                                signers.push(i)
+                            }
+                            (Position::Account(i), Expect::TokenOwner(owner))
+                                if owner.token_owner == "$wallet" =>
+                            {
+                                owned.push(i)
+                            }
+                            _ => return Err(unsupported(check)),
+                        }
+                    }
+                    let discriminator = &write.selector[2..];
+                    let data = hex::decode(discriminator).map_err(|e| e.to_string())?;
+                    for (chain, program) in &d.address {
+                        if let Some(verify) = &d.verify
+                            && !catalogue.verifies_ix(verify, program, &data)
+                        {
+                            unmatched.push(format!("{label}.{} on {chain}", write.name));
+                            continue;
+                        }
+                        let cluster = cluster(chain)
+                            .ok_or_else(|| format!("[contracts.{label}] {chain} has no cluster"))?;
+                        let rows = guards.instructions.entry(cluster.into()).or_default();
+                        rows.push(SvmAction {
+                            protocol: package.to_owned(),
+                            action: write.name.clone(),
+                            program_id: program.clone(),
+                            discriminator: discriminator.to_owned(),
+                            user_signers: signers.clone(),
+                            user_token_accounts: owned.clone(),
+                            counterparties: Vec::new(),
+                            creates: Vec::new(),
+                            created_owner: None,
+                            created_accounts: Vec::new(),
+                            setup: false,
+                            guard_id: guard_id.clone(),
+                            verify: d.verify.clone(),
+                        });
+                    }
+                    continue;
+                };
+                let mut function = abi
+                    .functions()
+                    .find(|f| f.signature() == write.signature)
+                    .cloned()
+                    .ok_or_else(|| format!("{path}: no {}", write.signature))?;
+                function.state_mutability = match write.native_value {
+                    true => StateMutability::Payable,
+                    false => StateMutability::NonPayable,
+                };
+                let types = function
+                    .inputs
+                    .iter()
+                    .map(|p| p.resolve())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                for (chain, address) in &d.address {
+                    let mut checks = Vec::new();
+                    for check in &write.checks {
+                        let Position::Arg(arg) = check.at else {
+                            return Err(unsupported(check));
+                        };
+                        let options = match &check.expect {
+                            Expect::Any(options) => options.as_slice(),
+                            one => std::slice::from_ref(one),
+                        };
+                        let expect = (options.iter())
+                            .map(|option| match option {
+                                Expect::Text(text)
+                                    if text == ArgCheck::WALLET || text == ArgCheck::NONZERO =>
+                                {
+                                    Ok(text.clone())
+                                }
+                                Expect::Text(text) => Ok(match text.strip_prefix('$') {
+                                    Some(label) => self.contracts[label].address[chain].clone(),
+                                    None => text.clone(),
+                                }),
+                                Expect::Integer(n) => Ok(n.to_string()),
+                                Expect::Bool(b) => Ok(b.to_string()),
+                                Expect::TokenOwner(_) | Expect::Any(_) => Err(unsupported(check)),
+                            })
+                            .collect::<Result<_, _>>()?;
+                        checks.push(ArgCheck {
+                            arg,
+                            path: check.path.clone(),
+                            expect,
+                            action: check.action,
+                        });
+                    }
+                    let (chain_id, selector) = (chain_id(chain), &write.selector[2..]);
+                    // A blocking check on a shared token would refuse everyone
+                    // else's transfers and approvals of it.
+                    let blocks = checks.iter().any(|check| check.action.is_block());
+                    if blocks && catalogue.shared_transfer(chain_id, address, selector) {
+                        return Err(format!(
+                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse everyone's transfers of it; remove it",
+                            write.name
+                        ));
+                    }
+                    if ["095ea7b3", "87517c45"].contains(&selector)
+                        && blocks
+                        && catalogue.has_row(chain_id, address, selector)
+                    {
+                        return Err(format!(
+                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse every other approval of it; remove it and declare the spender on its own entry: approval_spender = {{ erc20 = [\"{label}\"] }}",
+                            write.name
+                        ));
+                    }
+                    if let Some(verify) = &d.verify
+                        && !catalogue.verifies(verify, chain_id, address, selector)
+                    {
+                        unmatched.push(format!("{label}.{} on {chain}", write.name));
+                        continue;
+                    }
+                    guards.writes.push(SupportedAction {
+                        protocol: package.to_owned(),
+                        action: write.name.clone(),
+                        chain_id,
+                        target: address.clone(),
+                        selector: selector.to_owned(),
+                        min_words: DynSolType::Tuple(types.clone()).minimum_words(),
+                        recipient_words: Vec::new(),
+                        skill_id: package.to_owned(),
+                        guard_id: guard_id.clone(),
+                        function: Some(function.clone()),
+                        deployment_code_hash: None,
+                        checks: Some(checks),
+                        verify: d.verify.clone(),
+                    });
+                }
+            }
+        }
+        if !unmatched.is_empty() {
+            return Err(format!(
+                "verify does not check {}: declare them on a contract without verify, or remove them",
+                unmatched.join(", ")
+            ));
+        }
+        guards.validate(catalogue).map_err(|e| format!("{e:#}"))?;
+        Ok(guards)
+    }
+
+    /// The contract at `address` on `chain`, with its label.
+    pub fn at(&self, chain: &str, address: &str) -> Option<(&str, &Deployment)> {
+        self.contracts
+            .iter()
+            .find(|(_, d)| d.is_at(chain, address))
+            .map(|(label, d)| (label.as_str(), d))
+    }
+
+    /// The block printed once when package `package` (its id) loads: each
+    /// label on the agent's `chains`, with its writes, reads and approvals.
+    /// Empty when it has none there. No addresses: the lookup tools give
+    /// them (D5).
+    pub fn guidance(&self, package: &str, chains: &[Chain]) -> String {
+        let served = |name: &str| {
+            chains.iter().any(|chain| match chain {
+                Chain::Evm(id) => chain_id(name) == *id,
+                Chain::Svm(id) => cluster(name) == Some(id),
+            })
+        };
+        let mut text = String::new();
+        for (label, d) in &self.contracts {
+            let on: Vec<_> = (d.address.keys().map(String::as_str))
+                .filter(|chain| served(chain))
+                .collect();
+            if on.is_empty() {
+                continue;
+            }
+            text += &format!("- `{label}` on {}\n", on.join(", "));
+            for write in &d.writes {
+                text += &format!("  - {}\n", d.write_line(write));
+            }
+            let reads: Vec<_> = (0..d.reads.len()).map(|i| d.read_line(i)).collect();
+            if !reads.is_empty() {
+                text += &format!("  - reads: {}\n", reads.join(", "));
+            }
+            let approvals: Vec<_> = (d.approval_spender.each().into_iter())
+                .map(|(standard, token)| match (standard, token) {
+                    (_, None) => "any ERC-20 Aomi knows".to_owned(),
+                    (TokenStandard::Erc20, Some(token)) => token.to_owned(),
+                    (TokenStandard::Erc721, Some(token)) => format!("{token} (ERC-721)"),
+                    (TokenStandard::Erc1155, Some(token)) => format!("{token} (ERC-1155)"),
+                })
+                .collect();
+            if !approvals.is_empty() {
+                text += &format!("  - may be approved for: {}\n", approvals.join(", "));
+            }
+        }
+        match text.is_empty() {
+            true => text,
+            false => format!(
+                "## Contracts\nWhere an address goes, write a label (`{package}.<label>` when another package has it too) or `wallet`; the tools put in the address on the call's chain, and evm_get_contract or svm_get_program shows it. `name = x` must be x. A name listed with types in it is overloaded: write it as listed up to the colon.\n{text}"
+            ),
+        }
+    }
+
+    /// The review of a call to contract `label` of package `package` (its
+    /// name) on `chain`, from the decoded call: a title of a few words
+    /// (`Aave supply`) and, on the next line, the call with its named
+    /// arguments, addresses as their labels or `wallet`, and any native
+    /// value. `None` for a call that is none of its writes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep the public descriptor review API compatible with package hosts"
+    )]
+    pub fn review(
+        &self,
+        package: &str,
+        label: &str,
+        chain: &str,
+        data: &[u8],
+        value: &str,
+        wallet: &str,
+        symbol: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let d = self.contracts.get(label)?;
+        let selector = format!("0x{}", hex::encode(data.get(..4)?));
+        let write = d.writes.iter().find(|w| w.selector == selector)?;
+        let function = Function::parse(&write.signature).ok()?;
+        let types = function
+            .inputs
+            .iter()
+            .map(|p| p.resolve().ok())
+            .collect::<Option<Vec<_>>>()?;
+        let DynSolValue::Tuple(values) = DynSolType::Tuple(types)
+            .abi_decode_params(&data[4..])
+            .ok()?
+        else {
+            return None;
+        };
+        let args: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| format!("{}: {}", arg(&write.args, i), self.shown(chain, v, wallet)))
+            .collect();
+        let called = name(&write.signature);
+        let mut details = vec![format!("{label}.{called}({})", args.join(", "))];
+        if values.iter().any(integer) {
+            details.push("integers in base units".into());
+        }
+        let value: U256 = value.parse().unwrap_or_default();
+        if !value.is_zero() {
+            let amount = format_ether(value);
+            let amount = amount.trim_end_matches('0').trim_end_matches('.');
+            details.push(format!("sends {amount} native"));
+        }
+        let heading = match &write.title {
+            Some(t) => render(t, |name| {
+                let i = (0..values.len()).find(|&i| arg(&write.args, i) == name)?;
+                match &values[i] {
+                    DynSolValue::Address(a) => symbol(&a.to_string().to_lowercase()),
+                    _ => None,
+                }
+            }),
+            None => title(package, called),
+        };
+        Some(format!("{heading}\n{}", details.join("; ")))
+    }
+
+    /// The review of a Solana instruction to program `label` of package
+    /// `package`: the title, and its arguments decoded from the IDL with the
+    /// accounts its checks name, or a note that they did not decode. `None`
+    /// for any other instruction.
+    pub fn review_ix(
+        &self,
+        package: &str,
+        label: &str,
+        accounts: &[String],
+        data: &[u8],
+        wallet: &str,
+        symbol: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        let d = self.contracts.get(label)?;
+        // The longest declared discriminator the data starts with.
+        let (write, body) = d
+            .writes
+            .iter()
+            .filter_map(|w| {
+                Some((
+                    w,
+                    data.strip_prefix(hex::decode(&w.selector[2..]).ok()?.as_slice())?,
+                ))
+            })
+            .min_by_key(|(_, body)| body.len())?;
+        // The walker decodes an account's fields; the args are one.
+        let idl = Idl::from_value(serde_json::json!({
+            "name": label, "version": "0",
+            "accounts": [{ "name": "args", "type": { "kind": "struct", "fields": write.args } }],
+            "types": d.types,
+        }));
+        let decoded = idl
+            .ok()
+            .and_then(|idl| aomi_idl::decode_account_fields(&idl, "args", body).ok());
+        let args: Vec<_> = decoded
+            .iter()
+            .flat_map(Value::as_object)
+            .flatten()
+            .collect();
+        let integers = args.iter().any(|(_, v)| v.is_number());
+        let mut shown: Vec<_> = args
+            .iter()
+            .map(|(name, v)| match v {
+                Value::String(s) => format!("{name}: {s}"),
+                v => format!("{name}: {v}"),
+            })
+            .collect();
+        for c in &write.checks {
+            if let Position::Account(i) = c.at
+                && let Some(key) = accounts.get(i)
+            {
+                let key = match self.at("solana", key) {
+                    _ if key == wallet => "wallet",
+                    Some((label, _)) => label,
+                    None => key,
+                };
+                shown.push(format!("{}: {key}", c.name));
+            }
+        }
+        let mut details = format!("{label}.{}({})", write.name, shown.join(", "));
+        if decoded.is_none() {
+            details += "; arguments not decoded";
+        } else if integers {
+            details += "; integers in base units";
+        }
+        let heading = match &write.title {
+            Some(t) => render(t, |name| {
+                let key = decoded.as_ref()?.get(name)?.as_str()?;
+                symbol(key)
+            }),
+            None => title(package, &write.name),
+        };
+        Some(format!("{heading}\n{details}"))
+    }
+
+    /// One decoded value: an address as its label, `wallet` or itself, a
+    /// uint type's largest value as `max`, and bytes longer than a word by
+    /// their length.
+    fn shown(&self, chain: &str, value: &DynSolValue, wallet: &str) -> String {
+        let all = |values: &[DynSolValue]| {
+            let each: Vec<_> = values
+                .iter()
+                .map(|v| self.shown(chain, v, wallet))
+                .collect();
+            each.join(", ")
+        };
+        match value {
+            DynSolValue::Address(a) => {
+                let a = format!("0x{}", hex::encode(a));
+                match self.at(chain, &a) {
+                    _ if a.eq_ignore_ascii_case(wallet) => "wallet".into(),
+                    Some((label, _)) => label.into(),
+                    None => a,
+                }
+            }
+            // As the stage tool takes it.
+            DynSolValue::Uint(n, bits) if *n == U256::MAX >> (256 - bits) => "max".into(),
+            DynSolValue::Uint(n, _) => n.to_string(),
+            DynSolValue::Int(n, _) => n.to_string(),
+            DynSolValue::Bool(b) => b.to_string(),
+            DynSolValue::String(s) => format!("{s:?}"),
+            DynSolValue::Bytes(b) if b.len() > 32 => format!("<{} bytes>", b.len()),
+            DynSolValue::Bytes(b) => format!("0x{}", hex::encode(b)),
+            DynSolValue::FixedBytes(word, size) => format!("0x{}", hex::encode(&word[..*size])),
+            DynSolValue::Array(v) | DynSolValue::FixedArray(v) => format!("[{}]", all(v)),
+            DynSolValue::Tuple(v) | DynSolValue::CustomStruct { tuple: v, .. } => {
+                format!("({})", all(v))
+            }
+            DynSolValue::Function(f) => format!("0x{}", hex::encode(f)),
+        }
+    }
+}
+
+impl Deployment {
+    /// Whether it is deployed at `address` on `chain`: an EVM address in any
+    /// case, a Solana key exactly.
+    pub fn is_at(&self, chain: &str, address: &str) -> bool {
+        self.address.get(chain).is_some_and(|a| match self.family {
+            Family::Evm => a.eq_ignore_ascii_case(address),
+            Family::Svm => a == address,
+        })
+    }
+
+    /// The canonical signature of the write or read `name` names: a function
+    /// name, or a full signature.
+    pub fn function(&self, name: &str) -> Result<&str, String> {
+        if self.interface.is_none() {
+            return Err(format!(
+                "{name}: it has only an address; write the full signature"
+            ));
+        }
+        let signatures = self.writes.iter().map(|w| w.signature.as_str());
+        let matching: Vec<_> = signatures
+            .chain(self.reads.iter().map(String::as_str))
+            .filter(|s| *s == name || self::name(s) == name)
+            .collect();
+        match matching.as_slice() {
+            [signature] => Ok(signature),
+            [] => Err(format!("{name} is not one of its writes or reads")),
+            overloads => Err(format!(
+                "{name} is overloaded; write one of {}",
+                overloads.join(", ")
+            )),
+        }
+    }
+
+    /// A write as the guidance shows it: its arguments as declared, each
+    /// checked one with what it must be, then a Solana instruction's checked
+    /// accounts.
+    fn write_line(&self, write: &Write) -> String {
+        let mut args: Vec<_> = write.args.iter().map(declared).collect();
+        let mut fields = Vec::new();
+        let mut accounts = Vec::new();
+        for check in &write.checks {
+            let operator = if check.action.is_block() {
+                "="
+            } else {
+                "should be"
+            };
+            let constraint = format!(" {operator} {}", check.expect.words());
+            match check.at {
+                Position::Arg(i) if check.path.is_empty() => {
+                    if let Some(arg) = args.get_mut(i) {
+                        arg.push_str(&constraint);
+                    }
+                }
+                Position::Arg(_) => fields.push(format!("{}{constraint}", check.name)),
+                Position::Account(_) => accounts.push(format!("{}{constraint}", check.name)),
+            }
+        }
+        let mut line = self.call_line(&write.signature, &args);
+        if !fields.is_empty() {
+            line += &format!(" with {}", fields.join(", "));
+        }
+        if !accounts.is_empty() {
+            line += &format!(" with accounts {}", accounts.join(", "));
+        }
+        if write.native_value {
+            line += ", may send native value";
+        }
+        line
+    }
+
+    /// Read `i` with its arguments, or its signature when its row has none.
+    fn read_line(&self, i: usize) -> String {
+        match self.read_args.get(i) {
+            Some(args) => {
+                let args: Vec<_> = args.iter().map(declared).collect();
+                self.call_line(&self.reads[i], &args)
+            }
+            None => self.reads[i].clone(),
+        }
+    }
+
+    /// `name(args)`; an overloaded EVM function by its signature, then them.
+    fn call_line(&self, signature: &str, args: &[String]) -> String {
+        match (self.family, self.function(name(signature))) {
+            (Family::Evm, Err(_)) => format!("{signature}: {}", args.join(", ")),
+            _ => format!("{}({})", name(signature), args.join(", ")),
+        }
+    }
+
+    fn compile(
+        label: &str,
+        contract: &Contract,
+        contracts: &BTreeMap<String, Contract>,
+        chains: &[String],
+        members: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self, String> {
+        let family = contract
+            .family()
+            .ok_or("address names no known chain; use chain names such as ethereum or solana")?;
+        let mut address = BTreeMap::new();
+        for (chain, value) in &contract.address {
+            if !CHAINS
+                .iter()
+                .any(|(name, f, _)| name == chain && *f == family)
+            {
+                return Err(format!(
+                    "address chain {chain} is not a known {} chain",
+                    word(family)
+                ));
+            }
+            if !chains
+                .iter()
+                .any(|declared| declared == chain || wildcard_family(declared) == Some(family))
+            {
+                return Err(format!("address chain {chain} is not in [package] chains"));
+            }
+            address.insert(chain.clone(), checked_address(family, value)?);
+        }
+        let verify = match &contract.verify {
+            None => None,
+            Some(verify) => {
+                let id = verify
+                    .strip_prefix("builtin/")
+                    .filter(|id| id.starts_with(&format!("{}/", word(family))))
+                    .ok_or_else(|| {
+                        format!("verify {verify:?} is not builtin/{}/<id>", word(family))
+                    })?;
+                if !crate::guards::is_evaluator(id).map_err(|e| e.to_string())? {
+                    return Err(format!("verify {verify:?} names no builtin evaluator"));
+                }
+                Some(id.to_owned())
+            }
+        };
+        for (_, token) in contract.approval_spender.each() {
+            let Some(token) = token else { continue };
+            let entry = contracts
+                .get(token)
+                .ok_or_else(|| format!("approval_spender {token} is not a [contracts] label"))?;
+            if !entry.address.keys().any(|c| address.contains_key(c)) {
+                return Err(format!("approval_spender {token} shares no chain with it"));
+            }
+        }
+        let path = interface(family, label);
+        let interface = match members.get(&path) {
+            Some(bytes) => {
+                Some(Interface::parse(family, bytes).map_err(|e| format!("{path}: {e}"))?)
+            }
+            None if contract.address_only() => None,
+            None => return Err(format!("{path} is not in the bundle")),
+        };
+        for (i, name) in contract.write.iter().enumerate() {
+            if contract.write[..i].contains(name) {
+                return Err(format!("write {name} is listed twice"));
+            }
+        }
+        let unwritten = |key: &str, name: &String| {
+            (!contract.write.contains(name)).then(|| format!("{key} {name} is not in write"))
+        };
+        if let Some(e) = contract
+            .native_value
+            .iter()
+            .find_map(|n| unwritten("native_value", n))
+        {
+            return Err(e);
+        }
+        if let Some(e) = (contract.check.keys())
+            .map(|n| ("check", n))
+            .chain(contract.warn.keys().map(|n| ("warn", n)))
+            .find_map(|(key, n)| unwritten(key, n))
+        {
+            return Err(e);
+        }
+        if let Some(e) = contract.title.keys().find_map(|n| unwritten("title", n)) {
+            return Err(e);
+        }
+        let mut writes = Vec::new();
+        for name in &contract.write {
+            let found = (interface.as_ref())
+                .ok_or_else(|| format!("{path} is not in the bundle"))?
+                .find(name)?;
+            let native_value = contract.native_value.contains(name);
+            if native_value && !found.payable {
+                return Err(format!("native_value {name} is not payable"));
+            }
+            let mut checks = Vec::new();
+            let written = [
+                ("check", TableAction::Block, &contract.check),
+                ("warn", TableAction::Warn, &contract.warn),
+            ];
+            for (key, action, table) in written {
+                for (arg, expect) in table.get(name).into_iter().flatten() {
+                    let slot = found.slot(arg).ok_or_else(|| {
+                        format!("{key} {name}: {arg} is not one of its arguments")
+                    })?;
+                    slot.accepts(expect, &contract.address, contracts)
+                        .map_err(|e| format!("{key} {name}.{arg}: {e}"))?;
+                    if checks
+                        .iter()
+                        .any(|c: &Check| c.at == slot.at && c.path == slot.path)
+                    {
+                        return Err(format!("{key} {name}: {arg} is checked twice"));
+                    }
+                    checks.push(Check {
+                        name: arg.clone(),
+                        at: slot.at,
+                        path: slot.path,
+                        expect: expect.clone(),
+                        action,
+                    });
+                }
+            }
+            let title = match contract.title.get(name) {
+                None => None,
+                Some(title) => {
+                    let words = plain(title);
+                    if words.is_empty() || title.contains('\n') || title.chars().count() > 48 {
+                        return Err(format!(
+                            "title {name}: a few words on one line, at most 48 characters, that start with a word"
+                        ));
+                    }
+                    for arg in placeholders(title)? {
+                        let slot = found.slot(arg).ok_or_else(|| {
+                            format!("title {name}: {{{arg}}} is not one of its arguments")
+                        })?;
+                        if !slot.path.is_empty() {
+                            return Err(format!(
+                                "title {name}: {{{arg}}} must name a top-level argument"
+                            ));
+                        }
+                        if !matches!(
+                            slot.kind,
+                            Kind::Evm(DynSolType::Address) | Kind::Svm { pubkey: true }
+                        ) {
+                            return Err(format!("title {name}: {{{arg}}} is not an address"));
+                        }
+                    }
+                    Some(title.clone())
+                }
+            };
+            writes.push(Write {
+                name: name.clone(),
+                args: found.args,
+                signature: found.signature,
+                selector: found.selector,
+                native_value,
+                checks,
+                title,
+            });
+        }
+        let reads = interface.as_ref().map(Interface::reads).unwrap_or_default();
+        Ok(Self {
+            family,
+            address,
+            approval_spender: contract.approval_spender.clone(),
+            verify,
+            reads: reads.iter().map(|f| f.signature()).collect(),
+            read_args: reads.iter().map(|f| args(&f.inputs)).collect(),
+            writes,
+            types: match &interface {
+                Some(Interface::Idl(idl)) => idl.types.clone(),
+                _ => Vec::new(),
+            },
+            interface: interface.map(|_| path),
+        })
+    }
+}
+
+impl Expect {
+    /// What the value must be, in plain words and without an address.
+    fn words(&self) -> String {
+        let named = |text: &str| match text.strip_prefix('$') {
+            Some(label) => label.to_owned(),
+            None if is_address(Family::Evm, text) || is_address(Family::Svm, text) => {
+                "a fixed address".to_owned()
+            }
+            None => text.to_owned(),
+        };
+        match self {
+            Self::Text(text) if text == ArgCheck::NONZERO => "nonzero".to_owned(),
+            Self::Text(text) => named(text),
+            Self::Any(options) => {
+                let words: Vec<_> = options.iter().map(Self::words).collect();
+                words.join(" or ")
+            }
+            Self::Integer(n) => n.to_string(),
+            Self::Bool(b) => b.to_string(),
+            Self::TokenOwner(owner) => {
+                format!("a token account of {}", named(&owner.token_owner))
+            }
+        }
+    }
+}
+
+/// An argument as its interface declares it, `address asset`.
+fn declared(arg: &Value) -> String {
+    let ty = match (arg["type"].as_str(), arg["components"].as_array()) {
+        (Some(ty), Some(members)) if ty.starts_with("tuple") => {
+            let members: Vec<_> = members.iter().map(declared).collect();
+            format!("({}){}", members.join(", "), &ty["tuple".len()..])
+        }
+        _ => idl_type(&arg["type"]),
+    };
+    match arg["name"].as_str() {
+        Some(name) if !name.is_empty() => format!("{ty} {name}"),
+        _ => ty,
+    }
+}
+
+/// An ABI or IDL type: `u64`, `Terms`, `option<u64>`, `[u8; 32]`.
+fn idl_type(ty: &Value) -> String {
+    match ty.as_object().and_then(|ty| ty.iter().next()) {
+        None => ty.as_str().unwrap_or_default().to_owned(),
+        Some((kind, of)) if kind == "defined" => (of.as_str().or(of["name"].as_str()))
+            .unwrap_or_default()
+            .to_owned(),
+        Some((kind, of)) if kind == "array" => {
+            format!("[{}; {}]", idl_type(&of[0]), of[1])
+        }
+        Some((kind, of)) => format!("{kind}<{}>", idl_type(of)),
+    }
+}
+
+/// A signature's function name.
+fn name(signature: &str) -> &str {
+    signature.split('(').next().unwrap_or(signature)
+}
+
+/// A review title: the package's name and the function, `Aave supply`.
+fn title(package: &str, function: &str) -> String {
+    let mut title = format!("{} {function}", package.replace('-', " "));
+    title[..1].make_ascii_uppercase();
+    title
+}
+
+/// The argument names in a `title`, `{asset}` as `asset`.
+fn placeholders(title: &str) -> Result<Vec<&str>, String> {
+    let mut names = Vec::new();
+    let mut rest = title;
+    while let Some(open) = rest.find('{') {
+        let close = rest[open..]
+            .find('}')
+            .ok_or_else(|| format!("title {title:?}: a {{ is not closed"))?;
+        let name = &rest[open + 1..open + close];
+        if name.is_empty() || name.contains('{') {
+            return Err(format!("title {title:?}: {{{name}}} names no argument"));
+        }
+        names.push(name);
+        rest = &rest[open + close + 1..];
+    }
+    if rest.contains('}') {
+        return Err(format!("title {title:?}: a }} has no {{"));
+    }
+    Ok(names)
+}
+
+/// A title's words before its first `{`, the fallback when an argument
+/// cannot be shown.
+fn plain(title: &str) -> &str {
+    title.split('{').next().unwrap_or_default().trim()
+}
+
+/// A write's `title` with each `{arg}` as the symbol `symbol` gives its
+/// address, or the plain words when any one has none.
+fn render(title: &str, arg: impl Fn(&str) -> Option<String>) -> String {
+    let Ok(names) = placeholders(title) else {
+        return plain(title).to_owned();
+    };
+    let mut shown = title.to_owned();
+    for name in names {
+        match arg(name) {
+            Some(value) => shown = shown.replacen(&format!("{{{name}}}"), &value, 1),
+            None => return plain(title).to_owned(),
+        }
+    }
+    shown
+}
+
+/// ABI inputs as they are declared.
+fn args(inputs: &[Param]) -> Vec<Value> {
+    (inputs.iter())
+        .map(|p| serde_json::to_value(p).unwrap_or_default())
+        .collect()
+}
+
+/// Argument `i`'s name in `args`, an ABI input list; its position when
+/// unnamed, as a check names it.
+fn arg(args: &[Value], i: usize) -> String {
+    match args.get(i).and_then(|a| a["name"].as_str()) {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => i.to_string(),
+    }
+}
+
+/// Whether `value` holds an integer.
+fn integer(value: &DynSolValue) -> bool {
+    match value {
+        DynSolValue::Uint(..) | DynSolValue::Int(..) => true,
+        DynSolValue::Array(v) | DynSolValue::FixedArray(v) | DynSolValue::Tuple(v) => {
+            v.iter().any(integer)
+        }
+        _ => false,
+    }
+}
+
+impl Interface {
+    fn parse(family: Family, bytes: &[u8]) -> Result<Self, String> {
+        match family {
+            Family::Evm => serde_json::from_slice(bytes)
+                .map(Self::Abi)
+                .map_err(|e| format!("not an ABI: {e}")),
+            Family::Svm => Idl::from_json_slice(bytes)
+                .map(Self::Idl)
+                .map_err(|e| format!("not an IDL: {e}")),
+        }
+    }
+
+    /// The function a `write` entry names: a name, or the full signature of
+    /// an overloaded one.
+    fn find(&self, name: &str) -> Result<Found, String> {
+        match self {
+            Self::Abi(abi) => {
+                let matching: Vec<_> = abi
+                    .functions()
+                    .filter(|f| f.name == name || f.signature() == name)
+                    .collect();
+                let function = match matching.as_slice() {
+                    [function] => *function,
+                    [] => return Err(format!("write {name} is not a function in the ABI")),
+                    overloads => {
+                        let all: Vec<_> = overloads.iter().map(|f| f.signature()).collect();
+                        return Err(format!(
+                            "write {name} is overloaded; write one of {}",
+                            all.join(", ")
+                        ));
+                    }
+                };
+                let slots = function
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, param)| {
+                        let ty = param.resolve().map_err(|e| {
+                            format!("argument {} type {}: {e}", param.name, param.ty)
+                        })?;
+                        Ok(Slot {
+                            name: param.name.clone(),
+                            at: Position::Arg(i),
+                            path: Vec::new(),
+                            kind: Kind::Evm(ty),
+                        })
+                    })
+                    .collect::<Result<_, String>>()?;
+                Ok(Found {
+                    signature: function.signature(),
+                    selector: format!("0x{}", hex::encode(function.selector())),
+                    payable: function.state_mutability == StateMutability::Payable,
+                    args: args(&function.inputs),
+                    slots,
+                    params: function.inputs.clone(),
+                })
+            }
+            Self::Idl(idl) => {
+                let instruction = idl
+                    .instructions
+                    .iter()
+                    .find(|ix| ix.name == name)
+                    .ok_or_else(|| format!("write {name} is not an instruction in the IDL"))?;
+                let discriminator = idl
+                    .instruction_discriminator(name)
+                    .ok_or_else(|| format!("instruction {name} has no discriminator"))?;
+                let mut accounts = Vec::new();
+                flatten(&instruction.accounts, &mut accounts);
+                let accounts = accounts.into_iter().enumerate().map(|(i, name)| Slot {
+                    name,
+                    at: Position::Account(i),
+                    path: Vec::new(),
+                    kind: Kind::Account,
+                });
+                let args = instruction.args.as_array().into_iter().flatten();
+                let args = args.enumerate().map(|(i, arg)| Slot {
+                    name: arg["name"].as_str().unwrap_or_default().to_owned(),
+                    at: Position::Arg(i),
+                    path: Vec::new(),
+                    kind: Kind::Svm {
+                        pubkey: matches!(arg["type"].as_str(), Some("pubkey" | "publicKey")),
+                    },
+                });
+                Ok(Found {
+                    signature: name.to_owned(),
+                    selector: format!("0x{}", hex::encode(discriminator)),
+                    payable: false,
+                    args: instruction.args.as_array().cloned().unwrap_or_default(),
+                    slots: accounts.chain(args).collect(),
+                    params: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// EVM view and pure functions.
+    fn reads(&self) -> Vec<&Function> {
+        let Self::Abi(abi) = self else {
+            return Vec::new();
+        };
+        abi.functions()
+            .filter(|f| {
+                matches!(
+                    f.state_mutability,
+                    StateMutability::View | StateMutability::Pure
+                )
+            })
+            .collect()
+    }
+}
+
+impl Found {
+    /// An argument, an account, or an EVM tuple field (`arg.field`).
+    /// Unnamed arguments use their position. Ambiguous names do not resolve.
+    fn slot(&self, name: &str) -> Option<Slot> {
+        if let Some((arg, fields)) = name.split_once('.') {
+            let top = self.slot(arg)?;
+            let Position::Arg(i) = top.at else {
+                return None;
+            };
+            let mut param = self.params.get(i)?;
+            let mut path = Vec::new();
+            for field in fields.split('.') {
+                let at = param.components.iter().position(|c| c.name == field)?;
+                path.push(at);
+                param = &param.components[at];
+            }
+            return Some(Slot {
+                name: name.to_owned(),
+                at: top.at,
+                path,
+                kind: Kind::Evm(param.resolve().ok()?),
+            });
+        }
+        let mut named = self.slots.iter().filter(|s| s.name == name);
+        match (named.next(), named.next()) {
+            (Some(slot), None) => Some(slot.clone()),
+            (Some(_), Some(_)) => None,
+            (None, _) => {
+                let i: usize = name.parse().ok()?;
+                self.slots
+                    .iter()
+                    .find(|s| s.at == Position::Arg(i) && s.name.is_empty())
+                    .cloned()
+            }
+        }
+    }
+}
+
+impl Slot {
+    /// `$wallet` and `$<label>` go where an address goes (`$wallet` also on
+    /// an EVM `bytes32`); `$<label>` must be deployed on every chain this
+    /// contract is; `$nonzero` is for EVM values; an exact value must be one
+    /// of the type (of an array's items); `token_owner` is for Solana
+    /// accounts; a list is any of these but `token_owner`.
+    fn accepts(
+        &self,
+        expect: &Expect,
+        address: &BTreeMap<String, String>,
+        contracts: &BTreeMap<String, Contract>,
+    ) -> Result<(), String> {
+        let reference = |text: &str| -> Result<bool, String> {
+            let Some(target) = text.strip_prefix('$') else {
+                return Ok(false);
+            };
+            if target != "wallet" {
+                let contract = contracts
+                    .get(target)
+                    .ok_or_else(|| format!("{text} names no [contracts] label"))?;
+                if let Some(chain) = address.keys().find(|c| !contract.address.contains_key(*c)) {
+                    return Err(format!("{text} has no address on {chain}"));
+                }
+            }
+            Ok(true)
+        };
+        let item = match &self.kind {
+            Kind::Evm(ty) => {
+                let mut item = ty;
+                while let DynSolType::Array(inner) | DynSolType::FixedArray(inner, _) = item {
+                    item = inner;
+                }
+                Some(item)
+            }
+            _ => None,
+        };
+        let literal = match expect {
+            Expect::Any(options) => {
+                if options.is_empty() {
+                    return Err("an empty list allows nothing".into());
+                }
+                for option in options {
+                    if matches!(option, Expect::TokenOwner(_) | Expect::Any(_)) {
+                        return Err("a list holds values, not token_owner or lists".into());
+                    }
+                    self.accepts(option, address, contracts)?;
+                }
+                return Ok(());
+            }
+            Expect::TokenOwner(owner) => {
+                return match self.kind {
+                    Kind::Account if reference(&owner.token_owner)? => Ok(()),
+                    Kind::Account => Err("token_owner must be $wallet or $<label>".into()),
+                    _ => Err("token_owner is for Solana accounts".into()),
+                };
+            }
+            Expect::Text(text) if text == ArgCheck::NONZERO => {
+                return match item {
+                    Some(DynSolType::Tuple(_) | DynSolType::CustomStruct { .. }) => {
+                        Err(format!("{text} needs a scalar; name a tuple field"))
+                    }
+                    Some(_) => Ok(()),
+                    None => Err(format!("{text} is for EVM arguments")),
+                };
+            }
+            Expect::Text(text) if reference(text)? => {
+                return match (&self.kind, item) {
+                    (Kind::Account | Kind::Svm { pubkey: true }, _)
+                    | (_, Some(DynSolType::Address)) => Ok(()),
+                    (_, Some(DynSolType::FixedBytes(32))) if text == ArgCheck::WALLET => Ok(()),
+                    _ => Err(format!("{text} needs an address argument")),
+                };
+            }
+            Expect::Text(text) => text.clone(),
+            Expect::Integer(n) => n.to_string(),
+            Expect::Bool(b) => b.to_string(),
+        };
+        match (&self.kind, item) {
+            (_, Some(ty)) => ty
+                .coerce_str(&literal)
+                .map(drop)
+                .map_err(|e| format!("{literal:?} is not a {ty}: {e}")),
+            (Kind::Account | Kind::Svm { pubkey: true }, _) => {
+                checked_address(Family::Svm, &literal).map(drop)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The IDL accounts in order, composite groups inlined.
+fn flatten(accounts: &Value, out: &mut Vec<String>) {
+    for account in accounts.as_array().into_iter().flatten() {
+        match account.get("accounts") {
+            Some(inner) => flatten(inner, out),
+            None => out.push(account["name"].as_str().unwrap_or_default().to_owned()),
+        }
+    }
+}
+
+/// Whether `value` is a whole address of `family`: `0x` and 40 hex digits,
+/// or base58 of 32 bytes.
+pub fn is_address(family: Family, value: &str) -> bool {
+    match family {
+        Family::Evm => value
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit())),
+        Family::Svm => bs58::decode(value).into_vec().is_ok_and(|b| b.len() == 32),
+    }
+}
+
+/// An EVM address (lowercased) or a Solana one.
+fn checked_address(family: Family, value: &str) -> Result<String, String> {
+    if !is_address(family, value) {
+        return Err(format!("{value:?} is not an {} address", word(family)));
+    }
+    Ok(match family {
+        Family::Evm => value.to_ascii_lowercase(),
+        Family::Svm => value.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guards::EvaluatorIds;
+
+    struct SharedToken;
+
+    impl Catalogue for SharedToken {
+        fn load(&self) -> anyhow::Result<()> {
+            EvaluatorIds.load()
+        }
+
+        fn deployments(&self, id: &str, rows: &[SupportedAction]) -> anyhow::Result<()> {
+            EvaluatorIds.deployments(id, rows)
+        }
+
+        fn shared_transfer(&self, _: u64, _: &str, selector: &str) -> bool {
+            selector == "a9059cbb"
+        }
+
+        fn has_row(&self, _: u64, _: &str, selector: &str) -> bool {
+            selector == "095ea7b3"
+        }
+
+        fn verifies(&self, id: &str, chain: u64, target: &str, selector: &str) -> bool {
+            EvaluatorIds.verifies(id, chain, target, selector)
+        }
+
+        fn verifies_ix(&self, id: &str, program: &str, data: &[u8]) -> bool {
+            EvaluatorIds.verifies_ix(id, program, data)
+        }
+    }
+
+    #[test]
+    fn shared_token_transfers_and_approvals_allow_warnings_only() {
+        let abi = JsonAbi::parse([
+            "function transfer(address to,uint256 amount)",
+            "function approve(address to,uint256 amount)",
+        ])
+        .unwrap();
+        let members = [(
+            "abi/token.json".to_owned(),
+            serde_json::to_vec(&abi).unwrap(),
+        )]
+        .into();
+        for name in ["transfer", "approve"] {
+            let mut contract: Contract = toml::from_str(&format!(
+                r#"address = {{ base = "0x1111111111111111111111111111111111111111" }}
+                write = ["{name}"]
+                warn.{name} = {{ amount = "$nonzero" }}"#,
+            ))
+            .unwrap();
+            let compile = |contract| {
+                let contracts = [("token".to_owned(), contract)].into();
+                Descriptor::compile(&contracts, &["base".into()], &members)?.guards(
+                    "local/demo",
+                    &members,
+                    &SharedToken,
+                )
+            };
+            let guards = compile(contract.clone()).unwrap();
+            assert_eq!(
+                guards.writes[0].checks.as_ref().unwrap()[0].action,
+                TableAction::Warn
+            );
+            contract.check = std::mem::take(&mut contract.warn);
+            let error = compile(contract).unwrap_err();
+            assert!(error.contains("Aomi's catalogue has this token"), "{error}");
+        }
+    }
+}
