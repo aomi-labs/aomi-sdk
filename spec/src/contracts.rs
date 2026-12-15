@@ -2132,9 +2132,7 @@ mod tests {
             assert_eq!(packed, descriptor.file(&members, format));
         }
         let data = [&[1u8][..], &3u64.to_le_bytes(), b"abc"].concat();
-        let review = descriptor
-            .review_ix("local/example", "demo", &[], &data, "payer", &|_| None)
-            .unwrap();
+        let review = descriptor.review_ix("demo", &[], &data, "payer").unwrap();
         assert!(review.contains("abc"), "{review}");
     }
 
@@ -2162,16 +2160,7 @@ mod tests {
             &[("idl/demo.json".into(), serde_json::to_vec(&idl).unwrap())].into(),
         )
         .unwrap();
-        let review = |data: &[u8]| {
-            descriptor.review_ix(
-                "local/example",
-                "demo",
-                &["payer".into()],
-                data,
-                "payer",
-                &|_| None,
-            )
-        };
+        let review = |data: &[u8]| descriptor.review_ix("demo", &["payer".into()], data, "payer");
         assert!(
             review(&[1, 2, 7])
                 .unwrap()
