@@ -50,6 +50,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::Idl;
+use crate::types::{defined_name, lookup_type};
 
 /// Failures while walking. Carry enough context for the agent to know
 /// which field tripped without dumping the entire byte stream into the
@@ -89,6 +90,9 @@ struct Cursor<'a> {
     offset: usize,
     /// A field whose length the data decides was read.
     sized_by_data: bool,
+    depth: usize,
+    native: bool,
+    nodes_left: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -97,6 +101,9 @@ impl<'a> Cursor<'a> {
             buf,
             offset: 0,
             sized_by_data: false,
+            depth: 0,
+            native: false,
+            nodes_left: 65_536usize.saturating_add(buf.len().min(1 << 20)),
         }
     }
 
@@ -179,60 +186,43 @@ fn walk_account<'a>(
     //  1. inline: `{ "kind": "struct", "fields": [...] }`
     //  2. forward-ref: the type is empty / { "defined": ... } and the
     //     real struct lives in `idl.types[*]` under the same name.
-    let type_node = effective_type_node(idl, &entry.r#type, account_name);
+    let type_node = effective_type_node(&idl.types, &entry.r#type, account_name);
 
     let mut cursor = Cursor::new(body);
-    let value = walk(idl, &mut cursor, type_node)?;
+    let value = walk(&idl.types, &mut cursor, type_node)?;
     Ok((value, cursor))
 }
 
-/// Resolve `accounts[*].type` to the structural definition. When the
-/// account-level `type` is empty or just a `defined` ref, fall back to
-/// `idl.types[*]` whose `name` matches the account.
-fn effective_type_node<'a>(idl: &'a Idl, node: &'a Value, account_name: &str) -> &'a Value {
-    // If node is already a struct/enum/primitive, use it as-is.
-    if node.get("kind").is_some() || node.is_string() {
-        return node;
+/// Only an omitted layout can use the implicit same-name definition.
+/// Explicit references are resolved by the normal walker, including errors.
+fn effective_type_node<'a>(types: &'a [Value], node: &'a Value, account_name: &str) -> &'a Value {
+    if node.is_null() || node.as_object().is_some_and(|obj| obj.is_empty()) {
+        lookup_type(types, account_name).unwrap_or(node)
+    } else {
+        node
     }
-    // `{ defined: "Name" }` or `{ defined: { name: "Name" } }` → resolve.
-    if let Some(name) = defined_name(node)
-        && let Some(found) = lookup_type(idl, name)
-    {
-        return found;
-    }
-    // Empty / unknown shape — try the implicit fallback: a same-named
-    // entry in `types[]` with `kind: struct`. Anchor sometimes emits the
-    // account entry with the `type` left empty and the real struct in
-    // `types[]`.
-    if let Some(found) = lookup_type(idl, account_name) {
-        return found;
-    }
-    node
-}
-
-fn defined_name(node: &Value) -> Option<&str> {
-    let def = node.get("defined")?;
-    if let Some(s) = def.as_str() {
-        return Some(s);
-    }
-    def.get("name").and_then(|n| n.as_str())
-}
-
-fn lookup_type<'a>(idl: &'a Idl, name: &str) -> Option<&'a Value> {
-    idl.types.iter().find_map(|t| {
-        let t_name = t.get("name").and_then(|n| n.as_str())?;
-        if t_name == name {
-            // The actual structural definition lives at `t.type` for
-            // modern Anchor; legacy IDLs sometimes flatten it. Try both.
-            t.get("type").or(Some(t))
-        } else {
-            None
-        }
-    })
 }
 
 /// The core dispatch — match a `type_node` against the next bytes.
-fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+fn walk(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+    // A recursive defined type may refer to itself without consuming bytes.
+    if cur.depth >= 64 {
+        return Err(WalkError::Unsupported("IDL nesting exceeds 64".into()));
+    }
+    if cur.nodes_left == 0 {
+        return Err(WalkError::Unsupported("IDL expansion limit".into()));
+    }
+    cur.nodes_left -= 1;
+    cur.depth += 1;
+    let result = walk_node(types, cur, type_node);
+    cur.depth -= 1;
+    result
+}
+
+fn walk_node(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+    if !crate::types::supported_layout(type_node) {
+        return Err(WalkError::Unsupported("serialization".into()));
+    }
     // String primitives: "u8", "bool", "string", "publicKey", ...
     if let Some(prim) = type_node.as_str() {
         return walk_primitive(cur, prim);
@@ -241,27 +231,26 @@ fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, Wal
     // Container kinds.
     if let Some(kind) = type_node.get("kind").and_then(|k| k.as_str()) {
         return match kind {
-            "struct" => walk_struct(idl, cur, type_node),
-            "enum" => walk_enum(idl, cur, type_node),
+            "struct" => walk_struct(types, cur, type_node),
+            "enum" => walk_enum(types, cur, type_node),
             other => Err(WalkError::Unsupported(format!("kind={other}"))),
         };
     }
 
     // Composite type wrappers — exactly one key.
     if let Some(inner) = type_node.get("option") {
-        return walk_option(idl, cur, inner);
+        return walk_option(types, cur, inner);
     }
     if let Some(inner) = type_node.get("vec") {
-        return walk_vec(idl, cur, inner);
+        return walk_vec(types, cur, inner);
     }
     if let Some(arr) = type_node.get("array") {
-        return walk_array(idl, cur, arr);
+        return walk_array(types, cur, arr);
     }
-    if defined_name(type_node).is_some() {
-        let name = defined_name(type_node).unwrap();
+    if let Some(name) = defined_name(type_node) {
         let resolved =
-            lookup_type(idl, name).ok_or_else(|| WalkError::UnknownDefined(name.to_string()))?;
-        return walk(idl, cur, resolved);
+            lookup_type(types, name).ok_or_else(|| WalkError::UnknownDefined(name.to_string()))?;
+        return walk(types, cur, resolved);
     }
 
     Err(WalkError::BadTypeNode(type_node.to_string()))
@@ -318,7 +307,13 @@ fn walk_primitive(cur: &mut Cursor<'_>, prim: &str) -> Result<Value, WalkError> 
         }
         "string" => {
             cur.sized_by_data = true;
-            let len = cur.take_u32_le("string len")? as usize;
+            let len = if cur.native {
+                let bytes = cur.take(8, "native string len")?;
+                usize::try_from(u64::from_le_bytes(bytes.try_into().unwrap()))
+                    .map_err(|_| WalkError::BadTypeNode("native string length overflow".into()))?
+            } else {
+                cur.take_u32_le("string len")? as usize
+            };
             let bytes = cur.take(len, "string body")?;
             Ok(Value::String(String::from_utf8(bytes.to_vec())?))
         }
@@ -338,12 +333,35 @@ fn walk_primitive(cur: &mut Cursor<'_>, prim: &str) -> Result<Value, WalkError> 
     }
 }
 
-fn walk_struct(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
+fn walk_struct(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
     let fields = node
         .get("fields")
         .and_then(|f| f.as_array())
         .ok_or_else(|| WalkError::BadTypeNode("struct missing fields[]".to_string()))?;
 
+    walk_fields(types, cur, fields)
+}
+
+/// Decode declared instruction/event fields and return any unconsumed tail bytes.
+pub(crate) fn decode_args<'a>(
+    types: &[Value],
+    native: bool,
+    args: &[Value],
+    body: &'a [u8],
+) -> Result<(Value, &'a [u8]), WalkError> {
+    crate::schema::validate_fields(types, native, args)
+        .map_err(|e| WalkError::BadTypeNode(e.to_string()))?;
+    let mut cur = Cursor::new(body);
+    cur.native = native;
+    let value = walk_fields(types, &mut cur, args)?;
+    Ok((value, &body[cur.offset..]))
+}
+
+fn walk_fields(
+    types: &[Value],
+    cur: &mut Cursor<'_>,
+    fields: &[Value],
+) -> Result<Value, WalkError> {
     let mut out = Map::with_capacity(fields.len());
     for field in fields {
         let name = field
@@ -353,18 +371,47 @@ fn walk_struct(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, W
         let ty = field
             .get("type")
             .ok_or_else(|| WalkError::BadTypeNode(format!("field `{name}` missing type")))?;
-        let value = walk(idl, cur, ty)?;
-        out.insert(name.to_string(), value);
+        let value = walk(types, cur, ty)?;
+        if out.insert(name.to_string(), value).is_some() {
+            return Err(WalkError::BadTypeNode(format!("duplicate field {name}")));
+        }
     }
     Ok(Value::Object(out))
 }
 
-fn walk_enum(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
+fn variant_width(variant: &Value) -> Option<usize> {
+    let Some(fields) = variant.get("fields") else {
+        return Some(0);
+    };
+    fields.as_array()?.iter().try_fold(0usize, |n, f| {
+        n.checked_add(match f.get("type").unwrap_or(f).as_str()? {
+            "bool" | "u8" | "i8" => 1,
+            "u16" | "i16" => 2,
+            "u32" | "i32" => 4,
+            "u64" | "i64" => 8,
+            "u128" | "i128" => 16,
+            "publicKey" | "pubkey" => 32,
+            _ => return None,
+        })
+    })
+}
+
+fn walk_enum(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
     let variants = node
         .get("variants")
         .and_then(|v| v.as_array())
         .ok_or_else(|| WalkError::BadTypeNode("enum missing variants[]".to_string()))?;
 
+    if variants.len() > 256 {
+        return Err(WalkError::Unsupported("enum exceeds one-byte tag".into()));
+    }
+    // A fielded enum is not necessarily variable-sized. Only infer slack
+    // when two variants have provably different widths. Dynamic values
+    // actually visited by the walker set sized_by_data themselves.
+    let mut widths = variants.iter().filter_map(variant_width);
+    if let Some(first) = widths.next() {
+        cur.sized_by_data |= widths.any(|w| w != first);
+    }
     // Borsh enum discriminator is a single byte for ≤256 variants.
     // Anchor enums up to that size — defensive: error rather than guess.
     let idx = cur.take_u8("enum tag")? as u32;
@@ -377,61 +424,48 @@ fn walk_enum(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, Wal
         .and_then(|n| n.as_str())
         .ok_or_else(|| WalkError::BadTypeNode("enum variant missing name".to_string()))?;
 
-    // Fielded variant: walk the payload as a struct and return
-    // `{ variant: "<name>", fields: { ... } }`. C-style variants (no
-    // fields) keep the JSON-string shape so simple state enums stay
-    // readable.
     if let Some(fields) = variant.get("fields").and_then(|f| f.as_array()) {
-        let mut payload = Map::with_capacity(fields.len());
-        for field in fields {
-            let f_name = field.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
-                WalkError::BadTypeNode(format!("enum variant `{name}` field missing name"))
-            })?;
-            let ty = field.get("type").ok_or_else(|| {
-                WalkError::BadTypeNode(format!(
-                    "enum variant `{name}` field `{f_name}` missing type"
-                ))
-            })?;
-            payload.insert(f_name.to_string(), walk(idl, cur, ty)?);
-        }
-        let mut out = Map::with_capacity(2);
-        out.insert("variant".to_string(), Value::String(name.to_string()));
-        out.insert("fields".to_string(), Value::Object(payload));
-        return Ok(Value::Object(out));
+        let payload = if crate::types::tuple_fields(fields) {
+            Value::Array(
+                fields
+                    .iter()
+                    .map(|ty| walk(types, cur, ty))
+                    .collect::<Result<_, _>>()?,
+            )
+        } else {
+            walk_fields(types, cur, fields)?
+        };
+        return Ok(serde_json::json!({"variant": name, "fields": payload}));
     }
     Ok(Value::String(name.to_string()))
 }
 
-fn walk_option(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
+fn walk_option(types: &[Value], cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
     cur.sized_by_data = true;
     let tag = cur.take_u8("Option tag")?;
     match tag {
         0 => Ok(Value::Null),
-        1 => walk(idl, cur, inner),
+        1 => {
+            let value = walk(types, cur, inner)?;
+            // JSON null already represents the outer None. Never silently lose a tag.
+            if value.is_null() {
+                return Err(WalkError::Unsupported(
+                    "Some(None) cannot be represented as JSON".into(),
+                ));
+            }
+            Ok(value)
+        }
         got => Err(WalkError::BadOptionTag { got }),
     }
 }
 
-fn walk_vec(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
+fn walk_vec(types: &[Value], cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
     cur.sized_by_data = true;
     let n = cur.take_u32_le("Vec len")? as usize;
-    // The length is untrusted: an item is at least a byte.
-    if n > cur.remaining() {
-        return Err(WalkError::EndOfBuffer {
-            what: "Vec items",
-            offset: cur.offset,
-            need: n,
-            have: cur.remaining(),
-        });
-    }
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        out.push(walk(idl, cur, inner)?);
-    }
-    Ok(Value::Array(out))
+    walk_items(types, cur, inner, n, "Vec items")
 }
 
-fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, WalkError> {
+fn walk_array(types: &[Value], cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, WalkError> {
     // Anchor IDL form: `{ "array": [<inner_type>, <N>] }`
     let pair = arr
         .as_array()
@@ -445,11 +479,34 @@ fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, Wal
     let inner = &pair[0];
     let n = pair[1]
         .as_u64()
-        .ok_or_else(|| WalkError::BadTypeNode("array length not a number".to_string()))?
-        as usize;
-    let mut out = Vec::with_capacity(n);
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| WalkError::BadTypeNode("invalid array length".into()))?;
+    walk_items(types, cur, inner, n, "array items")
+}
+
+fn walk_items(
+    types: &[Value],
+    cur: &mut Cursor<'_>,
+    inner: &Value,
+    n: usize,
+    what: &'static str,
+) -> Result<Value, WalkError> {
+    // Empty structs consume no bytes. Bound expansion by nodes, and only
+    // reserve space for elements supported by the remaining input.
+    if inner.is_string() && n > cur.remaining() {
+        return Err(WalkError::EndOfBuffer {
+            what,
+            offset: cur.offset,
+            need: n,
+            have: cur.remaining(),
+        });
+    }
+    if n > cur.nodes_left {
+        return Err(WalkError::Unsupported("IDL expansion limit".into()));
+    }
+    let mut out = Vec::with_capacity(n.min(cur.remaining()).min(256));
     for _ in 0..n {
-        out.push(walk(idl, cur, inner)?);
+        out.push(walk(types, cur, inner)?);
     }
     Ok(Value::Array(out))
 }
@@ -734,6 +791,11 @@ mod tests {
         // Tag = 0 → the C-style `Plain` sibling still decodes as a bare string.
         let value = decode_account_fields(&idl, "Holder", &[0u8]).unwrap();
         assert_eq!(value["state"], "Plain");
+        assert_eq!(
+            decode_stored_account(&idl, "Holder", &[0, 7]).unwrap(),
+            value
+        );
+        assert!(decode_account_fields(&idl, "Holder", &[0, 7]).is_err());
     }
 
     #[test]
@@ -747,6 +809,24 @@ mod tests {
         body.extend_from_slice(&(u128::from(u64::MAX) + 1).to_le_bytes());
         let value = decode_account_fields(&idl, "Big", &body).unwrap();
         assert_eq!(value["v"], (u128::from(u64::MAX) + 1).to_string());
+    }
+
+    #[test]
+    fn zero_sized_elements_are_bounded_even_in_stored_accounts() {
+        let empty = json!({"kind":"struct","fields":[]});
+        for n in [1, 65536] {
+            let idl = idl_with(
+                "List",
+                json!({"kind":"struct","fields":[{"name":"v","type":{"array":[empty,n]}}]}),
+                json!([]),
+            );
+            let out = decode_stored_account(&idl, "List", &[]);
+            if n == 1 {
+                assert_eq!(out.unwrap(), json!({"v":[{}]}));
+            } else {
+                assert!(out.is_err());
+            }
+        }
     }
 
     #[test]
@@ -770,5 +850,40 @@ mod tests {
             ),
             "{error}"
         );
+    }
+    #[test]
+    fn duplicate_account_fields_cannot_overwrite_values() {
+        let idl = idl_with(
+            "A",
+            json!({"kind":"struct","fields":[
+                {"name":"x","type":"u8"},{"name":"x","type":"u8"}
+            ]}),
+            json!([]),
+        );
+        assert!(decode_stored_account(&idl, "A", &[1, 2]).is_err());
+    }
+
+    #[test]
+    fn stored_accounts_reject_fixed_enum_slack_and_unsupported_references() {
+        let idl = idl_with(
+            "A",
+            json!({"kind":"enum","variants":[
+                {"name":"X","fields":["u8"]},{"name":"Y","fields":[{"name":"y","type":"u8"}]}
+            ]}),
+            json!([]),
+        );
+        assert!(decode_stored_account(&idl, "A", &[0, 7]).is_ok());
+        assert!(matches!(
+            decode_stored_account(&idl, "A", &[0, 7, 9]),
+            Err(WalkError::TrailingBytes { bytes: 1 })
+        ));
+        let idl = idl_with(
+            "A",
+            json!({"defined":"B"}),
+            json!([
+                {"name":"A","type":"u8"}, {"name":"B","serialization":"bytemuck","type":"u8"}
+            ]),
+        );
+        assert!(decode_stored_account(&idl, "A", &[7]).is_err());
     }
 }

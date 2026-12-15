@@ -1,0 +1,29 @@
+{
+  "version": "1.13.0",
+  "name": "kamino_lending",
+  "instructions": [
+    {
+      "name": "refreshObligationFarmsForReserve",
+      "accounts": [
+        {"name": "crank", "isMut": false, "isSigner": true},
+        {
+          "name": "baseAccounts",
+          "accounts": [
+            {"name": "obligation", "isMut": false, "isSigner": false},
+            {"name": "lendingMarketAuthority", "isMut": false, "isSigner": false},
+            {"name": "reserve", "isMut": false, "isSigner": false},
+            {"name": "reserveFarmState", "isMut": true, "isSigner": false},
+            {"name": "obligationFarmUserState", "isMut": true, "isSigner": false},
+            {"name": "lendingMarket", "isMut": false, "isSigner": false}
+          ]
+        },
+        {"name": "farmsProgram", "isMut": false, "isSigner": false},
+        {"name": "rent", "isMut": false, "isSigner": false},
+        {"name": "systemProgram", "isMut": false, "isSigner": false}
+      ],
+      "args": [
+        {"name": "mode", "type": "u8"}
+      ]
+    }
+  ]
+}

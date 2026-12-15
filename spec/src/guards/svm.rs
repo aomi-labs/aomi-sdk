@@ -39,6 +39,17 @@ impl SvmAction {
             && hex::decode(&self.discriminator).is_ok_and(|prefix| data.starts_with(&prefix))
     }
 
+    /// All applicable rows in dispatch order. A shorter prefix may still
+    /// apply when the more specific row requires a newly created account.
+    pub fn candidates<'a>(rows: &'a [Self], program: &str, data: &[u8]) -> Vec<&'a Self> {
+        let mut matches: Vec<_> = rows
+            .iter()
+            .filter(|row| row.matches(program, data))
+            .collect();
+        matches.sort_by_key(|row| std::cmp::Reverse(row.discriminator.len()));
+        matches
+    }
+
     /// The checks every set of rows meets: one row per program and
     /// discriminator, a 32-byte program id, a hex discriminator (empty only
     /// on a setup row) and a guard id.
@@ -63,5 +74,39 @@ impl SvmAction {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_preserves_shorter_fallbacks_and_program_scope() {
+        let row = |program: &str, prefix: &str| -> SvmAction {
+            serde_json::from_value(serde_json::json!({
+                "programId": program, "discriminator":prefix, "setup":prefix.is_empty(),
+                "protocol":"test","action":"test","guardId":"test",
+                "userSigners":[],"userTokenAccounts":[],"counterparties":[],
+                "creates":[],"createdAccounts":[]
+            }))
+            .unwrap()
+        };
+        let rows = [
+            row("p", ""),
+            row("q", "ff"),
+            row("p", "ff"),
+            row("p", "FF0102030405060708"),
+        ];
+        let data = [255, 1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(
+            SvmAction::candidates(&rows, "p", &data),
+            [&rows[3], &rows[2], &rows[0]]
+        );
+        assert_eq!(
+            SvmAction::candidates(&rows, "p", &data[..8]),
+            [&rows[2], &rows[0]]
+        );
+        assert!(SvmAction::candidates(&rows, "r", &data).is_empty());
     }
 }

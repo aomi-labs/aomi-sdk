@@ -1,9 +1,9 @@
-//! Anchor IDL Rust types.
+//! Anchor and Shank IDL types.
 //!
-//! Parses both modern Anchor (≥ 0.30, top-level `address` + nested
-//! `metadata.{name,version,spec}` + explicit per-ix `discriminator` arrays)
-//! and legacy Anchor (< 0.30, top-level `name` / `version`, no explicit
-//! discriminators) into one canonical [`Idl`] shape. Fields we don't model
+//! Parses modern Anchor (≥ 0.30, top-level `address` + nested
+//! `metadata.{name,version,spec}` + explicit per-ix `discriminator` arrays),
+//! legacy Anchor (< 0.30, implicit discriminators) and Shank (integer
+//! discriminants) into one canonical [`Idl`] shape. Fields we don't model
 //! strongly (instruction `accounts` + `args`, account `type` definitions,
 //! errors) are kept as `serde_json::Value` so downstream consumers that need
 //! them aren't blocked on us strongly typing the entire IDL grammar.
@@ -20,16 +20,10 @@ use crate::discriminator::{compute_account_discriminator, compute_legacy_ix_disc
 /// Which IDL grammar produced this entry. The enum is `non_exhaustive` so
 /// adding more variants later is non-breaking.
 ///
-/// - `Anchor` — Anchor IDL grammar. Discriminators are 8 bytes of
-///   `sha256("global:<m>")` for instructions and `sha256("account:<T>")`
-///   for accounts.
-/// - `Native` — non-Anchor builtins (System / SPL Token / Token-2022 / ATA,
-///   plus C-style programs like Raydium V4). Instruction dispatch uses
-///   variable-length tags (u8 for SPL Token, u32 LE for System, etc.).
-///   The IDL JSON carries identity metadata only in v1; per-program
-///   discriminator extraction is deferred to follow-up #13.2b.
-/// - `Shank` / `Codama` — Solana IDL grammars whose discriminator schemes
-///   are not Anchor's `sha256("global:<m>")[0..8]` convention.
+/// - `Anchor` uses explicit prefixes or a hash of the Rust method name.
+/// - `Native` programs can declare variable-width instruction tags.
+/// - `Shank` declares a typed integer discriminant.
+/// - `Codama` instructions require explicit discriminator bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -73,10 +67,9 @@ pub struct Idl {
     pub errors: Vec<Value>,
 }
 
-/// One instruction entry. `discriminator` is `Some` when the IDL declares it
-/// explicitly: Anchor's eight bytes, or a shorter tag another grammar
-/// declares. Use [`Idl::instruction_discriminator`] to get the
-/// framework-aware effective value.
+/// One instruction entry. `discriminator` holds an explicit prefix of any
+/// nonzero length, including a Shank integer converted to little-endian bytes.
+/// [`Idl::instruction_discriminator`] also handles implicit Anchor prefixes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdlInstruction {
     pub name: String,
@@ -106,13 +99,13 @@ impl IdlAccountDef {
 }
 
 impl Idl {
-    /// Parse an Anchor IDL JSON document (bytes).
+    /// Parse an Anchor or Shank IDL JSON document (bytes).
     pub fn from_json_slice(bytes: &[u8]) -> Result<Self, IdlError> {
         let value: Value = serde_json::from_slice(bytes).map_err(IdlError::Json)?;
         Self::from_value(value)
     }
 
-    /// Parse an Anchor IDL JSON document already decoded into a `Value`.
+    /// Parse an Anchor or Shank IDL JSON document already decoded into a `Value`.
     pub fn from_value(value: Value) -> Result<Self, IdlError> {
         if let Some(wrapper) = value.as_object()
             && let (Some(program_id), Some(inner)) = (wrapper.get("program_id"), wrapper.get("idl"))
@@ -155,6 +148,13 @@ impl Idl {
             }
         };
 
+        let framework = wire.framework.or(metadata_framework).unwrap_or_else(|| {
+            if wire.instructions.iter().any(|ix| ix.discriminant.is_some()) {
+                Framework::Shank
+            } else {
+                Framework::Anchor
+            }
+        });
         let instructions = wire
             .instructions
             .into_iter()
@@ -172,10 +172,7 @@ impl Idl {
             version,
             spec,
             description,
-            framework: wire
-                .framework
-                .or(metadata_framework)
-                .unwrap_or(Framework::Anchor),
+            framework,
             instructions,
             accounts,
             types: wire.types,
@@ -185,18 +182,11 @@ impl Idl {
 
     /// Effective dispatch prefix for an instruction by name.
     ///
-    /// Anchor uses eight bytes; native programs may use shorter tags.
+    /// Legacy Anchor hashes to eight bytes. Explicit prefixes can be any length.
     /// Non-Anchor IDLs without explicit dispatch bytes return `None`.
     pub fn instruction_discriminator(&self, name: &str) -> Option<Vec<u8>> {
         let instruction = self.instructions.iter().find(|ix| ix.name == name)?;
-        match (&instruction.discriminator, self.framework) {
-            (Some(discriminator), _) => Some(discriminator.clone()),
-            (None, Framework::Anchor) => {
-                Some(compute_legacy_ix_discriminator(&instruction.name).to_vec())
-            }
-            (None, Framework::Native) => instruction.native_discriminator.clone(),
-            (None, Framework::Shank | Framework::Codama) => None,
-        }
+        instruction.prefix(self.framework).map(|p| p.into_owned())
     }
 
     /// Effective 8-byte discriminator for an account type by name. `None` if
@@ -275,6 +265,8 @@ struct IdlInstructionWire {
     #[serde(default)]
     native_discriminator: Option<Vec<u8>>,
     #[serde(default)]
+    discriminant: Option<Discriminant>,
+    #[serde(default)]
     accounts: Value,
     #[serde(default)]
     args: Value,
@@ -289,15 +281,53 @@ struct IdlAccountDefWire {
     r#type: Value,
 }
 
+/// Shank encodes a typed integer tag in little-endian order.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "lowercase")]
+enum Discriminant {
+    U8(u8),
+    U16(u16),
+    U32(u32),
+    U64(u64),
+}
+
+impl Discriminant {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Self::U8(n) => vec![n],
+            Self::U16(n) => n.to_le_bytes().to_vec(),
+            Self::U32(n) => n.to_le_bytes().to_vec(),
+            Self::U64(n) => n.to_le_bytes().to_vec(),
+        }
+    }
+}
+
 impl IdlInstruction {
+    pub(crate) fn prefix(&self, framework: Framework) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let explicit = match framework {
+            Framework::Native => self
+                .native_discriminator
+                .as_ref()
+                .or(self.discriminator.as_ref()),
+            _ => self.discriminator.as_ref(),
+        };
+        explicit.map(|v| v.as_slice().into()).or_else(|| {
+            (framework == Framework::Anchor)
+                .then(|| compute_legacy_ix_discriminator(&self.name).to_vec().into())
+        })
+    }
+
     fn from_wire(w: IdlInstructionWire) -> Result<Self, IdlError> {
+        if w.native_discriminator.as_ref().is_some_and(Vec::is_empty) {
+            return Err(IdlError::BadDiscriminator { len: 0 });
+        }
         Ok(IdlInstruction {
             name: w.name,
             discriminator: match w.discriminator {
                 Some(bytes) if bytes.is_empty() => {
                     return Err(IdlError::BadDiscriminator { len: 0 });
                 }
-                declared => declared,
+                declared => declared.or_else(|| w.discriminant.map(Discriminant::bytes)),
             },
             native_discriminator: w.native_discriminator,
             accounts: w.accounts,
@@ -319,6 +349,36 @@ impl IdlAccountDef {
 fn parse_disc(bytes: Vec<u8>) -> Result<[u8; 8], IdlError> {
     <[u8; 8]>::try_from(bytes.as_slice())
         .map_err(|_| IdlError::BadDiscriminator { len: bytes.len() })
+}
+
+/// Extract the referenced type name from `{ "defined": "Foo" }` or
+/// `{ "defined": { "name": "Foo" } }`.
+pub(crate) fn defined_name(node: &Value) -> Option<&str> {
+    let def = node.get("defined")?;
+    def.as_str()
+        .or_else(|| def.get("name").and_then(Value::as_str))
+}
+
+/// Anchor tuple variants list type nodes directly instead of named fields.
+pub(crate) fn tuple_fields(fields: &[Value]) -> bool {
+    fields.first().is_some_and(|f| f.get("name").is_none())
+}
+
+pub(crate) fn supported_layout(node: &Value) -> bool {
+    node.get("serialization").is_none_or(|s| s == "borsh") && node["repr"]["kind"] != "c"
+}
+
+/// Look up a named type definition in an IDL/schema `types[]` slice.
+pub(crate) fn lookup_type<'a>(types: &'a [Value], name: &str) -> Option<&'a Value> {
+    types.iter().find_map(|t| {
+        let t_name = t.get("name").and_then(Value::as_str)?;
+        if t_name == name && supported_layout(t) {
+            // Modern Anchor nests under `t.type`; legacy IDLs sometimes flatten it.
+            t.get("type").or(Some(t))
+        } else {
+            None
+        }
+    })
 }
 
 #[cfg(test)]
