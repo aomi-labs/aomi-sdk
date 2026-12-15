@@ -4,10 +4,6 @@
 //! Covers builtin account layouts (System Program, SPL Token / Token-2022
 //! accounts, mints, and TLV extensions, BPF Loader Upgradeable `ProgramData`)
 //! plus Anchor accounts backed by [`crate::decode_stored_account`].
-//!
-//! Note: [`DecodedAccount`] here represents an on-chain account's decoded data
-//! body, distinct from [`crate::DecodedAccount`] (which pairs an instruction's
-//! [`crate::AccountMeta`] with its IDL [`crate::AccountRole`]).
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
@@ -76,15 +72,20 @@ const EXTENSION_NAMES: [&str; 28] = [
     "PausableAccount",
 ];
 
-/// Typed decode of a Solana account. `#[serde(tag = "kind")]` lets JSON
-/// consumers branch on the variant directly.
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Typed decode of an on-chain Solana account. `#[serde(tag = "kind")]` lets
+/// JSON consumers branch on the variant directly.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DecodedAccount {
     /// System-owned account with empty data — a native SOL wallet.
     User { lamports: u64 },
     /// SPL Token / Token-2022 token account (165-byte base layout + optional
-    /// Token-2022 TLV extensions).
+    /// Token-2022 TLV extensions). `partial` is `true` when any TLV extension
+    /// or trailing stream framing was malformed.
     TokenAccount {
         program: TokenProgramVariant,
         mint: String,
@@ -97,9 +98,12 @@ pub enum DecodedAccount {
         close_authority: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         extensions: Vec<DecodedExtension>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        partial: bool,
     },
     /// SPL Token / Token-2022 mint (82-byte base layout + optional Token-2022
-    /// TLV extensions).
+    /// TLV extensions). `partial` is `true` when any TLV extension or trailing
+    /// stream framing was malformed.
     Mint {
         program: TokenProgramVariant,
         mint_authority: Option<String>,
@@ -109,6 +113,8 @@ pub enum DecodedAccount {
         freeze_authority: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         extensions: Vec<DecodedExtension>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        partial: bool,
     },
     /// BPF Loader Upgradeable `ProgramData` account metadata header (ELF body
     /// omitted).
@@ -116,9 +122,9 @@ pub enum DecodedAccount {
         slot: u64,
         upgrade_authority: Option<String>,
     },
-    /// Account owned by an Anchor program whose IDL matched the 8-byte
-    /// discriminator. `fields` is `None` when the Borsh walker fails; raw
-    /// `body_bytes_base64` is always preserved.
+    /// Account owned by an Anchor program whose bound IDL matched the owner and
+    /// 8-byte discriminator. `fields` is `None` when the Borsh walker fails;
+    /// raw `body_bytes_base64` is always preserved.
     Anchor {
         program_id: String,
         type_name: String,
@@ -136,6 +142,16 @@ impl DecodedAccount {
         Self::Raw {
             owner: owner.into(),
             data_base64: STANDARD.encode(data),
+        }
+    }
+
+    /// Whether decoding preserved partial data due to malformed extensions or
+    /// an undecodable Anchor body.
+    pub fn is_partial(&self) -> bool {
+        match self {
+            Self::TokenAccount { partial, .. } | Self::Mint { partial, .. } => *partial,
+            Self::Anchor { fields, .. } => fields.is_none(),
+            Self::User { .. } | Self::ProgramData { .. } | Self::Raw { .. } => false,
         }
     }
 }
@@ -159,12 +175,14 @@ pub enum TokenAccountState {
 
 impl TokenAccountState {
     /// Map the on-chain state byte (`0` = uninitialized, `1` = initialized,
-    /// `2` = frozen); unknown bytes conservatively map to `Uninitialized`.
-    pub fn from_byte(b: u8) -> Self {
+    /// `2` = frozen). Returns `None` for any invalid byte rather than silently
+    /// normalizing malformed data.
+    pub fn from_byte(b: u8) -> Option<Self> {
         match b {
-            1 => Self::Initialized,
-            2 => Self::Frozen,
-            _ => Self::Uninitialized,
+            0 => Some(Self::Uninitialized),
+            1 => Some(Self::Initialized),
+            2 => Some(Self::Frozen),
+            _ => None,
         }
     }
 }
@@ -199,13 +217,21 @@ pub enum DecodedExtension {
         uri: String,
         additional_metadata: Vec<(String, String)>,
     },
-    /// Any extension without a typed decoder (or with a malformed body),
-    /// retaining its canonical name (or `"Unknown"`) and raw base64 body.
+    /// Well-formed TLV extension without a typed decoder, retaining its
+    /// canonical name (or `"Unknown"`) and raw base64 body.
     Other { name: String, body_base64: String },
+    /// Malformed TLV framing or invalid body for a known typed extension,
+    /// preserving the raw unparsed bytes.
+    Malformed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        reason: String,
+        raw_base64: String,
+    },
 }
 
 /// Decode a Solana account using builtin layouts first, then an optional
-/// Anchor `idl`, falling back to [`DecodedAccount::Raw`].
+/// program-bound Anchor `idl`, falling back to [`DecodedAccount::Raw`].
 pub fn decode_account(
     owner_program_id: &str,
     lamports: u64,
@@ -219,7 +245,7 @@ pub fn decode_account(
 
 /// Decode builtin program account layouts (System, SPL Token, Token-2022,
 /// BPF Loader Upgradeable). Returns `None` if `owner_program_id` is not a
-/// supported builtin or `data` does not match its expected layout.
+/// supported builtin or `data` does not match its expected base layout.
 pub fn decode_builtin(
     owner_program_id: &str,
     lamports: u64,
@@ -244,6 +270,10 @@ pub fn decode_system(lamports: u64, data: &[u8]) -> Option<DecodedAccount> {
 
 /// Decode an SPL Token or Token-2022 account (165-byte base layout, plus
 /// trailing Token-2022 TLV extensions when `data[165] == ACCOUNT_TYPE_ACCOUNT`).
+///
+/// Returns `None` if the base layout itself is invalid. Malformed TLV
+/// extensions preserve base fields and valid extensions while surfacing
+/// [`DecodedExtension::Malformed`] and `partial = true`.
 pub fn decode_token_account(program: TokenProgramVariant, data: &[u8]) -> Option<DecodedAccount> {
     if data.len() != TOKEN_ACCOUNT_LEN
         && !(program == TokenProgramVariant::SplToken2022
@@ -253,22 +283,37 @@ pub fn decode_token_account(program: TokenProgramVariant, data: &[u8]) -> Option
         return None;
     }
     let mut cur = Cursor::new(data);
+    let mint = cur.pubkey()?;
+    let owner = cur.pubkey()?;
+    let amount = cur.u64()?;
+    let delegate = cur.coption_pubkey()?;
+    let state = TokenAccountState::from_byte(cur.u8()?)?;
+    let is_native = cur.coption_u64()?;
+    let delegated_amount = cur.u64()?;
+    let close_authority = cur.coption_pubkey()?;
+    let extensions = token_extensions(program, data, ACCOUNT_TYPE_ACCOUNT);
+    let partial = has_malformed_extension(&extensions);
     Some(DecodedAccount::TokenAccount {
         program,
-        mint: cur.pubkey()?,
-        owner: cur.pubkey()?,
-        amount: cur.u64()?,
-        delegate: cur.coption_pubkey()?,
-        state: TokenAccountState::from_byte(cur.u8()?),
-        is_native: cur.coption_u64()?,
-        delegated_amount: cur.u64()?,
-        close_authority: cur.coption_pubkey()?,
-        extensions: token_extensions(program, data, ACCOUNT_TYPE_ACCOUNT),
+        mint,
+        owner,
+        amount,
+        delegate,
+        state,
+        is_native,
+        delegated_amount,
+        close_authority,
+        extensions,
+        partial,
     })
 }
 
 /// Decode an SPL Token or Token-2022 mint (82-byte base layout, plus optional
 /// zero-padding to 165, `ACCOUNT_TYPE_MINT`, and TLV extensions for Token-2022).
+///
+/// Returns `None` if the base layout itself is invalid. Malformed TLV
+/// extensions preserve base fields and valid extensions while surfacing
+/// [`DecodedExtension::Malformed`] and `partial = true`.
 pub fn decode_mint(program: TokenProgramVariant, data: &[u8]) -> Option<DecodedAccount> {
     if data.len() != TOKEN_MINT_LEN
         && !(program == TokenProgramVariant::SplToken2022
@@ -281,15 +326,29 @@ pub fn decode_mint(program: TokenProgramVariant, data: &[u8]) -> Option<DecodedA
         return None;
     }
     let mut cur = Cursor::new(data);
+    let mint_authority = cur.coption_pubkey()?;
+    let supply = cur.u64()?;
+    let decimals = cur.u8()?;
+    let is_initialized = cur.bool()?;
+    let freeze_authority = cur.coption_pubkey()?;
+    let extensions = token_extensions(program, data, ACCOUNT_TYPE_MINT);
+    let partial = has_malformed_extension(&extensions);
     Some(DecodedAccount::Mint {
         program,
-        mint_authority: cur.coption_pubkey()?,
-        supply: cur.u64()?,
-        decimals: cur.u8()?,
-        is_initialized: cur.u8()? != 0,
-        freeze_authority: cur.coption_pubkey()?,
-        extensions: token_extensions(program, data, ACCOUNT_TYPE_MINT),
+        mint_authority,
+        supply,
+        decimals,
+        is_initialized,
+        freeze_authority,
+        extensions,
+        partial,
     })
+}
+
+fn has_malformed_extension(extensions: &[DecodedExtension]) -> bool {
+    extensions
+        .iter()
+        .any(|ext| matches!(ext, DecodedExtension::Malformed { .. }))
 }
 
 fn token_extensions(
@@ -305,20 +364,44 @@ fn token_extensions(
 
 /// Walk the Token-2022 TLV extension stream past byte 165. Returns an empty
 /// `Vec` when no extensions are present or `data[165] != expect_account_type`.
+///
+/// Valid extensions before an error are preserved; truncated headers,
+/// out-of-bounds lengths, non-zero trailing bytes after the `Uninitialized`
+/// terminator, and invalid typed extension bodies emit
+/// [`DecodedExtension::Malformed`] with the preserved raw bytes.
 pub fn decode_token_extensions(data: &[u8], expect_account_type: u8) -> Vec<DecodedExtension> {
     if data.len() <= TLV_START_OFFSET || data[TOKEN_ACCOUNT_LEN] != expect_account_type {
         return Vec::new();
     }
     let mut cur = Cursor::new(&data[TLV_START_OFFSET..]);
     let mut out = Vec::new();
-    while let Some(ext_type) = cur.u16() {
-        let Some(length) = cur.u16() else {
+    while cur.remaining() > 0 {
+        let entry_start = cur.off;
+        if cur.remaining() < 4 {
+            let rest = &cur.buf[entry_start..];
+            if rest.iter().any(|&b| b != 0) {
+                out.push(malformed(None, "truncated TLV header", rest));
+            }
             break;
-        };
+        }
+        let ext_type = cur.u16().expect("checked >= 4 bytes");
+        let length = cur.u16().expect("checked >= 4 bytes");
         if ext_type == 0 {
+            if length != 0 || cur.buf[cur.off..].iter().any(|&b| b != 0) {
+                out.push(malformed(
+                    None,
+                    "non-zero trailing bytes after TLV terminator",
+                    &cur.buf[entry_start..],
+                ));
+            }
             break;
         }
         let Some(body) = cur.take(usize::from(length)) else {
+            out.push(malformed(
+                None,
+                "truncated TLV entry",
+                &cur.buf[entry_start..],
+            ));
             break;
         };
         out.push(decode_extension(ext_type, body));
@@ -345,11 +428,18 @@ pub fn decode_program_data(data: &[u8]) -> Option<DecodedAccount> {
     })
 }
 
-/// Decode an Anchor account against `idl` by matching its 8-byte discriminator
-/// and walking the body via [`crate::decode_stored_account`]. Returns `None`
-/// for non-Anchor IDLs, data shorter than 8 bytes, or unmatched discriminators.
-pub fn decode_anchor(idl: &Idl, program_id: &str, data: &[u8]) -> Option<DecodedAccount> {
-    if idl.framework != Framework::Anchor || data.len() < 8 {
+/// Decode an Anchor account against `idl` by verifying `idl.address` matches
+/// `owner_program_id`, matching its 8-byte discriminator, and walking the body
+/// via [`crate::decode_stored_account`].
+///
+/// Returns `None` for non-Anchor IDLs, unbound or mismatched IDL program IDs,
+/// data shorter than 8 bytes, or unmatched discriminators.
+pub fn decode_anchor(idl: &Idl, owner_program_id: &str, data: &[u8]) -> Option<DecodedAccount> {
+    if idl.framework != Framework::Anchor
+        || idl.address.as_deref() != Some(owner_program_id)
+        || owner_program_id.trim().is_empty()
+        || data.len() < 8
+    {
         return None;
     }
     let (disc, body) = data.split_at(8);
@@ -359,7 +449,7 @@ pub fn decode_anchor(idl: &Idl, program_id: &str, data: &[u8]) -> Option<Decoded
         .find(|account| account.discriminator_bytes().as_slice() == disc)?;
     let fields = decode_stored_account(idl, &matched.name, body).ok();
     Some(DecodedAccount::Anchor {
-        program_id: program_id.to_owned(),
+        program_id: owner_program_id.to_owned(),
         type_name: matched.name.clone(),
         discriminator_bytes_base64: STANDARD.encode(disc),
         fields,
@@ -369,23 +459,29 @@ pub fn decode_anchor(idl: &Idl, program_id: &str, data: &[u8]) -> Option<Decoded
 
 fn decode_extension(ext_type: u16, body: &[u8]) -> DecodedExtension {
     match ext_type {
-        1 => decode_transfer_fee_config(body).unwrap_or_else(|| other("TransferFeeConfig", body)),
-        18 => decode_metadata_pointer(body).unwrap_or_else(|| other("MetadataPointer", body)),
-        19 => decode_token_metadata(body).unwrap_or_else(|| other("TokenMetadata", body)),
-        n => other(
-            EXTENSION_NAMES
+        1 => decode_transfer_fee_config(body).unwrap_or_else(|| {
+            malformed(Some("TransferFeeConfig"), "invalid extension body", body)
+        }),
+        18 => decode_metadata_pointer(body)
+            .unwrap_or_else(|| malformed(Some("MetadataPointer"), "invalid extension body", body)),
+        19 => decode_token_metadata(body)
+            .unwrap_or_else(|| malformed(Some("TokenMetadata"), "invalid extension body", body)),
+        n => DecodedExtension::Other {
+            name: EXTENSION_NAMES
                 .get(usize::from(n))
                 .copied()
-                .unwrap_or("Unknown"),
-            body,
-        ),
+                .unwrap_or("Unknown")
+                .to_owned(),
+            body_base64: STANDARD.encode(body),
+        },
     }
 }
 
-fn other(name: &str, body: &[u8]) -> DecodedExtension {
-    DecodedExtension::Other {
-        name: name.to_owned(),
-        body_base64: STANDARD.encode(body),
+fn malformed(name: Option<&str>, reason: &str, raw: &[u8]) -> DecodedExtension {
+    DecodedExtension::Malformed {
+        name: name.map(str::to_owned),
+        reason: reason.to_owned(),
+        raw_base64: STANDARD.encode(raw),
     }
 }
 
@@ -474,6 +570,14 @@ impl<'a> Cursor<'a> {
         Some(self.take(1)?[0])
     }
 
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
     fn u16(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes(self.array()?))
     }
@@ -498,13 +602,21 @@ impl<'a> Cursor<'a> {
     fn coption_pubkey(&mut self) -> Option<Option<String>> {
         let tag = self.u32()?;
         let raw = self.take(32)?;
-        Some((tag != 0).then(|| bs58::encode(raw).into_string()))
+        match tag {
+            0 => Some(None),
+            1 => Some(Some(bs58::encode(raw).into_string())),
+            _ => None,
+        }
     }
 
     fn coption_u64(&mut self) -> Option<Option<u64>> {
         let tag = self.u32()?;
         let val = self.u64()?;
-        Some((tag != 0).then_some(val))
+        match tag {
+            0 => Some(None),
+            1 => Some(Some(val)),
+            _ => None,
+        }
     }
 
     fn string(&mut self) -> Option<String> {
@@ -521,48 +633,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    struct TokenAccountFixture {
-        mint: [u8; 32],
-        owner: [u8; 32],
+    const JUPITER_PID: &str = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+    const OTHER_PID: &str = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
+
+    fn craft_token_account(
         amount: u64,
-        delegate: Option<[u8; 32]>,
         state: u8,
+        delegate: Option<[u8; 32]>,
         is_native: Option<u64>,
         delegated_amount: u64,
         close_authority: Option<[u8; 32]>,
-    }
-
-    impl Default for TokenAccountFixture {
-        fn default() -> Self {
-            Self {
-                mint: [0x11; 32],
-                owner: [0x22; 32],
-                amount: 1,
-                delegate: None,
-                state: 1,
-                is_native: None,
-                delegated_amount: 0,
-                close_authority: None,
-            }
-        }
-    }
-
-    fn craft_token_account(f: TokenAccountFixture) -> [u8; TOKEN_ACCOUNT_LEN] {
+    ) -> [u8; TOKEN_ACCOUNT_LEN] {
         let mut out = [0u8; TOKEN_ACCOUNT_LEN];
-        out[0..32].copy_from_slice(&f.mint);
-        out[32..64].copy_from_slice(&f.owner);
-        out[64..72].copy_from_slice(&f.amount.to_le_bytes());
-        if let Some(d) = f.delegate {
+        out[0..32].copy_from_slice(&[0x11; 32]);
+        out[32..64].copy_from_slice(&[0x22; 32]);
+        out[64..72].copy_from_slice(&amount.to_le_bytes());
+        if let Some(d) = delegate {
             out[72..76].copy_from_slice(&1u32.to_le_bytes());
             out[76..108].copy_from_slice(&d);
         }
-        out[108] = f.state;
-        if let Some(n) = f.is_native {
+        out[108] = state;
+        if let Some(n) = is_native {
             out[109..113].copy_from_slice(&1u32.to_le_bytes());
             out[113..121].copy_from_slice(&n.to_le_bytes());
         }
-        out[121..129].copy_from_slice(&f.delegated_amount.to_le_bytes());
-        if let Some(c) = f.close_authority {
+        out[121..129].copy_from_slice(&delegated_amount.to_le_bytes());
+        if let Some(c) = close_authority {
             out[129..133].copy_from_slice(&1u32.to_le_bytes());
             out[133..165].copy_from_slice(&c);
         }
@@ -573,7 +669,7 @@ mod tests {
         mint_authority: Option<[u8; 32]>,
         supply: u64,
         decimals: u8,
-        is_initialized: bool,
+        is_initialized: u8,
         freeze_authority: Option<[u8; 32]>,
     ) -> [u8; TOKEN_MINT_LEN] {
         let mut out = [0u8; TOKEN_MINT_LEN];
@@ -583,7 +679,7 @@ mod tests {
         }
         out[36..44].copy_from_slice(&supply.to_le_bytes());
         out[44] = decimals;
-        out[45] = u8::from(is_initialized);
+        out[45] = is_initialized;
         if let Some(f) = freeze_authority {
             out[46..50].copy_from_slice(&1u32.to_le_bytes());
             out[50..82].copy_from_slice(&f);
@@ -622,18 +718,21 @@ mod tests {
         out
     }
 
-    fn anchor_idl(accounts: Value) -> Idl {
-        Idl::from_value(json!({
+    fn anchor_idl(address: Option<&str>, accounts: Value) -> Idl {
+        let mut doc = json!({
             "name": "test_program",
             "version": "0.1.0",
             "framework": "anchor",
             "accounts": accounts,
-        }))
-        .unwrap()
+        });
+        if let Some(addr) = address {
+            doc["address"] = json!(addr);
+        }
+        Idl::from_value(doc).unwrap()
     }
 
     #[test]
-    fn system_empty_and_non_empty() {
+    fn system_and_program_data_decode_and_reject_invalid() {
         assert_eq!(
             decode_system(1_500_000_000, &[]),
             Some(DecodedAccount::User {
@@ -641,175 +740,153 @@ mod tests {
             })
         );
         assert!(decode_system(0, &[1, 2, 3]).is_none());
+
+        let auth = [0x77u8; 32];
+        assert_eq!(
+            decode_program_data(&craft_program_data(309_482_157, Some(auth), 64)),
+            Some(DecodedAccount::ProgramData {
+                slot: 309_482_157,
+                upgrade_authority: Some(bs58::encode(auth).into_string()),
+            })
+        );
+        assert_eq!(
+            decode_program_data(&craft_program_data(100, None, 0)),
+            Some(DecodedAccount::ProgramData {
+                slot: 100,
+                upgrade_authority: None,
+            })
+        );
+        assert!(decode_program_data(&[0u8; 10]).is_none());
+
+        let mut bad = vec![0u8; 13];
+        bad[0..4].copy_from_slice(&PROGRAM_DATA_VARIANT_TAG.to_le_bytes());
+        bad[12] = 0xff;
+        assert!(decode_program_data(&bad).is_none());
+        bad[12] = 1; // missing 32-byte pubkey
+        assert!(decode_program_data(&bad).is_none());
     }
 
     #[test]
-    fn token_account_minimal_and_all_options() {
-        let mint = [0x11u8; 32];
-        let owner = [0x22u8; 32];
-        let blob = craft_token_account(TokenAccountFixture {
-            mint,
-            owner,
-            amount: 42,
-            ..Default::default()
-        });
+    fn token_account_and_mint_base_layouts_reject_invalid_tags_and_states() {
+        let delegate = [0x33u8; 32];
+        let close = [0x44u8; 32];
+        let full = craft_token_account(
+            1_000_000,
+            2,
+            Some(delegate),
+            Some(2_039_280),
+            500_000,
+            Some(close),
+        );
         assert_eq!(
-            decode_token_account(TokenProgramVariant::SplToken, &blob),
+            decode_token_account(TokenProgramVariant::SplToken2022, &full),
             Some(DecodedAccount::TokenAccount {
-                program: TokenProgramVariant::SplToken,
-                mint: bs58::encode(mint).into_string(),
-                owner: bs58::encode(owner).into_string(),
-                amount: 42,
-                delegate: None,
-                state: TokenAccountState::Initialized,
-                is_native: None,
-                delegated_amount: 0,
-                close_authority: None,
+                program: TokenProgramVariant::SplToken2022,
+                mint: bs58::encode([0x11; 32]).into_string(),
+                owner: bs58::encode([0x22; 32]).into_string(),
+                amount: 1_000_000,
+                delegate: Some(bs58::encode(delegate).into_string()),
+                state: TokenAccountState::Frozen,
+                is_native: Some(2_039_280),
+                delegated_amount: 500_000,
+                close_authority: Some(bs58::encode(close).into_string()),
                 extensions: Vec::new(),
+                partial: false,
             })
         );
 
-        let delegate = [0x33u8; 32];
-        let close = [0x44u8; 32];
-        let full = craft_token_account(TokenAccountFixture {
-            amount: 1_000_000,
-            delegate: Some(delegate),
-            state: 2,
-            is_native: Some(2_039_280),
-            delegated_amount: 500_000,
-            close_authority: Some(close),
-            ..Default::default()
-        });
-        let DecodedAccount::TokenAccount {
-            program,
-            state,
-            delegate: d,
-            is_native,
-            delegated_amount,
-            close_authority,
-            ..
-        } = decode_token_account(TokenProgramVariant::SplToken2022, &full).unwrap()
-        else {
-            panic!("expected TokenAccount");
-        };
-        assert_eq!(program, TokenProgramVariant::SplToken2022);
-        assert_eq!(state, TokenAccountState::Frozen);
-        assert_eq!(d, Some(bs58::encode(delegate).into_string()));
-        assert_eq!(is_native, Some(2_039_280));
-        assert_eq!(delegated_amount, 500_000);
-        assert_eq!(close_authority, Some(bs58::encode(close).into_string()));
-    }
-
-    #[test]
-    fn token_account_and_mint_length_and_type_guards() {
-        assert!(decode_token_account(TokenProgramVariant::SplToken, &[0u8; 100]).is_none());
-        assert!(decode_mint(TokenProgramVariant::SplToken, &[0u8; 50]).is_none());
-
-        let mut data = vec![0u8; 200];
-        data[44] = 8;
-        data[45] = 1;
-        data[TOKEN_ACCOUNT_LEN] = ACCOUNT_TYPE_MINT;
-        assert!(decode_token_account(TokenProgramVariant::SplToken2022, &data).is_none());
-        assert!(matches!(
-            decode_mint(TokenProgramVariant::SplToken2022, &data),
-            Some(DecodedAccount::Mint { decimals: 8, .. })
-        ));
-        // Non-zero byte in mint-to-165 padding rejects extended mint.
-        data[100] = 1;
-        assert!(decode_mint(TokenProgramVariant::SplToken2022, &data).is_none());
-        data[100] = 0;
-
-        data[TOKEN_ACCOUNT_LEN] = ACCOUNT_TYPE_ACCOUNT;
-        assert!(decode_mint(TokenProgramVariant::SplToken2022, &data).is_none());
-        assert!(decode_token_account(TokenProgramVariant::SplToken2022, &data).is_some());
-
-        data[TOKEN_ACCOUNT_LEN] = 0;
-        assert!(decode_mint(TokenProgramVariant::SplToken2022, &data).is_none());
-        assert!(decode_token_account(TokenProgramVariant::SplToken2022, &data).is_none());
-
-        // Classic SPL Token never accepts trailing extension bytes.
-        assert!(decode_token_account(TokenProgramVariant::SplToken, &data).is_none());
-        assert!(decode_mint(TokenProgramVariant::SplToken, &data).is_none());
-
-        // Trailing arbitrary bytes after account_type=Account still decode base account.
-        let mut ext_acct = craft_token_account(TokenAccountFixture::default()).to_vec();
-        ext_acct.push(ACCOUNT_TYPE_ACCOUNT);
-        ext_acct.extend_from_slice(&[0xff; 49]);
-        assert!(matches!(
-            decode_token_account(TokenProgramVariant::SplToken2022, &ext_acct),
-            Some(DecodedAccount::TokenAccount { amount: 1, .. })
-        ));
-    }
-
-    #[test]
-    fn mint_round_trip_and_state_byte_mapping() {
-        let auth = [0x55u8; 32];
-        let blob = craft_mint(Some(auth), 1_000_000_000_000, 6, true, None);
+        // Invalid state byte or COption tag must NOT be normalized — falls back to Raw.
         assert_eq!(
-            decode_mint(TokenProgramVariant::SplToken, &blob),
+            TokenAccountState::from_byte(0),
+            Some(TokenAccountState::Uninitialized)
+        );
+        assert_eq!(
+            TokenAccountState::from_byte(1),
+            Some(TokenAccountState::Initialized)
+        );
+        assert_eq!(
+            TokenAccountState::from_byte(2),
+            Some(TokenAccountState::Frozen)
+        );
+        assert_eq!(TokenAccountState::from_byte(3), None);
+        assert_eq!(TokenAccountState::from_byte(99), None);
+
+        let bad_state = craft_token_account(1, 99, None, None, 0, None);
+        assert!(decode_token_account(TokenProgramVariant::SplToken, &bad_state).is_none());
+        assert!(matches!(
+            decode_account(TOKEN_PROGRAM_ID, 0, &bad_state, None),
+            DecodedAccount::Raw { .. }
+        ));
+
+        let mut bad_coption = craft_token_account(1, 1, None, None, 0, None);
+        bad_coption[72..76].copy_from_slice(&2u32.to_le_bytes());
+        assert!(decode_token_account(TokenProgramVariant::SplToken, &bad_coption).is_none());
+
+        // Mint: valid round-trip + invalid `is_initialized` byte or COption tag rejected.
+        let auth = [0x55u8; 32];
+        let mint = craft_mint(Some(auth), 1_000_000, 6, 1, None);
+        assert_eq!(
+            decode_mint(TokenProgramVariant::SplToken, &mint),
             Some(DecodedAccount::Mint {
                 program: TokenProgramVariant::SplToken,
                 mint_authority: Some(bs58::encode(auth).into_string()),
-                supply: 1_000_000_000_000,
+                supply: 1_000_000,
                 decimals: 6,
                 is_initialized: true,
                 freeze_authority: None,
                 extensions: Vec::new(),
+                partial: false,
             })
         );
+        let bad_init = craft_mint(None, 0, 6, 2, None);
+        assert!(decode_mint(TokenProgramVariant::SplToken, &bad_init).is_none());
+        assert!(matches!(
+            decode_account(TOKEN_PROGRAM_ID, 0, &bad_init, None),
+            DecodedAccount::Raw { .. }
+        ));
 
-        assert_eq!(
-            TokenAccountState::from_byte(0),
-            TokenAccountState::Uninitialized
-        );
-        assert_eq!(
-            TokenAccountState::from_byte(1),
-            TokenAccountState::Initialized
-        );
-        assert_eq!(TokenAccountState::from_byte(2), TokenAccountState::Frozen);
-        assert_eq!(
-            TokenAccountState::from_byte(99),
-            TokenAccountState::Uninitialized
-        );
+        // Length, account_type, and mint zero-padding guards.
+        assert!(decode_token_account(TokenProgramVariant::SplToken, &[0u8; 100]).is_none());
+        assert!(decode_mint(TokenProgramVariant::SplToken, &[0u8; 50]).is_none());
+        let mut ext_mint = frame_tlv(&mint, ACCOUNT_TYPE_MINT, &[]);
+        assert!(decode_mint(TokenProgramVariant::SplToken2022, &ext_mint).is_some());
+        assert!(decode_mint(TokenProgramVariant::SplToken, &ext_mint).is_none());
+        assert!(decode_token_account(TokenProgramVariant::SplToken2022, &ext_mint).is_none());
+        ext_mint[100] = 1; // non-zero in mint-to-165 padding
+        assert!(decode_mint(TokenProgramVariant::SplToken2022, &ext_mint).is_none());
     }
 
     #[test]
-    fn token_2022_extensions_typed_and_fallbacks() {
-        // Base only / mismatched account type -> empty.
-        assert!(decode_token_extensions(&[0u8; 165], ACCOUNT_TYPE_ACCOUNT).is_empty());
-        let mismatched = frame_tlv(&[], ACCOUNT_TYPE_MINT, &tlv_entry(7, &[]));
-        assert!(decode_token_extensions(&mismatched, ACCOUNT_TYPE_ACCOUNT).is_empty());
-
-        // Known untyped extension -> Other with canonical name.
+    fn token_2022_extensions_typed_unknown_and_zero_padding() {
+        // Known untyped + unknown discriminant stay clean (`Other`, not partial).
+        let mut tlv = tlv_entry(7, &[]);
+        tlv.extend_from_slice(&tlv_entry(99, &[0xa, 0xb]));
+        tlv.extend_from_slice(&[0u8; 6]); // zero padding after terminator
         let acct = frame_tlv(
-            &craft_token_account(TokenAccountFixture::default()),
+            &craft_token_account(1, 1, None, None, 0, None),
             ACCOUNT_TYPE_ACCOUNT,
-            &tlv_entry(7, &[]),
+            &tlv,
         );
-        let DecodedAccount::TokenAccount { extensions, .. } =
-            decode_token_account(TokenProgramVariant::SplToken2022, &acct).unwrap()
-        else {
+        let decoded = decode_token_account(TokenProgramVariant::SplToken2022, &acct).unwrap();
+        assert!(!decoded.is_partial());
+        let DecodedAccount::TokenAccount { extensions, .. } = decoded else {
             panic!("expected TokenAccount");
         };
         assert_eq!(
             extensions,
-            vec![DecodedExtension::Other {
-                name: "ImmutableOwner".into(),
-                body_base64: String::new(),
-            }]
+            vec![
+                DecodedExtension::Other {
+                    name: "ImmutableOwner".into(),
+                    body_base64: String::new(),
+                },
+                DecodedExtension::Other {
+                    name: "Unknown".into(),
+                    body_base64: STANDARD.encode([0xa, 0xb]),
+                },
+            ]
         );
 
-        // Unknown discriminant -> "Unknown".
-        let unknown = frame_tlv(&[], ACCOUNT_TYPE_ACCOUNT, &tlv_entry(99, &[0xa, 0xb]));
-        assert_eq!(
-            decode_token_extensions(&unknown, ACCOUNT_TYPE_ACCOUNT),
-            vec![DecodedExtension::Other {
-                name: "Unknown".into(),
-                body_base64: STANDARD.encode([0xa, 0xb]),
-            }]
-        );
-
-        // TransferFeeConfig (valid + malformed fallback).
+        // TransferFeeConfig + MetadataPointer + TokenMetadata on one mint.
         let mut fee = Vec::with_capacity(108);
         fee.extend_from_slice(&[0x11u8; 32]);
         fee.extend_from_slice(&[0u8; 32]);
@@ -820,63 +897,10 @@ mod tests {
         fee.extend_from_slice(&200u64.to_le_bytes());
         fee.extend_from_slice(&1_000u64.to_le_bytes());
         fee.extend_from_slice(&75u16.to_le_bytes());
-        let fee_mint = frame_tlv(
-            &[0u8; TOKEN_MINT_LEN],
-            ACCOUNT_TYPE_MINT,
-            &tlv_entry(1, &fee),
-        );
-        assert_eq!(
-            decode_token_extensions(&fee_mint, ACCOUNT_TYPE_MINT),
-            vec![DecodedExtension::TransferFeeConfig {
-                transfer_fee_config_authority: Some(bs58::encode([0x11u8; 32]).into_string()),
-                withdraw_withheld_authority: None,
-                withheld_amount: 1_000,
-                older_transfer_fee_epoch: 100,
-                older_transfer_fee_maximum: 500,
-                older_transfer_fee_basis_points: 50,
-                newer_transfer_fee_epoch: 200,
-                newer_transfer_fee_maximum: 1_000,
-                newer_transfer_fee_basis_points: 75,
-            }]
-        );
-        let bad_fee = frame_tlv(&[], ACCOUNT_TYPE_MINT, &tlv_entry(1, &[1, 2, 3]));
-        assert!(matches!(
-            decode_token_extensions(&bad_fee, ACCOUNT_TYPE_MINT).as_slice(),
-            [DecodedExtension::Other { name, .. }] if name == "TransferFeeConfig"
-        ));
 
-        // MetadataPointer (valid on mint + malformed fallback).
         let mut ptr = vec![0u8; 32];
         ptr.extend_from_slice(&[0x44u8; 32]);
-        let ptr_mint = frame_tlv(
-            &craft_mint(Some([0x55u8; 32]), 1_000, 6, true, None),
-            ACCOUNT_TYPE_MINT,
-            &tlv_entry(18, &ptr),
-        );
-        let DecodedAccount::Mint {
-            supply,
-            decimals,
-            extensions,
-            ..
-        } = decode_mint(TokenProgramVariant::SplToken2022, &ptr_mint).unwrap()
-        else {
-            panic!("expected Mint");
-        };
-        assert_eq!((supply, decimals), (1_000, 6));
-        assert_eq!(
-            extensions,
-            vec![DecodedExtension::MetadataPointer {
-                authority: None,
-                metadata_address: Some(bs58::encode([0x44u8; 32]).into_string()),
-            }]
-        );
-        let bad_ptr = frame_tlv(&[], ACCOUNT_TYPE_MINT, &tlv_entry(18, &[0u8; 10]));
-        assert!(matches!(
-            decode_token_extensions(&bad_ptr, ACCOUNT_TYPE_MINT).as_slice(),
-            [DecodedExtension::Other { name, .. }] if name == "MetadataPointer"
-        ));
 
-        // Inline TokenMetadata.
         let write_str = |out: &mut Vec<u8>, s: &str| {
             out.extend_from_slice(&(s.len() as u32).to_le_bytes());
             out.extend_from_slice(s.as_bytes());
@@ -890,104 +914,167 @@ mod tests {
         meta.extend_from_slice(&1u32.to_le_bytes());
         write_str(&mut meta, "decimals_hint");
         write_str(&mut meta, "9");
-        let meta_mint = frame_tlv(&[], ACCOUNT_TYPE_MINT, &tlv_entry(19, &meta));
+
+        let mut mint_tlv = tlv_entry(1, &fee);
+        mint_tlv.extend_from_slice(&tlv_entry(18, &ptr));
+        mint_tlv.extend_from_slice(&tlv_entry(19, &meta));
+        let mint_bytes = frame_tlv(
+            &craft_mint(Some([0x55; 32]), 1_000, 6, 1, None),
+            ACCOUNT_TYPE_MINT,
+            &mint_tlv,
+        );
+        let decoded_mint = decode_mint(TokenProgramVariant::SplToken2022, &mint_bytes).unwrap();
+        assert!(!decoded_mint.is_partial());
+        let DecodedAccount::Mint { extensions, .. } = decoded_mint else {
+            panic!("expected Mint");
+        };
         assert_eq!(
-            decode_token_extensions(&meta_mint, ACCOUNT_TYPE_MINT),
-            vec![DecodedExtension::TokenMetadata {
-                update_authority: None,
-                mint: bs58::encode([0x55u8; 32]).into_string(),
-                name: "Wrapped SOL".into(),
-                symbol: "wSOL".into(),
-                uri: "https://example.com/metadata.json".into(),
-                additional_metadata: vec![("decimals_hint".into(), "9".into())],
+            extensions,
+            vec![
+                DecodedExtension::TransferFeeConfig {
+                    transfer_fee_config_authority: Some(bs58::encode([0x11; 32]).into_string()),
+                    withdraw_withheld_authority: None,
+                    withheld_amount: 1_000,
+                    older_transfer_fee_epoch: 100,
+                    older_transfer_fee_maximum: 500,
+                    older_transfer_fee_basis_points: 50,
+                    newer_transfer_fee_epoch: 200,
+                    newer_transfer_fee_maximum: 1_000,
+                    newer_transfer_fee_basis_points: 75,
+                },
+                DecodedExtension::MetadataPointer {
+                    authority: None,
+                    metadata_address: Some(bs58::encode([0x44; 32]).into_string()),
+                },
+                DecodedExtension::TokenMetadata {
+                    update_authority: None,
+                    mint: bs58::encode([0x55; 32]).into_string(),
+                    name: "Wrapped SOL".into(),
+                    symbol: "wSOL".into(),
+                    uri: "https://example.com/metadata.json".into(),
+                    additional_metadata: vec![("decimals_hint".into(), "9".into())],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_tlv_preserves_base_and_valid_extensions_and_marks_partial() {
+        let base_acct = craft_token_account(42, 1, None, None, 0, None);
+        let base_mint = craft_mint(None, 999, 6, 1, None);
+
+        // 1. Valid extension + truncated TLV entry -> preserves base + valid ext + Malformed.
+        let mut tlv = tlv_entry(7, &[]);
+        let truncated_tail = [18u8, 0, 64, 0, 1, 2, 3];
+        tlv.extend_from_slice(&truncated_tail);
+        let decoded = decode_token_account(
+            TokenProgramVariant::SplToken2022,
+            &frame_tlv(&base_acct, ACCOUNT_TYPE_ACCOUNT, &tlv),
+        )
+        .unwrap();
+        assert!(decoded.is_partial());
+        assert_eq!(serde_json::to_value(&decoded).unwrap()["partial"], true);
+        let DecodedAccount::TokenAccount {
+            amount, extensions, ..
+        } = decoded
+        else {
+            panic!("expected TokenAccount");
+        };
+        assert_eq!(amount, 42);
+        assert_eq!(
+            extensions,
+            vec![
+                DecodedExtension::Other {
+                    name: "ImmutableOwner".into(),
+                    body_base64: String::new(),
+                },
+                DecodedExtension::Malformed {
+                    name: None,
+                    reason: "truncated TLV entry".into(),
+                    raw_base64: STANDARD.encode(truncated_tail),
+                },
+            ]
+        );
+
+        // 2. Non-zero trailing bytes after Uninitialized (0) terminator -> Malformed.
+        let mut after_zero = tlv_entry(7, &[]);
+        let bad_tail = [0u8, 0, 0, 0, 8, 0, 3, 0, 1, 2, 3];
+        after_zero.extend_from_slice(&bad_tail);
+        let decoded = decode_token_account(
+            TokenProgramVariant::SplToken2022,
+            &frame_tlv(&base_acct, ACCOUNT_TYPE_ACCOUNT, &after_zero),
+        )
+        .unwrap();
+        assert!(decoded.is_partial());
+        let DecodedAccount::TokenAccount { extensions, .. } = decoded else {
+            panic!("expected TokenAccount");
+        };
+        assert_eq!(extensions.len(), 2);
+        assert_eq!(
+            extensions[1],
+            DecodedExtension::Malformed {
+                name: None,
+                reason: "non-zero trailing bytes after TLV terminator".into(),
+                raw_base64: STANDARD.encode(bad_tail),
+            }
+        );
+
+        // 3. Truncated non-zero header (< 4 bytes) -> Malformed.
+        let short_tail = [0xaa, 0xbb];
+        let decoded = decode_token_account(
+            TokenProgramVariant::SplToken2022,
+            &frame_tlv(&base_acct, ACCOUNT_TYPE_ACCOUNT, &short_tail),
+        )
+        .unwrap();
+        assert!(decoded.is_partial());
+        let DecodedAccount::TokenAccount { extensions, .. } = decoded else {
+            panic!("expected TokenAccount");
+        };
+        assert_eq!(
+            extensions,
+            vec![DecodedExtension::Malformed {
+                name: None,
+                reason: "truncated TLV header".into(),
+                raw_base64: STANDARD.encode(short_tail),
             }]
         );
 
-        // Malformed TokenMetadata (invalid UTF-8) falls back to Other.
-        let mut bad_meta = vec![0u8; 64];
-        bad_meta.extend_from_slice(&2u32.to_le_bytes());
-        bad_meta.extend_from_slice(&[0xff, 0xfe]);
-        let bad_meta_mint = frame_tlv(&[], ACCOUNT_TYPE_MINT, &tlv_entry(19, &bad_meta));
-        assert!(matches!(
-            decode_token_extensions(&bad_meta_mint, ACCOUNT_TYPE_MINT).as_slice(),
-            [DecodedExtension::Other { name, .. }] if name == "TokenMetadata"
-        ));
-
-        // Sentinel stops stream; truncated body bails cleanly.
-        let mut sentinel = Vec::new();
-        sentinel.extend_from_slice(&tlv_entry(7, &[]));
-        sentinel.extend_from_slice(&tlv_entry(0, &[]));
-        sentinel.extend_from_slice(&tlv_entry(8, &[1, 2, 3]));
-        let sentinel_data = frame_tlv(&[], ACCOUNT_TYPE_ACCOUNT, &sentinel);
-        assert_eq!(
-            decode_token_extensions(&sentinel_data, ACCOUNT_TYPE_ACCOUNT).len(),
-            1
-        );
-
-        let mut truncated = Vec::new();
-        truncated.extend_from_slice(&7u16.to_le_bytes());
-        truncated.extend_from_slice(&10u16.to_le_bytes());
-        truncated.extend_from_slice(&[0u8; 5]);
-        let truncated_data = frame_tlv(&[], ACCOUNT_TYPE_ACCOUNT, &truncated);
-        assert!(decode_token_extensions(&truncated_data, ACCOUNT_TYPE_ACCOUNT).is_empty());
-    }
-
-    #[test]
-    fn program_data_valid_and_invalid() {
-        let auth = [0x77u8; 32];
-        let with_auth = craft_program_data(309_482_157, Some(auth), 1024);
-        assert_eq!(
-            decode_program_data(&with_auth),
-            Some(DecodedAccount::ProgramData {
-                slot: 309_482_157,
-                upgrade_authority: Some(bs58::encode(auth).into_string()),
-            })
-        );
-
-        let revoked = craft_program_data(100, None, 256);
-        assert_eq!(
-            decode_program_data(&revoked),
-            Some(DecodedAccount::ProgramData {
-                slot: 100,
-                upgrade_authority: None,
-            })
-        );
-
-        assert!(decode_program_data(&[0u8; 10]).is_none());
-
-        let mut wrong_tag = vec![0u8; 13];
-        wrong_tag[0..4].copy_from_slice(&2u32.to_le_bytes());
-        assert!(decode_program_data(&wrong_tag).is_none());
-
-        let mut bad_opt = vec![0u8; 13];
-        bad_opt[0..4].copy_from_slice(&PROGRAM_DATA_VARIANT_TAG.to_le_bytes());
-        bad_opt[12] = 0xff;
-        assert!(decode_program_data(&bad_opt).is_none());
-
-        // Option=Some but missing pubkey bytes.
-        bad_opt[12] = 1;
-        assert!(decode_program_data(&bad_opt).is_none());
-    }
-
-    #[test]
-    fn anchor_decode_explicit_derived_walked_and_fallback() {
-        let pid = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-        let disc: [u8; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
-
-        // Short data & non-Anchor framework rejected.
-        let empty_idl = anchor_idl(json!([]));
-        assert!(decode_anchor(&empty_idl, pid, &[0u8; 7]).is_none());
-        let native_idl = Idl::from_value(json!({
-            "name": "native_prog",
-            "version": "0.1.0",
-            "framework": "native",
-            "accounts": [{ "name": "Foo", "discriminator": disc.to_vec() }]
-        }))
+        // 4. Malformed known typed extension body -> Malformed with name, continues stream.
+        let mut bad_typed = tlv_entry(1, &[1, 2, 3]); // TransferFeeConfig expects 108 bytes
+        bad_typed.extend_from_slice(&tlv_entry(7, &[]));
+        let decoded = decode_mint(
+            TokenProgramVariant::SplToken2022,
+            &frame_tlv(&base_mint, ACCOUNT_TYPE_MINT, &bad_typed),
+        )
         .unwrap();
-        assert!(decode_anchor(&native_idl, pid, &disc).is_none());
+        assert!(decoded.is_partial());
+        let DecodedAccount::Mint {
+            supply, extensions, ..
+        } = decoded
+        else {
+            panic!("expected Mint");
+        };
+        assert_eq!(supply, 999);
+        assert_eq!(
+            extensions,
+            vec![
+                DecodedExtension::Malformed {
+                    name: Some("TransferFeeConfig".into()),
+                    reason: "invalid extension body".into(),
+                    raw_base64: STANDARD.encode([1, 2, 3]),
+                },
+                DecodedExtension::Other {
+                    name: "ImmutableOwner".into(),
+                    body_base64: String::new(),
+                },
+            ]
+        );
+    }
 
-        // Explicit discriminator + empty struct.
-        let idl = anchor_idl(json!([
+    #[test]
+    fn anchor_decode_enforces_program_identity_and_preserves_body_on_walk_failure() {
+        let disc: [u8; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
+        let accounts = json!([
             {
                 "name": "TokenLedger",
                 "discriminator": disc.to_vec(),
@@ -998,84 +1085,71 @@ mod tests {
                 "type": { "kind": "struct", "fields": [{ "name": "version", "type": "u64" }] }
             },
             {
-                "name": "Route",
-                "discriminator": [99, 88, 77, 66, 55, 44, 33, 22],
-                "type": {
-                    "kind": "struct",
-                    "fields": [
-                        { "name": "mint", "type": "pubkey" },
-                        { "name": "amount", "type": "u64" },
-                        { "name": "is_native", "type": "bool" }
-                    ]
-                }
-            },
-            {
                 "name": "BadlySized",
                 "discriminator": [1, 2, 3, 4, 5, 6, 7, 8],
                 "type": { "kind": "struct", "fields": [{ "name": "amount", "type": "u64" }] }
             }
-        ]));
+        ]);
 
+        // Unbound IDL or wrong program owner MUST be rejected even on matching discriminator.
+        let unbound = anchor_idl(None, accounts.clone());
+        assert!(decode_anchor(&unbound, JUPITER_PID, &disc).is_none());
+        let bound = anchor_idl(Some(JUPITER_PID), accounts);
+        assert!(decode_anchor(&bound, OTHER_PID, &disc).is_none());
+        assert!(matches!(
+            decode_account(OTHER_PID, 0, &disc, Some(&bound)),
+            DecodedAccount::Raw { owner, .. } if owner == OTHER_PID
+        ));
+
+        // Short data & non-Anchor framework rejected.
+        assert!(decode_anchor(&bound, JUPITER_PID, &[0u8; 7]).is_none());
+        let native = Idl::from_value(json!({
+            "address": JUPITER_PID,
+            "name": "native_prog",
+            "version": "0.1.0",
+            "framework": "native",
+            "accounts": [{ "name": "Foo", "discriminator": disc.to_vec() }]
+        }))
+        .unwrap();
+        assert!(decode_anchor(&native, JUPITER_PID, &disc).is_none());
+
+        // Matching owner + explicit discriminator.
+        let ledger = decode_anchor(&bound, JUPITER_PID, &disc).unwrap();
+        assert!(!ledger.is_partial());
         assert_eq!(
-            decode_anchor(&idl, pid, &disc),
-            Some(DecodedAccount::Anchor {
-                program_id: pid.into(),
+            ledger,
+            DecodedAccount::Anchor {
+                program_id: JUPITER_PID.into(),
                 type_name: "TokenLedger".into(),
                 discriminator_bytes_base64: STANDARD.encode(disc),
                 fields: Some(json!({})),
                 body_bytes_base64: String::new(),
-            })
+            }
         );
 
-        // Legacy derived discriminator.
+        // Derived Anchor discriminator.
         let mut reserve = crate::compute_account_discriminator("Reserve").to_vec();
         reserve.extend_from_slice(&7u64.to_le_bytes());
-        let DecodedAccount::Anchor {
-            type_name, fields, ..
-        } = decode_anchor(&idl, pid, &reserve).unwrap()
-        else {
-            panic!("expected Anchor");
-        };
-        assert_eq!(type_name, "Reserve");
-        assert_eq!(fields, Some(json!({ "version": 7 })));
+        assert!(matches!(
+            decode_anchor(&bound, JUPITER_PID, &reserve),
+            Some(DecodedAccount::Anchor { type_name, fields, .. })
+                if type_name == "Reserve" && fields == Some(json!({ "version": 7 }))
+        ));
 
-        // Struct with pubkey + u64 + bool.
-        let mint = [0x33u8; 32];
-        let mut route = vec![99, 88, 77, 66, 55, 44, 33, 22];
-        route.extend_from_slice(&mint);
-        route.extend_from_slice(&1_234_567u64.to_le_bytes());
-        route.push(1);
-        let DecodedAccount::Anchor { fields, .. } = decode_anchor(&idl, pid, &route).unwrap()
-        else {
-            panic!("expected Anchor");
-        };
+        // Walker failure preserves identification + raw body and reports partial.
+        let bad = [1, 2, 3, 4, 5, 6, 7, 8, 0xff, 0xff, 0xff];
+        let partial = decode_anchor(&bound, JUPITER_PID, &bad).unwrap();
+        assert!(partial.is_partial());
         assert_eq!(
-            fields,
-            Some(json!({
-                "mint": bs58::encode(mint).into_string(),
-                "amount": 1_234_567,
-                "is_native": true,
-            }))
+            partial,
+            DecodedAccount::Anchor {
+                program_id: JUPITER_PID.into(),
+                type_name: "BadlySized".into(),
+                discriminator_bytes_base64: STANDARD.encode(&bad[..8]),
+                fields: None,
+                body_bytes_base64: STANDARD.encode([0xff, 0xff, 0xff]),
+            }
         );
-
-        // Walker failure preserves identification + raw body.
-        let mut bad = vec![1, 2, 3, 4, 5, 6, 7, 8];
-        bad.extend_from_slice(&[0xff, 0xff, 0xff]);
-        let DecodedAccount::Anchor {
-            type_name,
-            fields,
-            body_bytes_base64,
-            ..
-        } = decode_anchor(&idl, pid, &bad).unwrap()
-        else {
-            panic!("expected Anchor");
-        };
-        assert_eq!(type_name, "BadlySized");
-        assert!(fields.is_none());
-        assert_eq!(body_bytes_base64, STANDARD.encode([0xff, 0xff, 0xff]));
-
-        // Unmatched discriminator returns None.
-        assert!(decode_anchor(&idl, pid, &[99u8; 50]).is_none());
     }
 
     #[test]
@@ -1093,13 +1167,14 @@ mod tests {
             })
         );
 
-        // Classic SPL token account omits empty `extensions` in JSON.
+        // Clean SPL accounts omit empty `extensions` and `partial: false` in JSON.
         let tok_json =
             serde_json::to_value(decode_account(TOKEN_PROGRAM_ID, 0, &[0u8; 165], None)).unwrap();
         assert_eq!(tok_json["kind"], "token_account");
         assert_eq!(tok_json["program"], "spl-token");
         assert_eq!(tok_json["state"], "uninitialized");
         assert!(tok_json.get("extensions").is_none());
+        assert!(tok_json.get("partial").is_none());
 
         let mint_json =
             serde_json::to_value(decode_account(TOKEN_2022_PROGRAM_ID, 0, &[0u8; 82], None))
@@ -1107,14 +1182,8 @@ mod tests {
         assert_eq!(mint_json["kind"], "mint");
         assert_eq!(mint_json["program"], "spl-token2022");
         assert!(mint_json.get("extensions").is_none());
+        assert!(mint_json.get("partial").is_none());
 
-        // Short token data -> Raw.
-        assert!(matches!(
-            decode_account(TOKEN_PROGRAM_ID, 0, &[0u8; 50], None),
-            DecodedAccount::Raw { .. }
-        ));
-
-        // BPF ProgramData JSON shape.
         let pd = craft_program_data(100, None, 0);
         let decoded_pd = decode_account(BPF_LOADER_UPGRADEABLE_PROGRAM_ID, 0, &pd, None);
         let pd_json = serde_json::to_value(&decoded_pd).unwrap();
@@ -1126,18 +1195,5 @@ mod tests {
             serde_json::from_value::<DecodedAccount>(pd_json).unwrap(),
             decoded_pd
         );
-
-        // Top-level dispatch with an Anchor IDL.
-        let pid = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-        let disc: [u8; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
-        let idl = anchor_idl(json!([{
-            "name": "Route",
-            "discriminator": disc.to_vec(),
-            "type": { "kind": "struct", "fields": [] }
-        }]));
-        assert!(matches!(
-            decode_account(pid, 0, &disc, Some(&idl)),
-            DecodedAccount::Anchor { type_name, .. } if type_name == "Route"
-        ));
     }
 }

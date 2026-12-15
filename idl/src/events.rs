@@ -12,12 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::{Framework, Idl, WalkError, walker::decode_args};
-
-/// `sha256("event:<name>")[0..8]` — Anchor event discriminator.
-pub fn compute_event_discriminator(name: &str) -> [u8; 8] {
-    crate::discriminator::namespaced("event", name)
-}
+use crate::WalkError;
+pub use crate::discriminator::compute_event_discriminator;
+use crate::discriminator::{PrefixMatch, match_longest_prefix};
+use crate::walker::decode_args;
 
 /// Decode a base64-encoded Anchor event payload and split its 8-byte
 /// discriminator from its Borsh body.
@@ -179,32 +177,23 @@ impl ProgramEventSchema {
             });
         }
 
-        let mut longest = 0usize;
-        let mut matched: Option<(&EventLayout, Vec<u8>)> = None;
-        for layout in &self.events {
-            let Some(prefix) = layout.effective_prefix() else {
-                continue;
+        let (layout, discriminator) =
+            match match_longest_prefix(&self.events, bytes, |layout| layout.effective_prefix()) {
+                PrefixMatch::Matched { item, prefix } => (item, prefix),
+                PrefixMatch::Ambiguous { len } => {
+                    return Err(EventDecodeError::AmbiguousPrefix { len });
+                }
+                PrefixMatch::None => {
+                    let disc_len = self
+                        .discriminator_len
+                        .unwrap_or(self.min_len)
+                        .max(1)
+                        .min(bytes.len());
+                    return Err(EventDecodeError::UnknownDiscriminator {
+                        prefix: bytes[..disc_len].to_vec(),
+                    });
+                }
             };
-            let n = prefix.len();
-            if n > 0 && n >= longest && bytes.starts_with(&prefix) {
-                matched = (n > longest).then(|| (layout, prefix.into_owned()));
-                longest = n;
-            }
-        }
-
-        let Some((layout, discriminator)) = matched else {
-            if longest > 0 {
-                return Err(EventDecodeError::AmbiguousPrefix { len: longest });
-            }
-            let disc_len = self
-                .discriminator_len
-                .unwrap_or(self.min_len)
-                .max(1)
-                .min(bytes.len());
-            return Err(EventDecodeError::UnknownDiscriminator {
-                prefix: bytes[..disc_len].to_vec(),
-            });
-        };
 
         let body = &bytes[discriminator.len()..];
         let mut event = DecodedEvent {
@@ -213,11 +202,11 @@ impl ProgramEventSchema {
             discriminator,
             fields: None,
             body_len: body.len(),
-            trailing_bytes: body.len(),
+            trailing_bytes: 0,
         };
         if let Some(fields) = &layout.fields {
             let (fields, remaining) =
-                decode_args(&self.codec(), fields, body).map_err(|source| {
+                decode_args(&self.types, false, fields, body).map_err(|source| {
                     EventDecodeError::Body {
                         event: layout.name.clone(),
                         body_len: body.len(),
@@ -234,21 +223,6 @@ impl ProgramEventSchema {
             event.trailing_bytes = remaining.len();
         }
         Ok(event)
-    }
-
-    fn codec(&self) -> Idl {
-        Idl {
-            address: Some(self.program_id.clone()),
-            name: String::new(),
-            version: String::new(),
-            spec: None,
-            description: None,
-            framework: Framework::Anchor,
-            types: self.types.clone(),
-            instructions: vec![],
-            accounts: vec![],
-            errors: vec![],
-        }
     }
 }
 

@@ -345,6 +345,27 @@ fn parse_disc(bytes: Vec<u8>) -> Result<[u8; 8], IdlError> {
         .map_err(|_| IdlError::BadDiscriminator { len: bytes.len() })
 }
 
+/// Extract the referenced type name from `{ "defined": "Foo" }` or
+/// `{ "defined": { "name": "Foo" } }`.
+pub(crate) fn defined_name(node: &Value) -> Option<&str> {
+    let def = node.get("defined")?;
+    def.as_str()
+        .or_else(|| def.get("name").and_then(Value::as_str))
+}
+
+/// Look up a named type definition in an IDL/schema `types[]` slice.
+pub(crate) fn lookup_type<'a>(types: &'a [Value], name: &str) -> Option<&'a Value> {
+    types.iter().find_map(|t| {
+        let t_name = t.get("name").and_then(Value::as_str)?;
+        if t_name == name {
+            // Modern Anchor nests under `t.type`; legacy IDLs sometimes flatten it.
+            t.get("type").or(Some(t))
+        } else {
+            None
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

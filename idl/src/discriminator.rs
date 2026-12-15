@@ -10,10 +10,13 @@
 //! manifest's `guard_discriminators` value matches a declared method); the
 //! runtime needs them via [`super::Idl`] lookups. Both shapes are exposed.
 
+use std::borrow::Cow;
+
 use sha2::{Digest, Sha256};
 
 const IX_NAMESPACE: &str = "global";
 const ACCOUNT_NAMESPACE: &str = "account";
+const EVENT_NAMESPACE: &str = "event";
 
 /// `sha256("global:<method>")[0..8]` — Anchor instruction discriminator.
 pub fn compute_ix_discriminator(method: &str) -> [u8; 8] {
@@ -35,6 +38,60 @@ pub(crate) fn compute_legacy_ix_discriminator(method: &str) -> [u8; 8] {
 /// `sha256("account:<TypeName>")[0..8]` — Anchor account discriminator.
 pub fn compute_account_discriminator(type_name: &str) -> [u8; 8] {
     namespaced(ACCOUNT_NAMESPACE, type_name)
+}
+
+/// `sha256("event:<EventName>")[0..8]` — Anchor event discriminator.
+pub fn compute_event_discriminator(name: &str) -> [u8; 8] {
+    namespaced(EVENT_NAMESPACE, name)
+}
+
+/// Result of longest-nonempty-prefix dispatch across candidate layouts.
+pub(crate) enum PrefixMatch<T> {
+    Matched { item: T, prefix: Vec<u8> },
+    Ambiguous { len: usize },
+    None,
+}
+
+/// Select the candidate with the longest nonempty prefix matching `data`.
+/// Ties never depend on input order and return [`PrefixMatch::Ambiguous`].
+pub(crate) fn match_longest_prefix<I, T, F>(
+    items: I,
+    data: &[u8],
+    mut prefix_of: F,
+) -> PrefixMatch<T>
+where
+    I: IntoIterator<Item = T>,
+    F: FnMut(&T) -> Option<Cow<'_, [u8]>>,
+{
+    let mut longest = 0usize;
+    let mut winner: Option<(T, Vec<u8>)> = None;
+    for item in items {
+        let matched_prefix = {
+            let Some(prefix) = prefix_of(&item) else {
+                continue;
+            };
+            let n = prefix.len();
+            if n == 0 || n < longest || !data.starts_with(&prefix) {
+                continue;
+            }
+            (n > longest).then(|| prefix.into_owned()).ok_or(n)
+        };
+        match matched_prefix {
+            Ok(prefix) => {
+                longest = prefix.len();
+                winner = Some((item, prefix));
+            }
+            Err(n) => {
+                longest = n;
+                winner = None;
+            }
+        }
+    }
+    match winner {
+        Some((item, prefix)) => PrefixMatch::Matched { item, prefix },
+        None if longest > 0 => PrefixMatch::Ambiguous { len: longest },
+        None => PrefixMatch::None,
+    }
 }
 
 fn snake_case(name: &str) -> String {

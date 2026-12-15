@@ -30,12 +30,12 @@
 
 ### Added
 
-- `aomi_idl::Decoder` decodes resolved Solana instructions with Anchor
-  and Shank IDLs, variable-length prefixes and explicit wrapper layouts.
-  Packages can opt in with `aomi-sdk` feature `svm-idl` and call
-  `svm::Instruction::decode`. Portable `ProgramSchema` layouts support
-  candidate replay, native tags and checked encoding against verified
-  deployments. `Message::wire_instructions` resolves the original body
+- `aomi_idl::ProgramSchema` unifies Solana instruction decoding and
+  round-trip-verified encoding across Anchor, Shank, Native, and prefix-based
+  layouts, including recursive `WrapperLayout` forwarding. Packages can opt in
+  with `aomi-sdk` feature `svm-idl` and call `svm::Instruction::decode`.
+  `aomi_idl::accounts` and `aomi_idl::events` add stateless account and binary
+  event decoding, and `Message::wire_instructions` resolves the original body
   with caller-supplied lookup tables.
 
 - EVM `[contracts]` checks accept lists such as `mode = [1, 2]`, tuple fields

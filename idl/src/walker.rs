@@ -50,6 +50,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::Idl;
+use crate::types::{defined_name, lookup_type};
 
 /// Failures while walking. Carry enough context for the agent to know
 /// which field tripped without dumping the entire byte stream into the
@@ -185,24 +186,24 @@ fn walk_account<'a>(
     //  1. inline: `{ "kind": "struct", "fields": [...] }`
     //  2. forward-ref: the type is empty / { "defined": ... } and the
     //     real struct lives in `idl.types[*]` under the same name.
-    let type_node = effective_type_node(idl, &entry.r#type, account_name);
+    let type_node = effective_type_node(&idl.types, &entry.r#type, account_name);
 
     let mut cursor = Cursor::new(body);
-    let value = walk(idl, &mut cursor, type_node)?;
+    let value = walk(&idl.types, &mut cursor, type_node)?;
     Ok((value, cursor))
 }
 
 /// Resolve `accounts[*].type` to the structural definition. When the
 /// account-level `type` is empty or just a `defined` ref, fall back to
-/// `idl.types[*]` whose `name` matches the account.
-fn effective_type_node<'a>(idl: &'a Idl, node: &'a Value, account_name: &str) -> &'a Value {
+/// `types[*]` whose `name` matches the account.
+fn effective_type_node<'a>(types: &'a [Value], node: &'a Value, account_name: &str) -> &'a Value {
     // If node is already a struct/enum/primitive, use it as-is.
     if node.get("kind").is_some() || node.is_string() {
         return node;
     }
     // `{ defined: "Name" }` or `{ defined: { name: "Name" } }` → resolve.
     if let Some(name) = defined_name(node)
-        && let Some(found) = lookup_type(idl, name)
+        && let Some(found) = lookup_type(types, name)
     {
         return found;
     }
@@ -210,35 +211,14 @@ fn effective_type_node<'a>(idl: &'a Idl, node: &'a Value, account_name: &str) ->
     // entry in `types[]` with `kind: struct`. Anchor sometimes emits the
     // account entry with the `type` left empty and the real struct in
     // `types[]`.
-    if let Some(found) = lookup_type(idl, account_name) {
+    if let Some(found) = lookup_type(types, account_name) {
         return found;
     }
     node
 }
 
-fn defined_name(node: &Value) -> Option<&str> {
-    let def = node.get("defined")?;
-    if let Some(s) = def.as_str() {
-        return Some(s);
-    }
-    def.get("name").and_then(|n| n.as_str())
-}
-
-fn lookup_type<'a>(idl: &'a Idl, name: &str) -> Option<&'a Value> {
-    idl.types.iter().find_map(|t| {
-        let t_name = t.get("name").and_then(|n| n.as_str())?;
-        if t_name == name {
-            // The actual structural definition lives at `t.type` for
-            // modern Anchor; legacy IDLs sometimes flatten it. Try both.
-            t.get("type").or(Some(t))
-        } else {
-            None
-        }
-    })
-}
-
 /// The core dispatch — match a `type_node` against the next bytes.
-fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+fn walk(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
     // A recursive defined type may refer to itself without consuming bytes.
     if cur.depth >= 64 {
         return Err(WalkError::Unsupported("IDL nesting exceeds 64".into()));
@@ -248,12 +228,12 @@ fn walk(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, Wal
     }
     cur.nodes_left -= 1;
     cur.depth += 1;
-    let result = walk_node(idl, cur, type_node);
+    let result = walk_node(types, cur, type_node);
     cur.depth -= 1;
     result
 }
 
-fn walk_node(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
+fn walk_node(types: &[Value], cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value, WalkError> {
     // String primitives: "u8", "bool", "string", "publicKey", ...
     if let Some(prim) = type_node.as_str() {
         return walk_primitive(cur, prim);
@@ -262,27 +242,26 @@ fn walk_node(idl: &Idl, cur: &mut Cursor<'_>, type_node: &Value) -> Result<Value
     // Container kinds.
     if let Some(kind) = type_node.get("kind").and_then(|k| k.as_str()) {
         return match kind {
-            "struct" => walk_struct(idl, cur, type_node),
-            "enum" => walk_enum(idl, cur, type_node),
+            "struct" => walk_struct(types, cur, type_node),
+            "enum" => walk_enum(types, cur, type_node),
             other => Err(WalkError::Unsupported(format!("kind={other}"))),
         };
     }
 
     // Composite type wrappers — exactly one key.
     if let Some(inner) = type_node.get("option") {
-        return walk_option(idl, cur, inner);
+        return walk_option(types, cur, inner);
     }
     if let Some(inner) = type_node.get("vec") {
-        return walk_vec(idl, cur, inner);
+        return walk_vec(types, cur, inner);
     }
     if let Some(arr) = type_node.get("array") {
-        return walk_array(idl, cur, arr);
+        return walk_array(types, cur, arr);
     }
-    if defined_name(type_node).is_some() {
-        let name = defined_name(type_node).unwrap();
+    if let Some(name) = defined_name(type_node) {
         let resolved =
-            lookup_type(idl, name).ok_or_else(|| WalkError::UnknownDefined(name.to_string()))?;
-        return walk(idl, cur, resolved);
+            lookup_type(types, name).ok_or_else(|| WalkError::UnknownDefined(name.to_string()))?;
+        return walk(types, cur, resolved);
     }
 
     Err(WalkError::BadTypeNode(type_node.to_string()))
@@ -365,25 +344,26 @@ fn walk_primitive(cur: &mut Cursor<'_>, prim: &str) -> Result<Value, WalkError> 
     }
 }
 
-fn walk_struct(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
+fn walk_struct(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
     let fields = node
         .get("fields")
         .and_then(|f| f.as_array())
         .ok_or_else(|| WalkError::BadTypeNode("struct missing fields[]".to_string()))?;
 
-    walk_fields(idl, cur, fields)
+    walk_fields(types, cur, fields)
 }
 
-/// A wrapper's declared fields precede the inner instruction bytes.
+/// Decode declared instruction/event fields and return any unconsumed tail bytes.
 pub(crate) fn decode_args<'a>(
-    idl: &Idl,
+    types: &[Value],
+    native: bool,
     args: &[Value],
     body: &'a [u8],
 ) -> Result<(Value, &'a [u8]), WalkError> {
     let mut cur = Cursor::new(body);
     // Arrays of zero-sized structs can expand without consuming input.
     cur.nodes_left = 65_536;
-    cur.native = idl.framework == crate::Framework::Native;
+    cur.native = native;
     if cur.native
         && args
             .iter()
@@ -391,11 +371,15 @@ pub(crate) fn decode_args<'a>(
     {
         return Err(WalkError::Unsupported("native composite argument".into()));
     }
-    let value = walk_fields(idl, &mut cur, args)?;
+    let value = walk_fields(types, &mut cur, args)?;
     Ok((value, &body[cur.offset..]))
 }
 
-fn walk_fields(idl: &Idl, cur: &mut Cursor<'_>, fields: &[Value]) -> Result<Value, WalkError> {
+fn walk_fields(
+    types: &[Value],
+    cur: &mut Cursor<'_>,
+    fields: &[Value],
+) -> Result<Value, WalkError> {
     let mut out = Map::with_capacity(fields.len());
     for field in fields {
         let name = field
@@ -405,13 +389,13 @@ fn walk_fields(idl: &Idl, cur: &mut Cursor<'_>, fields: &[Value]) -> Result<Valu
         let ty = field
             .get("type")
             .ok_or_else(|| WalkError::BadTypeNode(format!("field `{name}` missing type")))?;
-        let value = walk(idl, cur, ty)?;
+        let value = walk(types, cur, ty)?;
         out.insert(name.to_string(), value);
     }
     Ok(Value::Object(out))
 }
 
-fn walk_enum(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
+fn walk_enum(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Value, WalkError> {
     let variants = node
         .get("variants")
         .and_then(|v| v.as_array())
@@ -444,7 +428,7 @@ fn walk_enum(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, Wal
                     "enum variant `{name}` field `{f_name}` missing type"
                 ))
             })?;
-            payload.insert(f_name.to_string(), walk(idl, cur, ty)?);
+            payload.insert(f_name.to_string(), walk(types, cur, ty)?);
         }
         let mut out = Map::with_capacity(2);
         out.insert("variant".to_string(), Value::String(name.to_string()));
@@ -454,23 +438,23 @@ fn walk_enum(idl: &Idl, cur: &mut Cursor<'_>, node: &Value) -> Result<Value, Wal
     Ok(Value::String(name.to_string()))
 }
 
-fn walk_option(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
+fn walk_option(types: &[Value], cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
     cur.sized_by_data = true;
     let tag = cur.take_u8("Option tag")?;
     match tag {
         0 => Ok(Value::Null),
-        1 => walk(idl, cur, inner),
+        1 => walk(types, cur, inner),
         got => Err(WalkError::BadOptionTag { got }),
     }
 }
 
-fn walk_vec(idl: &Idl, cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
+fn walk_vec(types: &[Value], cur: &mut Cursor<'_>, inner: &Value) -> Result<Value, WalkError> {
     cur.sized_by_data = true;
     let n = cur.take_u32_le("Vec len")? as usize;
-    walk_items(idl, cur, inner, n, "Vec items")
+    walk_items(types, cur, inner, n, "Vec items")
 }
 
-fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, WalkError> {
+fn walk_array(types: &[Value], cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, WalkError> {
     // Anchor IDL form: `{ "array": [<inner_type>, <N>] }`
     let pair = arr
         .as_array()
@@ -486,11 +470,11 @@ fn walk_array(idl: &Idl, cur: &mut Cursor<'_>, arr: &Value) -> Result<Value, Wal
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| WalkError::BadTypeNode("invalid array length".into()))?;
-    walk_items(idl, cur, inner, n, "array items")
+    walk_items(types, cur, inner, n, "array items")
 }
 
 fn walk_items(
-    idl: &Idl,
+    types: &[Value],
     cur: &mut Cursor<'_>,
     inner: &Value,
     n: usize,
@@ -508,7 +492,7 @@ fn walk_items(
     }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        out.push(walk(idl, cur, inner)?);
+        out.push(walk(types, cur, inner)?);
     }
     Ok(Value::Array(out))
 }

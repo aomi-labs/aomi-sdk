@@ -610,34 +610,18 @@ pub struct Instruction {
 
 #[cfg(feature = "svm-idl")]
 impl Instruction {
-    /// Decode this resolved instruction without fetching any accounts.
-    pub fn decode(&self, decoder: &idl::Decoder<'_>) -> idl::DecodedInstruction {
-        decoder.decode_instruction(
-            &self.program_id.to_string(),
-            &self.idl_accounts(),
-            &self.data,
-        )
-    }
-
-    /// Apply portable schemas without fetching any accounts.
-    pub fn decode_schema(&self, schemas: &[idl::ProgramSchema]) -> idl::SchemaDecode {
-        idl::decode_instruction(
-            schemas,
-            &self.program_id.to_string(),
-            &self.idl_accounts(),
-            &self.data,
-        )
-    }
-
-    fn idl_accounts(&self) -> Vec<idl::AccountMeta> {
-        self.accounts
+    /// Decode this resolved instruction against `schemas` without fetching any accounts.
+    pub fn decode(&self, schemas: &[idl::ProgramSchema]) -> idl::DecodedInstruction {
+        let accounts: Vec<_> = self
+            .accounts
             .iter()
             .map(|a| idl::AccountMeta {
                 pubkey: a.pubkey.to_string(),
                 is_signer: a.is_signer,
                 is_writable: a.is_writable,
             })
-            .collect()
+            .collect();
+        idl::decode_instruction(schemas, &self.program_id.to_string(), &accounts, &self.data)
     }
 }
 
@@ -791,18 +775,15 @@ mod tests {
             }]
         }))
         .unwrap();
-        let decoder = idl::Decoder {
-            idls: &[system],
-            wrappers: &[],
-        };
+        let schema = idl::ProgramSchema::from_idl(&system).unwrap();
         for wire in [LEGACY_TX, V1_MINIMAL_TX] {
             let tx = Transaction::from_base64(wire).unwrap();
             let instructions = tx.message.instructions(&[]).unwrap();
-            let schema = idl::ProgramSchema::from_idl(&decoder.idls[0]).unwrap();
-            let decoded = instructions.last().unwrap().decode_schema(&[schema]);
-            assert_eq!(decoded.status, idl::SchemaStatus::Decoded);
-            let ix = instructions.last().unwrap().decode(&decoder);
-            assert_eq!(decoded.args, ix.args);
+            let ix = instructions
+                .last()
+                .unwrap()
+                .decode(std::slice::from_ref(&schema));
+            assert_eq!(ix.status, idl::DecodeStatus::Decoded);
             assert_eq!(ix.args, Some(json!({"lamports": 5000})));
             assert_eq!(ix.accounts[0].meta.pubkey, PAYER);
             assert!(ix.accounts[0].meta.is_signer && ix.accounts[0].meta.is_writable);

@@ -747,29 +747,34 @@ impl Descriptor {
         let d = self.contracts.get(label)?;
         let program = d.address.get("solana")?;
         // A descriptor retains only the package's declared writes.
-        let instructions: Vec<_> = d
+        let instructions = d
             .writes
             .iter()
             .filter_map(|write| {
                 let prefix = hex::decode(write.selector.strip_prefix("0x")?).ok()?;
-                Some(serde_json::json!({
-                    "name": write.name, "discriminator": prefix, "args": write.args,
-                }))
+                Some(aomi_idl::InstructionSchema {
+                    name: write.name.clone(),
+                    prefix,
+                    args: Some(write.args.clone()),
+                    accounts: Some(Vec::new()),
+                    remaining: Some(true),
+                    data_len: None,
+                    wrapper: None,
+                })
             })
             .collect();
-        let idl = Idl::from_value(serde_json::json!({
-            "address": program, "name": label, "version": "0",
-            "instructions": instructions, "types": d.types,
-        }))
-        .ok()?;
-        let decoder = aomi_idl::Decoder {
-            idls: &[idl],
-            wrappers: &[],
+        let schema = aomi_idl::ProgramSchema {
+            program_id: program.clone(),
+            format: aomi_idl::SchemaFormat::Anchor,
+            types: d.types.clone(),
+            instructions,
         };
-        let ix = decoder.decode_instruction(program, &[], data);
+        let ix = schema.decode_instruction(&[], data);
         let name = ix.name?;
         let write = d.writes.iter().find(|write| write.name == name)?;
-        let decoded = ix.args;
+        let decoded = (ix.status == aomi_idl::DecodeStatus::Decoded)
+            .then_some(ix.args)
+            .flatten();
         let args: Vec<_> = decoded
             .iter()
             .flat_map(Value::as_object)
@@ -1319,17 +1324,17 @@ impl Interface {
                 let discriminator = idl
                     .instruction_discriminator(name)
                     .ok_or_else(|| format!("instruction {name} has no discriminator"))?;
-                let accounts =
-                    instruction
-                        .account_roles()
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, role)| Slot {
-                            name: role.name,
-                            at: Position::Account(i),
-                            path: Vec::new(),
-                            kind: Kind::Account,
-                        });
+                let accounts = instruction
+                    .account_roles()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, role)| Slot {
+                        name: role.name,
+                        at: Position::Account(i),
+                        path: Vec::new(),
+                        kind: Kind::Account,
+                    });
                 let args = instruction.args.as_array().into_iter().flatten();
                 let args = args.enumerate().map(|(i, arg)| Slot {
                     name: arg["name"].as_str().unwrap_or_default().to_owned(),

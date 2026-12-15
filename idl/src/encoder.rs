@@ -33,6 +33,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::Idl;
+use crate::types::{defined_name, lookup_type};
 
 /// Failures while encoding. Each carries the field path so the agent can
 /// fix the offending arg without guessing.
@@ -117,6 +118,19 @@ pub fn encode_instruction(
         }
     };
     let native = matches!(idl.framework, crate::Framework::Native);
+    encode_args(&idl.types, native, arg_defs, args, &mut out)?;
+    Ok(out)
+}
+
+/// Shared instruction argument encoder used by both [`encode_instruction`] and
+/// [`crate::ProgramSchema::encode_instruction`].
+pub(crate) fn encode_args(
+    types: &[Value],
+    native: bool,
+    arg_defs: &[Value],
+    args: &Value,
+    out: &mut Vec<u8>,
+) -> Result<(), EncodeError> {
     for def in arg_defs {
         let name = def
             .get("name")
@@ -129,12 +143,12 @@ pub fn encode_instruction(
             .get(name)
             .ok_or_else(|| EncodeError::MissingField(name.to_string()))?;
         if native {
-            encode_value_native(&mut out, ty, value, name)?;
+            encode_value_native(out, ty, value, name)?;
         } else {
-            encode_value(idl, &mut out, ty, value, name)?;
+            encode_value_with(types, out, ty, value, name)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Bincode arg encoding for `native`-framework instructions.
@@ -190,6 +204,16 @@ pub fn encode_value(
     value: &Value,
     field: &str,
 ) -> Result<(), EncodeError> {
+    encode_value_with(&idl.types, out, type_node, value, field)
+}
+
+fn encode_value_with(
+    types: &[Value],
+    out: &mut Vec<u8>,
+    type_node: &Value,
+    value: &Value,
+    field: &str,
+) -> Result<(), EncodeError> {
     // String primitives: "u8", "bool", "string", "pubkey", ...
     if let Some(prim) = type_node.as_str() {
         return encode_primitive(out, prim, value, field);
@@ -198,26 +222,26 @@ pub fn encode_value(
     // Container kinds.
     if let Some(kind) = type_node.get("kind").and_then(|k| k.as_str()) {
         return match kind {
-            "struct" => encode_struct(idl, out, type_node, value, field),
-            "enum" => encode_enum(idl, out, type_node, value, field),
+            "struct" => encode_struct(types, out, type_node, value, field),
+            "enum" => encode_enum(types, out, type_node, value, field),
             other => Err(EncodeError::Unsupported(format!("kind={other}"))),
         };
     }
 
     // Composite wrappers — exactly one key.
     if let Some(inner) = type_node.get("option") {
-        return encode_option(idl, out, inner, value, field);
+        return encode_option(types, out, inner, value, field);
     }
     if let Some(inner) = type_node.get("vec") {
-        return encode_vec(idl, out, inner, value, field);
+        return encode_vec(types, out, inner, value, field);
     }
     if let Some(arr) = type_node.get("array") {
-        return encode_array(idl, out, arr, value, field);
+        return encode_array(types, out, arr, value, field);
     }
     if let Some(name) = defined_name(type_node) {
-        let resolved =
-            lookup_type(idl, name).ok_or_else(|| EncodeError::UnknownDefined(name.to_string()))?;
-        return encode_value(idl, out, resolved, value, field);
+        let resolved = lookup_type(types, name)
+            .ok_or_else(|| EncodeError::UnknownDefined(name.to_string()))?;
+        return encode_value_with(types, out, resolved, value, field);
     }
 
     Err(EncodeError::BadTypeNode(type_node.to_string()))
@@ -366,7 +390,7 @@ fn int(
 }
 
 fn encode_struct(
-    idl: &Idl,
+    types: &[Value],
     out: &mut Vec<u8>,
     node: &Value,
     value: &Value,
@@ -392,13 +416,13 @@ fn encode_struct(
         let f_val = obj
             .get(f_name)
             .ok_or_else(|| EncodeError::MissingField(path.clone()))?;
-        encode_value(idl, out, f_ty, f_val, &path)?;
+        encode_value_with(types, out, f_ty, f_val, &path)?;
     }
     Ok(())
 }
 
 fn encode_enum(
-    idl: &Idl,
+    types: &[Value],
     out: &mut Vec<u8>,
     node: &Value,
     value: &Value,
@@ -465,14 +489,14 @@ fn encode_enum(
             let f_val = payload
                 .get(f_name)
                 .ok_or_else(|| EncodeError::MissingField(path.clone()))?;
-            encode_value(idl, out, f_ty, f_val, &path)?;
+            encode_value_with(types, out, f_ty, f_val, &path)?;
         }
     }
     Ok(())
 }
 
 fn encode_option(
-    idl: &Idl,
+    types: &[Value],
     out: &mut Vec<u8>,
     inner: &Value,
     value: &Value,
@@ -482,13 +506,13 @@ fn encode_option(
         out.push(0);
     } else {
         out.push(1);
-        encode_value(idl, out, inner, value, field)?;
+        encode_value_with(types, out, inner, value, field)?;
     }
     Ok(())
 }
 
 fn encode_vec(
-    idl: &Idl,
+    types: &[Value],
     out: &mut Vec<u8>,
     inner: &Value,
     value: &Value,
@@ -500,13 +524,13 @@ fn encode_vec(
     })?;
     out.extend_from_slice(&(arr.len() as u32).to_le_bytes());
     for (i, item) in arr.iter().enumerate() {
-        encode_value(idl, out, inner, item, &format!("{field}[{i}]"))?;
+        encode_value_with(types, out, inner, item, &format!("{field}[{i}]"))?;
     }
     Ok(())
 }
 
 fn encode_array(
-    idl: &Idl,
+    types: &[Value],
     out: &mut Vec<u8>,
     arr_node: &Value,
     value: &Value,
@@ -539,30 +563,9 @@ fn encode_array(
     }
     // Fixed arrays carry NO length prefix (Borsh).
     for (i, item) in arr.iter().enumerate() {
-        encode_value(idl, out, inner, item, &format!("{field}[{i}]"))?;
+        encode_value_with(types, out, inner, item, &format!("{field}[{i}]"))?;
     }
     Ok(())
-}
-
-// --- small helpers mirrored from the walker (kept private to each side) ---
-
-fn defined_name(node: &Value) -> Option<&str> {
-    let def = node.get("defined")?;
-    if let Some(s) = def.as_str() {
-        return Some(s);
-    }
-    def.get("name").and_then(|n| n.as_str())
-}
-
-fn lookup_type<'a>(idl: &'a Idl, name: &str) -> Option<&'a Value> {
-    idl.types.iter().find_map(|t| {
-        let t_name = t.get("name").and_then(|n| n.as_str())?;
-        if t_name == name {
-            t.get("type").or(Some(t))
-        } else {
-            None
-        }
-    })
 }
 
 #[cfg(test)]
