@@ -118,6 +118,8 @@ pub fn encode_instruction(
         }
     };
     let native = matches!(idl.framework, crate::Framework::Native);
+    crate::schema::validate_fields(&idl.types, native, arg_defs)
+        .map_err(|e| EncodeError::Unsupported(e.to_string()))?;
     encode_args(&idl.types, native, arg_defs, args, &mut out)?;
     Ok(out)
 }
@@ -204,6 +206,9 @@ pub fn encode_value(
     value: &Value,
     field: &str,
 ) -> Result<(), EncodeError> {
+    let decl = serde_json::json!({"name": "value", "type": type_node});
+    crate::schema::validate_fields(&idl.types, false, &[decl])
+        .map_err(|e| EncodeError::Unsupported(e.to_string()))?;
     encode_value_with(&idl.types, out, type_node, value, field)
 }
 
@@ -245,6 +250,10 @@ fn encode_value_with(
     }
 
     Err(EncodeError::BadTypeNode(type_node.to_string()))
+}
+
+fn length(n: usize) -> Result<u32, EncodeError> {
+    u32::try_from(n).map_err(|_| EncodeError::Unsupported("length exceeds u32".into()))
 }
 
 fn encode_primitive(
@@ -289,7 +298,7 @@ fn encode_primitive(
         "string" => {
             let s = value.as_str().ok_or_else(|| mismatch("string"))?;
             let bytes = s.as_bytes();
-            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&length(bytes.len())?.to_le_bytes());
             out.extend_from_slice(bytes);
         }
         "bytes" => {
@@ -302,7 +311,7 @@ fn encode_primitive(
                     field: field.to_string(),
                     err: err.to_string(),
                 })?;
-            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&length(bytes.len())?.to_le_bytes());
             out.extend_from_slice(&bytes);
         }
         "pubkey" | "publicKey" => {
@@ -522,7 +531,7 @@ fn encode_vec(
         field: field.to_string(),
         expected: "array (vec)".to_string(),
     })?;
-    out.extend_from_slice(&(arr.len() as u32).to_le_bytes());
+    out.extend_from_slice(&length(arr.len())?.to_le_bytes());
     for (i, item) in arr.iter().enumerate() {
         encode_value_with(types, out, inner, item, &format!("{field}[{i}]"))?;
     }
@@ -548,8 +557,8 @@ fn encode_array(
     let inner = &pair[0];
     let n = pair[1]
         .as_u64()
-        .ok_or_else(|| EncodeError::BadTypeNode("array length not a number".to_string()))?
-        as usize;
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| EncodeError::BadTypeNode("invalid array length".into()))?;
     let arr = value.as_array().ok_or_else(|| EncodeError::TypeMismatch {
         field: field.to_string(),
         expected: format!("array of {n} (fixed)"),

@@ -770,7 +770,7 @@ mod tests {
             "name": "system", "version": "1", "address": "11111111111111111111111111111111",
             "framework": "native", "instructions": [{
                 "name": "transfer", "native_discriminator": [2,0,0,0],
-                "accounts": [{"name": "from"}, {"name": "to"}],
+                "accounts": [{"name": "from", "signer": true, "writable": true}, {"name": "to", "signer": false, "writable": true}],
                 "args": [{"name": "lamports", "type": "u64"}]
             }]
         }))

@@ -318,6 +318,9 @@ impl IdlInstruction {
     }
 
     fn from_wire(w: IdlInstructionWire) -> Result<Self, IdlError> {
+        if w.native_discriminator.as_ref().is_some_and(Vec::is_empty) {
+            return Err(IdlError::BadDiscriminator { len: 0 });
+        }
         Ok(IdlInstruction {
             name: w.name,
             discriminator: match w.discriminator {
@@ -360,7 +363,10 @@ pub(crate) fn defined_name(node: &Value) -> Option<&str> {
 pub(crate) fn lookup_type<'a>(types: &'a [Value], name: &str) -> Option<&'a Value> {
     types.iter().find_map(|t| {
         let t_name = t.get("name").and_then(Value::as_str)?;
-        if t_name == name {
+        if t_name == name
+            && !t.get("serialization").is_some_and(|s| s != "borsh")
+            && t["repr"]["kind"] != "c"
+        {
             // Modern Anchor nests under `t.type`; legacy IDLs sometimes flatten it.
             t.get("type").or(Some(t))
         } else {

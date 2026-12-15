@@ -103,7 +103,7 @@ impl<'a> Cursor<'a> {
             sized_by_data: false,
             depth: 0,
             native: false,
-            nodes_left: 65_536,
+            nodes_left: 65_536usize.saturating_add(buf.len().min(1 << 20)),
         }
     }
 
@@ -360,6 +360,8 @@ pub(crate) fn decode_args<'a>(
     args: &[Value],
     body: &'a [u8],
 ) -> Result<(Value, &'a [u8]), WalkError> {
+    crate::schema::validate_fields(types, native, args)
+        .map_err(|e| WalkError::BadTypeNode(e.to_string()))?;
     let mut cur = Cursor::new(body);
     cur.native = native;
     if cur.native
@@ -399,6 +401,10 @@ fn walk_enum(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Valu
         .and_then(|v| v.as_array())
         .ok_or_else(|| WalkError::BadTypeNode("enum missing variants[]".to_string()))?;
 
+    // A smaller variant may leave allocation slack in a stored account.
+    cur.sized_by_data |= variants
+        .iter()
+        .any(|v| v["fields"].as_array().is_some_and(|f| !f.is_empty()));
     // Borsh enum discriminator is a single byte for ≤256 variants.
     // Anchor enums up to that size — defensive: error rather than guess.
     let idx = cur.take_u8("enum tag")? as u32;
@@ -489,13 +495,16 @@ fn walk_items(
 ) -> Result<Value, WalkError> {
     // Empty structs consume no bytes. Bound expansion by nodes, and only
     // reserve space for elements supported by the remaining input.
-    if n > cur.nodes_left {
+    if inner.is_string() && n > cur.remaining() {
         return Err(WalkError::EndOfBuffer {
             what,
             offset: cur.offset,
             need: n,
             have: cur.remaining(),
         });
+    }
+    if n > cur.nodes_left {
+        return Err(WalkError::Unsupported("IDL expansion limit".into()));
     }
     let mut out = Vec::with_capacity(n.min(cur.remaining()).min(256));
     for _ in 0..n {
@@ -784,6 +793,11 @@ mod tests {
         // Tag = 0 → the C-style `Plain` sibling still decodes as a bare string.
         let value = decode_account_fields(&idl, "Holder", &[0u8]).unwrap();
         assert_eq!(value["state"], "Plain");
+        assert_eq!(
+            decode_stored_account(&idl, "Holder", &[0, 7]).unwrap(),
+            value
+        );
+        assert!(decode_account_fields(&idl, "Holder", &[0, 7]).is_err());
     }
 
     #[test]

@@ -401,3 +401,43 @@ fn nested_option_does_not_collapse_some_none_to_none() {
         );
     }
 }
+
+#[test]
+fn legacy_encoders_reject_empty_tags_cycles_and_oversized_arrays() {
+    assert!(
+        Idl::from_value(
+            json!({"name":"n","version":"1","framework":"native","instructions":[
+                {"name":"go","native_discriminator":[],"discriminator":[1]}
+            ]})
+        )
+        .is_err()
+    );
+    let idl = Idl::from_value(json!({"name":"demo","version":"1","types":[
+        {"name":"Loop","type":{"defined":"Loop"}},
+        {"name":"Padded","serialization":"bytemuck","type":{"kind":"struct","fields":[]}}
+    ], "instructions":[{"name":"go","args":[{"name":"x","type":{"defined":"Loop"}}]}]}))
+    .unwrap();
+    assert!(aomi_idl::encode_instruction(&idl, "go", &json!({"x":{}})).is_err());
+    for ty in [
+        json!({"defined":"Loop"}),
+        json!({"defined":"Padded"}),
+        json!({"array":["u8",4294967296u64]}),
+    ] {
+        assert!(aomi_idl::encode_value(&idl, &mut vec![], &ty, &json!([]), "x").is_err());
+    }
+}
+
+#[test]
+fn only_anchor_defaults_missing_privileges_to_false() {
+    for framework in ["native", "shank", "anchor"] {
+        let idl = Idl::from_value(json!({"name":"n","version":"1","address":"p","framework":framework,
+            "instructions":[{"name":"go","discriminator":[1],"args":[],"accounts":[{"name":"payer"}]}]})).unwrap();
+        let s = ProgramSchema::from_idl(&idl).unwrap();
+        let expected = if framework == "anchor" {
+            Decoded
+        } else {
+            Partial
+        };
+        assert_eq!(s.decode_instruction(&[acct()], &[1]).status, expected);
+    }
+}

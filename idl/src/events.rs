@@ -220,6 +220,13 @@ mod tests {
             &[1],
         ]
         .concat();
+        let mut duplicate = schema.clone();
+        let fields = duplicate.events[0].fields.as_mut().unwrap();
+        fields[1]["name"] = json!("maker");
+        assert!(matches!(
+            duplicate.decode_bytes(&raw),
+            Err(EventDecodeError::Body { .. })
+        ));
         let d = schema
             .decode_line(EventSource::ProgramData, &STANDARD.encode(&raw))
             .unwrap()

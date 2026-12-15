@@ -149,17 +149,18 @@ fn flatten_account_roles(value: &Value, roles: &mut Vec<AccountRole>) -> Result<
             |modern: &str, legacy: &str| match entry.get(modern).or_else(|| entry.get(legacy)) {
                 Some(v) => v
                     .as_bool()
+                    .map(Some)
                     .ok_or_else(|| SchemaError::InvalidSchema(format!("invalid `{modern}` flag"))),
-                None => Ok(false),
+                None => Ok(None),
             };
         let name = entry["name"]
             .as_str()
             .ok_or_else(|| SchemaError::InvalidSchema("missing account name".into()))?;
         roles.push(AccountRole {
             name: name.into(),
-            signer: Some(flag("signer", "isSigner")?),
-            writable: Some(flag("writable", "isMut")?),
-            optional: flag("optional", "isOptional")?,
+            signer: flag("signer", "isSigner")?,
+            writable: flag("writable", "isMut")?,
+            optional: flag("optional", "isOptional")?.unwrap_or(false),
         });
     }
     Ok(())
@@ -190,9 +191,18 @@ impl ProgramSchema {
             .instructions
             .iter()
             .map(|ix| {
-                let accounts = (!ix.accounts.is_null())
+                let mut accounts = (!ix.accounts.is_null())
                     .then(|| ix.account_roles())
                     .transpose()?;
+                // Modern Anchor omits false privileges. Other formats must declare them.
+                if idl.framework == Framework::Anchor
+                    && let Some(roles) = &mut accounts
+                {
+                    for role in roles {
+                        role.signer.get_or_insert(false);
+                        role.writable.get_or_insert(false);
+                    }
+                }
                 let args: Option<Vec<Value>> = serde_json::from_value(ix.args.clone())
                     .map_err(|e| SchemaError::InvalidSchema(e.to_string()))?;
                 Ok(InstructionSchema {
@@ -227,6 +237,9 @@ impl ProgramSchema {
     }
 
     /// Encode one non-wrapper instruction and verify structural exactness via replay.
+    /// Use the decoder's canonical JSON (e.g. decimal strings for 128-bit integers).
+    /// Privileges are minimum requirements because callers can pass compiled message
+    /// accounts whose signer and writable bits are shared across instructions.
     pub fn encode_instruction(
         &self,
         name: &str,
@@ -255,9 +268,14 @@ impl ProgramSchema {
             || replay.name.as_deref() != Some(name)
             || replay.args.as_ref() != Some(args)
         {
-            return Err(SchemaError::ReplayMismatch {
-                reasons: replay.reasons,
-            });
+            let mut reasons = replay.reasons;
+            if replay.name.as_deref() != Some(name) {
+                reasons.push("instruction name changed on replay".into());
+            }
+            if replay.args.as_ref() != Some(args) {
+                reasons.push("arguments differ from canonical decoded values".into());
+            }
+            return Err(SchemaError::ReplayMismatch { reasons });
         }
         Ok(bytes)
     }
@@ -298,10 +316,11 @@ impl DecodedInstruction {
                 }
                 continue;
             };
-            actual.role = Some(role.clone());
             if anchor && role.optional && actual.meta.pubkey == self.program_id {
+                // Anchor's absence marker occupies a slot but supplies no account.
                 continue;
             }
+            actual.role = Some(role.clone());
             if role.signer == Some(true) && !actual.meta.is_signer {
                 self.reasons.push(format!("missing signer at {i}"));
             }
@@ -375,12 +394,8 @@ fn decode(
     };
 
     let native = schema.format == SchemaFormat::Native;
-    let decoded = validate_fields(&schema.types, native, fields)
-        .map_err(|e| e.to_string())
-        .and_then(|()| {
-            decode_args(&schema.types, native, fields, &data[prefix_len..])
-                .map_err(|e| e.to_string())
-        });
+    let decoded =
+        decode_args(&schema.types, native, fields, &data[prefix_len..]).map_err(|e| e.to_string());
 
     match decoded {
         Err(reason) => out.reasons.push(reason),
@@ -420,7 +435,11 @@ fn decode(
 
 /// Validate all reachable type declarations (including unvisited `None`/empty branches)
 /// and bound cyclic or exponential `defined` type expansion.
-fn validate_fields(types: &[Value], native: bool, fields: &[Value]) -> Result<(), SchemaError> {
+pub(crate) fn validate_fields(
+    types: &[Value],
+    native: bool,
+    fields: &[Value],
+) -> Result<(), SchemaError> {
     fn named(
         entries: &[Value],
         variants: bool,
@@ -532,6 +551,12 @@ fn validate_fields(types: &[Value], native: bool, fields: &[Value]) -> Result<()
                 .ok_or_else(|| SchemaError::InvalidLayout(format!("unknown type {name}")))?;
             if m.next().is_some() {
                 return Err(SchemaError::InvalidLayout(format!("duplicate type {name}")));
+            }
+            if def.get("serialization").is_some_and(|s| s != "borsh") || def["repr"]["kind"] == "c"
+            {
+                return Err(SchemaError::InvalidLayout(format!(
+                    "unsupported serialization for {name}"
+                )));
             }
             return check(def.get("type").unwrap_or(def), types, native, d, budget);
         }

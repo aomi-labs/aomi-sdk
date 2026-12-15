@@ -157,6 +157,9 @@ pub struct Deployment {
     /// Solana: the IDL's type definitions, which write args may name. For
     /// the review only, so `descriptor.json` leaves them out.
     pub types: Vec<Value>,
+    /// Native writes use bincode framing. Older descriptors default to Borsh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_format: Option<aomi_idl::SchemaFormat>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -765,7 +768,9 @@ impl Descriptor {
             .collect();
         let schema = aomi_idl::ProgramSchema {
             program_id: program.clone(),
-            format: aomi_idl::SchemaFormat::Anchor,
+            format: d
+                .instruction_format
+                .unwrap_or(aomi_idl::SchemaFormat::Anchor),
             types: d.types.clone(),
             instructions,
         };
@@ -1112,6 +1117,12 @@ impl Deployment {
             reads: reads.iter().map(|f| f.signature()).collect(),
             read_args: reads.iter().map(|f| args(&f.inputs)).collect(),
             writes,
+            instruction_format: match &interface {
+                Some(Interface::Idl(idl)) if idl.framework == aomi_idl::Framework::Native => {
+                    Some(aomi_idl::SchemaFormat::Native)
+                }
+                _ => None,
+            },
             types: match &interface {
                 Some(Interface::Idl(idl)) => idl.types.clone(),
                 _ => Vec::new(),
@@ -1553,6 +1564,30 @@ mod tests {
         fn verifies_ix(&self, id: &str, program: &str, data: &[u8]) -> bool {
             EvaluatorIds.verifies_ix(id, program, data)
         }
+    }
+
+    #[test]
+    fn native_review_uses_bincode_string_lengths() {
+        let contract: Contract = toml::from_str(
+            r#"
+            address = { solana = "11111111111111111111111111111111" }
+            write = ["seed"]
+        "#,
+        )
+        .unwrap();
+        let idl = serde_json::json!({"name":"demo","version":"1","framework":"native",
+            "instructions":[{"name":"seed","native_discriminator":[1],"args":[{"name":"value","type":"string"}],"accounts":[]}]});
+        let descriptor = Descriptor::compile(
+            &[("demo".into(), contract)].into(),
+            &["solana".into()],
+            &[("idl/demo.json".into(), serde_json::to_vec(&idl).unwrap())].into(),
+        )
+        .unwrap();
+        let data = [&[1u8][..], &3u64.to_le_bytes(), b"abc"].concat();
+        let review = descriptor
+            .review_ix("local/example", "demo", &[], &data, "payer", &|_| None)
+            .unwrap();
+        assert!(review.contains("abc"), "{review}");
     }
 
     #[test]
