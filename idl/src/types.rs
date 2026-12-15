@@ -359,6 +359,11 @@ pub(crate) fn defined_name(node: &Value) -> Option<&str> {
         .or_else(|| def.get("name").and_then(Value::as_str))
 }
 
+/// Anchor tuple variants list type nodes directly instead of named fields.
+pub(crate) fn tuple_fields(fields: &[Value]) -> bool {
+    fields.first().is_some_and(|f| f.get("name").is_none())
+}
+
 /// Look up a named type definition in an IDL/schema `types[]` slice.
 pub(crate) fn lookup_type<'a>(types: &'a [Value], name: &str) -> Option<&'a Value> {
     types.iter().find_map(|t| {

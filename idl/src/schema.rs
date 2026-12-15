@@ -463,7 +463,13 @@ pub(crate) fn validate_fields(
                     let f = f.as_array().ok_or_else(|| {
                         SchemaError::InvalidLayout("invalid variant fields".into())
                     })?;
-                    named(f, false, types, native, depth, budget)?;
+                    if crate::types::tuple_fields(f) {
+                        for ty in f {
+                            check(ty, types, native, depth, budget)?;
+                        }
+                    } else {
+                        named(f, false, types, native, depth, budget)?;
+                    }
                 }
             } else {
                 check(&e["type"], types, native, depth, budget)?;

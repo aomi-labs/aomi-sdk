@@ -441,3 +441,27 @@ fn only_anchor_defaults_missing_privileges_to_false() {
         assert_eq!(s.decode_instruction(&[acct()], &[1]).status, expected);
     }
 }
+
+#[test]
+fn meteora_transfer_hook_tuple_variant_round_trips() {
+    let mut s = empty();
+    s.instructions[0].args = Some(vec![
+        json!({"name":"kind", "type":{"kind":"enum","variants":[
+            {"name":"TransferHookX"},{"name":"TransferHookY"},{"name":"TransferHookReward"},
+            {"name":"TransferHookMultiReward","fields":["u8"]},{"name":"TransferHookReferral"}
+        ]}}),
+    ]);
+    let args = json!({"kind":{"variant":"TransferHookMultiReward","fields":[7]}});
+    let raw = s.encode_instruction("go", &args, &[]).unwrap();
+    assert_eq!(raw, [1, 3, 7]);
+    assert_eq!(s.decode_instruction(&[], &raw).args, Some(args));
+    assert_eq!(s.decode_instruction(&[], &raw[..2]).status, Partial);
+    assert!(
+        s.encode_instruction(
+            "go",
+            &json!({"kind":{"variant":"TransferHookMultiReward","fields":[]}}),
+            &[]
+        )
+        .is_err()
+    );
+}

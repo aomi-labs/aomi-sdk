@@ -479,26 +479,20 @@ fn encode_enum(
     // Fielded variant → encode the payload struct-style.
     if let Some(fields) = variants[idx].get("fields").and_then(|f| f.as_array()) {
         let payload =
-            payload
-                .and_then(|p| p.as_object())
+            payload.ok_or_else(|| EncodeError::MissingField(format!("{field}.fields")))?;
+        if crate::types::tuple_fields(fields) {
+            let items = payload
+                .as_array()
+                .filter(|v| v.len() == fields.len())
                 .ok_or_else(|| EncodeError::TypeMismatch {
-                    field: field.to_string(),
-                    expected: format!("fields object for variant `{variant_name}`"),
+                    field: field.into(),
+                    expected: format!("tuple with {} fields", fields.len()),
                 })?;
-        for f in fields {
-            let f_name = f.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
-                EncodeError::BadTypeNode(format!("variant `{variant_name}` field missing name"))
-            })?;
-            let f_ty = f.get("type").ok_or_else(|| {
-                EncodeError::BadTypeNode(format!(
-                    "variant `{variant_name}` field `{f_name}` missing type"
-                ))
-            })?;
-            let path = format!("{field}.{f_name}");
-            let f_val = payload
-                .get(f_name)
-                .ok_or_else(|| EncodeError::MissingField(path.clone()))?;
-            encode_value_with(types, out, f_ty, f_val, &path)?;
+            for (i, (ty, item)) in fields.iter().zip(items).enumerate() {
+                encode_value_with(types, out, ty, item, &format!("{field}[{i}]"))?;
+            }
+        } else {
+            encode_struct(types, out, &variants[idx], payload, field)?;
         }
     }
     Ok(())

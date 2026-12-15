@@ -417,27 +417,18 @@ fn walk_enum(types: &[Value], cur: &mut Cursor<'_>, node: &Value) -> Result<Valu
         .and_then(|n| n.as_str())
         .ok_or_else(|| WalkError::BadTypeNode("enum variant missing name".to_string()))?;
 
-    // Fielded variant: walk the payload as a struct and return
-    // `{ variant: "<name>", fields: { ... } }`. C-style variants (no
-    // fields) keep the JSON-string shape so simple state enums stay
-    // readable.
     if let Some(fields) = variant.get("fields").and_then(|f| f.as_array()) {
-        let mut payload = Map::with_capacity(fields.len());
-        for field in fields {
-            let f_name = field.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
-                WalkError::BadTypeNode(format!("enum variant `{name}` field missing name"))
-            })?;
-            let ty = field.get("type").ok_or_else(|| {
-                WalkError::BadTypeNode(format!(
-                    "enum variant `{name}` field `{f_name}` missing type"
-                ))
-            })?;
-            payload.insert(f_name.to_string(), walk(types, cur, ty)?);
-        }
-        let mut out = Map::with_capacity(2);
-        out.insert("variant".to_string(), Value::String(name.to_string()));
-        out.insert("fields".to_string(), Value::Object(payload));
-        return Ok(Value::Object(out));
+        let payload = if crate::types::tuple_fields(fields) {
+            Value::Array(
+                fields
+                    .iter()
+                    .map(|ty| walk(types, cur, ty))
+                    .collect::<Result<_, _>>()?,
+            )
+        } else {
+            walk_fields(types, cur, fields)?
+        };
+        return Ok(serde_json::json!({"variant": name, "fields": payload}));
     }
     Ok(Value::String(name.to_string()))
 }
