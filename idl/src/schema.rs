@@ -499,7 +499,7 @@ pub(crate) fn validate_fields(
                 ))),
             };
         }
-        if native {
+        if native && node["kind"] != "struct" && node.get("defined").is_none() {
             return Err(SchemaError::InvalidLayout(
                 "unsupported native layout".into(),
             ));

@@ -465,3 +465,27 @@ fn meteora_transfer_hook_tuple_variant_round_trips() {
         .is_err()
     );
 }
+
+#[test]
+fn native_struct_fields_keep_bincode_framing() {
+    let mut s = empty();
+    s.format = SchemaFormat::Native;
+    s.types = vec![json!({"name":"Terms","type":{"kind":"struct","fields":[
+        {"name":"lamports","type":"u64"},{"name":"locked","type":"bool"},{"name":"label","type":"string"}
+    ]}})];
+    s.instructions[0].args = Some(vec![
+        json!({"name":"terms","type":{"defined":{"name":"Terms"}}}),
+    ]);
+    let args = json!({"terms":{"lamports":7,"locked":true,"label":"abc"}});
+    let raw = [
+        &[1][..],
+        &7u64.to_le_bytes(),
+        &[1],
+        &3u64.to_le_bytes(),
+        b"abc",
+    ]
+    .concat();
+    assert_eq!(s.encode_instruction("go", &args, &[]).unwrap(), raw);
+    assert_eq!(s.decode_instruction(&[], &raw).args, Some(args));
+    assert_eq!(s.decode_instruction(&[], &raw[..14]).status, Partial);
+}

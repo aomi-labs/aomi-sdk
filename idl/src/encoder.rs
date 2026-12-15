@@ -145,7 +145,7 @@ pub(crate) fn encode_args(
             .get(name)
             .ok_or_else(|| EncodeError::MissingField(name.to_string()))?;
         if native {
-            encode_value_native(out, ty, value, name)?;
+            encode_value_native(types, out, ty, value, name)?;
         } else {
             encode_value_with(types, out, ty, value, name)?;
         }
@@ -153,30 +153,28 @@ pub(crate) fn encode_args(
     Ok(())
 }
 
-/// Bincode arg encoding for `native`-framework instructions.
-///
-/// Only shapes whose bincode (fixint, little-endian — the Solana runtime's
-/// configuration) encoding is verified are accepted:
-/// - fixed-width ints, `bool`, and `pubkey` are byte-identical to Borsh →
-///   delegated to [`encode_primitive`];
-/// - `string` diverges: bincode length-prefixes with u64, Borsh with u32 —
-///   encoded here;
-/// - everything else (`bytes`, options, vecs, enums, structs, arrays,
-///   `defined` refs) is `Unsupported` until someone verifies its bincode
-///   layout. Wrong bytes on a money path are strictly worse than a typed
-///   error the agent can route around.
-pub(crate) fn encode_value_native(
+/// Native fixed-int bincode structs concatenate fields in declaration order.
+/// Keep nested string framing native. Layouts are validated before encoding.
+fn encode_value_native(
+    types: &[Value],
     out: &mut Vec<u8>,
     type_node: &Value,
     value: &Value,
     field: &str,
 ) -> Result<(), EncodeError> {
-    let Some(prim) = type_node.as_str() else {
-        return Err(EncodeError::Unsupported(format!(
-            "native (bincode) codec: non-primitive arg type {type_node} — only verified \
-             primitives are supported for native-framework instructions"
-        )));
-    };
+    if let Some(name) = crate::types::defined_name(type_node) {
+        let ty = crate::types::lookup_type(types, name)
+            .ok_or_else(|| EncodeError::UnknownDefined(name.into()))?;
+        return encode_value_native(types, out, ty, value, field);
+    }
+    if type_node["kind"] == "struct"
+        && let Some(fields) = type_node["fields"].as_array()
+    {
+        return encode_args(types, true, fields, value, out);
+    }
+    let prim = type_node
+        .as_str()
+        .ok_or_else(|| EncodeError::Unsupported("native layout".into()))?;
     match prim {
         "string" => {
             let s = value.as_str().ok_or_else(|| EncodeError::TypeMismatch {

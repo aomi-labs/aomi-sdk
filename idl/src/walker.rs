@@ -364,13 +364,6 @@ pub(crate) fn decode_args<'a>(
         .map_err(|e| WalkError::BadTypeNode(e.to_string()))?;
     let mut cur = Cursor::new(body);
     cur.native = native;
-    if cur.native
-        && args
-            .iter()
-            .any(|field| !field["type"].is_string() || field["type"] == "bytes")
-    {
-        return Err(WalkError::Unsupported("native composite argument".into()));
-    }
     let value = walk_fields(types, &mut cur, args)?;
     Ok((value, &body[cur.offset..]))
 }
