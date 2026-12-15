@@ -1,9 +1,8 @@
-//! Canonical Solana program schema, instruction decoding, and checked encoding.
+//! Canonical Solana program schema, instruction decoding, and round-trip-verified encoding.
 //!
 //! Anchor, Shank, Native, and Codama IDLs normalize into [`ProgramSchema`] via
-//! [`ProgramSchema::from_idl`]. Instruction decoding and encoding both run
-//! through this single representation; trust and deployment authenticity belong
-//! to the host registry outside this crate.
+//! [`ProgramSchema::from_idl`]. Trust and deployment authenticity belong to the
+//! host registry outside this stateless codec.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -18,7 +17,6 @@ use crate::types::defined_name;
 use crate::walker::decode_args;
 use crate::{Framework, Idl, IdlInstruction};
 
-/// Failures returned when importing a [`ProgramSchema`] or encoding an instruction.
 #[derive(Debug, Error)]
 pub enum SchemaError {
     #[error("invalid schema: {0}")]
@@ -37,7 +35,6 @@ pub enum SchemaError {
     ReplayMismatch { reasons: Vec<String> },
 }
 
-/// Wire encoding conventions for a [`ProgramSchema`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SchemaFormat {
@@ -47,7 +44,6 @@ pub enum SchemaFormat {
     Prefix,
 }
 
-/// Canonical stateless layout for one Solana program's instructions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramSchema {
@@ -59,7 +55,6 @@ pub struct ProgramSchema {
     pub instructions: Vec<InstructionSchema>,
 }
 
-/// Layout of one instruction inside a [`ProgramSchema`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstructionSchema {
@@ -67,7 +62,7 @@ pub struct InstructionSchema {
     /// Empty prefixes never participate in dispatch.
     #[serde(default)]
     pub prefix: Vec<u8>,
-    /// `None` means unknown. `Some([])` explicitly declares no arguments.
+    /// `None` = unknown; `Some([])` = explicitly no arguments.
     #[serde(default)]
     pub args: Option<Vec<Value>>,
     #[serde(default)]
@@ -75,30 +70,23 @@ pub struct InstructionSchema {
     /// Whether undeclared trailing accounts are permitted (`None` = unknown).
     #[serde(default)]
     pub remaining: Option<bool>,
-    /// Optional exact byte length including prefix and any inner instruction.
     #[serde(default)]
     pub data_len: Option<usize>,
     #[serde(default)]
     pub wrapper: Option<WrapperLayout>,
 }
 
-/// Forwarding layout for an outer proxy/wrapper instruction.
-///
-/// Bytes after the outer discriminator and its declared arguments form a
-/// complete instruction for `inner_program_id`. At most 8 nested wrappers are
-/// opened; deeper layers retain their raw bytes.
+/// Proxy/wrapper forwarding layout (max 8 nested layers).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WrapperLayout {
     pub inner_program_id: String,
-    /// Index of the first forwarded account in the outer instruction.
     pub account_offset: usize,
-    /// Optional exact byte offset where forwarded bytes begin (right after outer args).
+    /// Optional exact start offset of forwarded bytes (right after outer args).
     #[serde(default)]
     pub data_offset: Option<usize>,
 }
 
-/// One account slot declared by a schema or IDL.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccountRole {
@@ -111,7 +99,6 @@ pub struct AccountRole {
     pub optional: bool,
 }
 
-/// One resolved transaction account. The transaction message determines these privileges.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountMeta {
     pub pubkey: String,
@@ -119,16 +106,13 @@ pub struct AccountMeta {
     pub is_writable: bool,
 }
 
-/// One resolved transaction account paired with its matched schema role.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstructionAccount {
     #[serde(flatten)]
     pub meta: AccountMeta,
-    /// Absent for remaining accounts and unmatched instructions.
     pub role: Option<AccountRole>,
 }
 
-/// Outcome of decoding one instruction layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecodeStatus {
@@ -138,9 +122,7 @@ pub enum DecodeStatus {
     Undecoded,
 }
 
-/// One decoded instruction, preserving original bytes and accounts at every layer.
-///
-/// `status` describes this layer only; inspect `inner` separately.
+/// One decoded instruction layer, always preserving raw bytes and accounts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecodedInstruction {
     pub program_id: String,
@@ -149,9 +131,7 @@ pub struct DecodedInstruction {
     pub status: DecodeStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
-    /// Recognized prefix keeps its name even when arguments or accounts fail validation.
     pub name: Option<String>,
-    /// Named arguments decoded from the body, when parsing succeeded.
     pub args: Option<Value>,
     pub inner: Option<Box<DecodedInstruction>>,
 }
@@ -199,9 +179,6 @@ impl IdlInstruction {
 
 impl ProgramSchema {
     /// Normalize an Anchor, Shank, Native, or Codama [`Idl`] into a [`ProgramSchema`].
-    ///
-    /// Imported account lists describe fixed slots (`remaining: Some(false)`).
-    /// Set `remaining` explicitly on instructions that accept trailing remaining accounts.
     pub fn from_idl(idl: &Idl) -> Result<Self, SchemaError> {
         let program_id = idl
             .address
@@ -209,28 +186,29 @@ impl ProgramSchema {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| SchemaError::InvalidSchema("missing program id".into()))?
             .to_owned();
-        let mut instructions = Vec::with_capacity(idl.instructions.len());
-        for ix in &idl.instructions {
-            let accounts = if ix.accounts.is_null() {
-                None
-            } else {
-                Some(ix.account_roles()?)
-            };
-            let args: Option<Vec<Value>> = serde_json::from_value(ix.args.clone())
-                .map_err(|e| SchemaError::InvalidSchema(e.to_string()))?;
-            instructions.push(InstructionSchema {
-                name: ix.name.clone(),
-                prefix: ix
-                    .prefix(idl.framework)
-                    .map(|p| p.into_owned())
-                    .unwrap_or_default(),
-                args,
-                remaining: accounts.as_ref().map(|_| false),
-                accounts,
-                data_len: None,
-                wrapper: None,
-            });
-        }
+        let instructions = idl
+            .instructions
+            .iter()
+            .map(|ix| {
+                let accounts = (!ix.accounts.is_null())
+                    .then(|| ix.account_roles())
+                    .transpose()?;
+                let args: Option<Vec<Value>> = serde_json::from_value(ix.args.clone())
+                    .map_err(|e| SchemaError::InvalidSchema(e.to_string()))?;
+                Ok(InstructionSchema {
+                    name: ix.name.clone(),
+                    prefix: ix
+                        .prefix(idl.framework)
+                        .map(|p| p.into_owned())
+                        .unwrap_or_default(),
+                    args,
+                    remaining: accounts.as_ref().map(|_| false),
+                    accounts,
+                    data_len: None,
+                    wrapper: None,
+                })
+            })
+            .collect::<Result<Vec<_>, SchemaError>>()?;
         Ok(Self {
             program_id,
             format: match idl.framework {
@@ -244,31 +222,11 @@ impl ProgramSchema {
         })
     }
 
-    /// Attach a [`WrapperLayout`] to the named instruction in this schema.
-    pub fn with_wrapper(
-        mut self,
-        instruction: &str,
-        wrapper: WrapperLayout,
-    ) -> Result<Self, SchemaError> {
-        let ix = self
-            .instructions
-            .iter_mut()
-            .find(|ix| ix.name == instruction)
-            .ok_or_else(|| SchemaError::UnknownInstruction(instruction.into()))?;
-        ix.wrapper = Some(wrapper);
-        Ok(self)
-    }
-
-    /// Decode an instruction targeting this schema's program.
     pub fn decode_instruction(&self, accounts: &[AccountMeta], data: &[u8]) -> DecodedInstruction {
         decode_instruction(std::slice::from_ref(self), &self.program_id, accounts, data)
     }
 
-    /// Encode one non-wrapper instruction and verify it via exact round-trip replay.
-    ///
-    /// This enforces structural validity only (layout, prefix, lengths, argument
-    /// round-trip, and account requirements). Trust and deployment verification
-    /// must be enforced by the host before selecting the schema.
+    /// Encode one non-wrapper instruction and verify structural exactness via replay.
     pub fn encode_instruction(
         &self,
         name: &str,
@@ -305,10 +263,7 @@ impl ProgramSchema {
     }
 }
 
-/// Decode a resolved instruction against `schemas`.
-///
-/// The longest nonempty matching prefix wins across all schemas for `program_id`.
-/// Ties never depend on input order and return [`DecodeStatus::Ambiguous`].
+/// Decode a resolved instruction against `schemas` (longest nonempty prefix wins).
 pub fn decode_instruction(
     schemas: &[ProgramSchema],
     program_id: &str,
@@ -344,7 +299,6 @@ impl DecodedInstruction {
                 continue;
             };
             actual.role = Some(role.clone());
-            // Anchor encodes omitted optional accounts by passing the program id itself.
             if anchor && role.optional && actual.meta.pubkey == self.program_id {
                 continue;
             }
@@ -464,14 +418,9 @@ fn decode(
     out
 }
 
-/// Validate all reachable field type declarations (including unvisited branches
-/// such as `None` options and empty vectors) and bound cyclic or exponential
-/// `defined` type expansion.
+/// Validate all reachable type declarations (including unvisited `None`/empty branches)
+/// and bound cyclic or exponential `defined` type expansion.
 fn validate_fields(types: &[Value], native: bool, fields: &[Value]) -> Result<(), SchemaError> {
-    fn err(msg: impl Into<String>) -> SchemaError {
-        SchemaError::InvalidLayout(msg.into())
-    }
-
     fn named(
         entries: &[Value],
         variants: bool,
@@ -481,22 +430,24 @@ fn validate_fields(types: &[Value], native: bool, fields: &[Value]) -> Result<()
         budget: &mut usize,
     ) -> Result<(), SchemaError> {
         let mut names = BTreeSet::new();
-        for entry in entries {
-            let name = entry["name"]
+        for e in entries {
+            let name = e["name"]
                 .as_str()
-                .ok_or_else(|| err("missing field name"))?;
+                .ok_or_else(|| SchemaError::InvalidLayout("missing field name".into()))?;
             if name.trim().is_empty() || !names.insert(name) {
-                return Err(err(format!("invalid or duplicate name {name}")));
+                return Err(SchemaError::InvalidLayout(format!(
+                    "invalid or duplicate name {name}"
+                )));
             }
             if variants {
-                if let Some(fields) = entry.get("fields") {
-                    let fields = fields
-                        .as_array()
-                        .ok_or_else(|| err("invalid variant fields"))?;
-                    named(fields, false, types, native, depth, budget)?;
+                if let Some(f) = e.get("fields") {
+                    let f = f.as_array().ok_or_else(|| {
+                        SchemaError::InvalidLayout("invalid variant fields".into())
+                    })?;
+                    named(f, false, types, native, depth, budget)?;
                 }
             } else {
-                check(&entry["type"], types, native, depth, budget)?;
+                check(&e["type"], types, native, depth, budget)?;
             }
         }
         Ok(())
@@ -510,7 +461,7 @@ fn validate_fields(types: &[Value], native: bool, fields: &[Value]) -> Result<()
         budget: &mut usize,
     ) -> Result<(), SchemaError> {
         if depth >= 32 || *budget == 0 {
-            return Err(err("layout expansion limit"));
+            return Err(SchemaError::InvalidLayout("layout expansion limit".into()));
         }
         *budget -= 1;
         if let Some(ty) = node.as_str() {
@@ -518,63 +469,75 @@ fn validate_fields(types: &[Value], native: bool, fields: &[Value]) -> Result<()
                 "u8" | "u16" | "u32" | "u64" | "u128" | "i8" | "i16" | "i32" | "i64" | "i128"
                 | "bool" | "string" | "publicKey" | "pubkey" => Ok(()),
                 "bytes" if !native => Ok(()),
-                _ => Err(err(format!("unsupported primitive {ty}"))),
+                _ => Err(SchemaError::InvalidLayout(format!(
+                    "unsupported primitive {ty}"
+                ))),
             };
         }
         if native {
-            return Err(err("unsupported native layout"));
+            return Err(SchemaError::InvalidLayout(
+                "unsupported native layout".into(),
+            ));
         }
-        let object = node
+        let obj = node
             .as_object()
-            .ok_or_else(|| err("invalid argument type"))?;
-        let depth = depth + 1;
-        if object.contains_key("kind")
+            .ok_or_else(|| SchemaError::InvalidLayout("invalid argument type".into()))?;
+        let d = depth + 1;
+        if obj.contains_key("kind")
             && !["option", "vec", "array", "defined"]
                 .iter()
-                .any(|k| object.contains_key(*k))
+                .any(|k| obj.contains_key(*k))
         {
             return match node["kind"].as_str() {
-                Some("struct") => {
-                    let fields = node["fields"]
-                        .as_array()
-                        .ok_or_else(|| err("missing struct fields"))?;
-                    named(fields, false, types, native, depth, budget)
-                }
+                Some("struct") => named(
+                    node["fields"].as_array().ok_or_else(|| {
+                        SchemaError::InvalidLayout("missing struct fields".into())
+                    })?,
+                    false,
+                    types,
+                    native,
+                    d,
+                    budget,
+                ),
                 Some("enum") => {
-                    let variants = node["variants"]
-                        .as_array()
-                        .ok_or_else(|| err("missing enum variants"))?;
-                    if !(1..=256).contains(&variants.len()) {
-                        return Err(err("invalid variant count"));
+                    let v = node["variants"].as_array().ok_or_else(|| {
+                        SchemaError::InvalidLayout("missing enum variants".into())
+                    })?;
+                    if !(1..=256).contains(&v.len()) {
+                        return Err(SchemaError::InvalidLayout("invalid variant count".into()));
                     }
-                    named(variants, true, types, native, depth, budget)
+                    named(v, true, types, native, d, budget)
                 }
-                _ => Err(err("unsupported kind")),
+                _ => Err(SchemaError::InvalidLayout("unsupported kind".into())),
             };
         }
-        if object.len() != 1 {
-            return Err(err("invalid type declaration"));
+        if obj.len() != 1 {
+            return Err(SchemaError::InvalidLayout(
+                "invalid type declaration".into(),
+            ));
         }
         if let Some(inner) = node.get("option").or_else(|| node.get("vec")) {
-            return check(inner, types, native, depth, budget);
+            return check(inner, types, native, d, budget);
         }
-        if let Some(array) = node.get("array").and_then(Value::as_array)
-            && array.len() == 2
-            && array[1].as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+        if let Some(a) = node.get("array").and_then(Value::as_array)
+            && a.len() == 2
+            && a[1].as_u64().is_some_and(|n| u32::try_from(n).is_ok())
         {
-            return check(&array[0], types, native, depth, budget);
+            return check(&a[0], types, native, d, budget);
         }
         if let Some(name) = defined_name(node) {
-            let mut matching = types.iter().filter(|t| t["name"] == name);
-            let def = matching
+            let mut m = types.iter().filter(|t| t["name"] == name);
+            let def = m
                 .next()
-                .ok_or_else(|| err(format!("unknown type {name}")))?;
-            if matching.next().is_some() {
-                return Err(err(format!("duplicate type {name}")));
+                .ok_or_else(|| SchemaError::InvalidLayout(format!("unknown type {name}")))?;
+            if m.next().is_some() {
+                return Err(SchemaError::InvalidLayout(format!("duplicate type {name}")));
             }
-            return check(def.get("type").unwrap_or(def), types, native, depth, budget);
+            return check(def.get("type").unwrap_or(def), types, native, d, budget);
         }
-        Err(err("invalid type declaration"))
+        Err(SchemaError::InvalidLayout(
+            "invalid type declaration".into(),
+        ))
     }
 
     named(fields, false, types, native, 0, &mut 4096)

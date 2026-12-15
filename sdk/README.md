@@ -129,10 +129,10 @@ import Anchor, Shank, Native, or Codama IDLs via `ProgramSchema::from_idl(&idl)`
 - `anchor`, `shank` and `prefix` use explicit prefix bytes and Borsh arguments.
   `native` supports fixed-width integers, booleans, public keys and strings
   with a little-endian u64 length.
-- For a wrapper/proxy, attach a `WrapperLayout` (`"wrapper":{"inner_program_id":"…","account_offset":6,"data_offset":8}`,
+- For a wrapper/proxy, set `WrapperLayout` (`"wrapper":{"inner_program_id":"…","account_offset":6,"data_offset":8}`,
   where `data_offset` is optional and defaults to the end of outer arguments)
-  via JSON or `ProgramSchema::with_wrapper`. Wrappers stop after eight levels
-  and reject out-of-bounds offsets.
+  on the instruction schema. Wrappers stop after eight levels and reject
+  out-of-bounds offsets.
 - `Transaction::decode(bytes)?.message.wire_instructions(tables)?` returns the
   original body with v1 config separate. Call `ix.decode(&schemas)` or
   `idl::decode_instruction(&schemas, program_id, accounts, data)`. Longest
