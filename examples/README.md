@@ -7,6 +7,7 @@ project, as `aomi build init` leaves it: a root `aomi.yaml` and `packages/<name>
 |---|---|
 | `evm-lend/` | A package with `[contracts]` money checks on Base (Aave V3 pool) and one Rust tool (`position`) that reads through `contracts!()` and `chain::evm`. Three fixtures. |
 | `solana-stake/` | A package with an Anchor IDL (Marinade) and `[contracts]` account checks, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
+| `portfolio/` | Three portfolio readers for Aave V3 lending, ERC-4626 vaults and Uniswap V2 pool shares. The harness replays recorded reads. |
 | `agent-project/` | A project with one text-only package and an agent that `extends = "aomi/main"`. |
 
 Run one as a builder would:

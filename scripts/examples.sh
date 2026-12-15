@@ -47,11 +47,16 @@ cargo build --locked --release --target wasm32-wasip2 "${crates[@]}" -p hello-re
 # imports, and the SDK version `aomi_sdk::package!` marks it with (none for
 # a text-only package).
 sdk="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/Cargo.toml | head -1)"
+chain_reader="[\"^2.0\",[\"aomi:package/chain@2.0.0\",\"aomi:package/types@2.0.0\"],\"$sdk\"]"
+chain_tool="[\"^2.0\",[\"aomi:package/chain@2.0.0\",\"aomi:package/trace@2.0.0\",\"aomi:package/types@2.0.0\"],\"$sdk\"]"
 declare -A expected=(
-  [evm-lend]="[\"^1.1\",[\"aomi:package/chain@1.1.0\",\"aomi:package/types@1.1.0\"],\"$sdk\"]"
-  [solana-stake]="[\"^1.1\",[\"aomi:package/chain@1.1.0\",\"aomi:package/types@1.1.0\"],\"$sdk\"]"
-  [savings-guide]='["^1.0",[],null]'
-  [hello-reader]="[\"^1.0\",[\"aomi:package/types@1.1.0\"],\"$sdk\"]"
+  [evm-lend]="$chain_tool"
+  [solana-stake]="$chain_tool"
+  [aave-v3]="$chain_reader"
+  [erc4626]="$chain_reader"
+  [uniswap-v2]="$chain_reader"
+  [savings-guide]='["^2.0",[],null]'
+  [hello-reader]="[\"^2.0\",[\"aomi:package/trace@2.0.0\",\"aomi:package/types@2.0.0\"],\"$sdk\"]"
 )
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
@@ -71,32 +76,12 @@ for dir in examples/*/packages/*/ sdk/examples/hello-reader/; do
   provenance "${dir%/}"
 done
 
-# `test` holds token entries against an aomi/tokens registry, as publish
-# does; `aomi build` fetches it from the Build API. Offline: the one token
-# the examples name, mSOL, as the registry lists it.
-tokens="$out/tokens"
-mkdir -p "$tokens/skills"
-echo "Tokens." > "$tokens/skills/tokens.md"
-cat > "$tokens/aomi.toml" <<'TOML'
-[package]
-name = "tokens"
-description = "The examples' registry tokens."
-version = "1.0.0"
-engine = "^1.1"
-chains = ["solana"]
-skills = [{ id = "tokens", path = "skills/tokens.md", description = "Tokens." }]
-
-[onchain.msol]
-address = { solana = "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So" }
-token = { symbol = "mSOL", name = "Marinade Staked SOL", decimals = 9 }
-TOML
-
 for dir in examples/*/packages/*/; do
   dir="${dir%/}"
   name="$(basename "$dir")"
   wasm=()
   [[ -f "$dir/Cargo.toml" ]] && wasm=(--wasm "target/wasm32-wasip2/release/${name//-/_}.wasm")
   echo "test $dir"
-  core test "$dir" "${wasm[@]}" --tokens "$tokens"
+  core test "$dir" "${wasm[@]}"
   echo
 done
