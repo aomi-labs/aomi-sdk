@@ -37,6 +37,14 @@ release check: `Bundle::check(sandbox, publisher, tokens)`.
 
 ### Added
 
+- `aomi_idl::ProgramSchema` unifies Solana instruction decoding and
+  round-trip-verified encoding across Anchor, Shank, Native, and prefix-based
+  layouts, including recursive `WrapperLayout` forwarding. Packages can opt in
+  with `aomi-sdk` feature `svm-idl` and call `svm::Instruction::decode`.
+  `aomi_idl::accounts` and `aomi_idl::events` add stateless account and binary
+  event decoding, and `Message::wire_instructions` resolves the original body
+  with caller-supplied lookup tables.
+
 - EVM `[contracts]` checks accept lists such as `mode = [1, 2]`, tuple fields
   such as `"arg.field"`, and `"$nonzero"` on scalar values. `"$wallet"` also
   matches a left-padded `bytes32` recipient. `warn.<fn>` reports mismatches

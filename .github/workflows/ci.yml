@@ -53,11 +53,14 @@ jobs:
           for guest in solana-stake sandbox-svm-reader-guest; do
             cargo clippy --locked -p "$guest" --target wasm32-wasip2 -- -Dwarnings
             cargo tree --locked -p "$guest" --target wasm32-wasip2 -e normal,build --prefix none > "$RUNNER_TEMP/solana-deps.txt"
-            if grep '^alloy-' "$RUNNER_TEMP/solana-deps.txt"; then
-              echo "$guest pulled in alloy" >&2
+            if grep -E '^(alloy-|aomi-idl )' "$RUNNER_TEMP/solana-deps.txt"; then
+              echo "$guest pulled in alloy or aomi-idl" >&2
               exit 1
             fi
           done
+
+      - name: Clippy (Solana IDL decoder)
+        run: cargo clippy --locked -p aomi-sdk --features svm-idl --target wasm32-wasip2 -- -Dwarnings
 
       - name: Test (native)
         run: cargo test --locked --workspace --all-features

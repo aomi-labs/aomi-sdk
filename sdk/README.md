@@ -77,7 +77,8 @@ with `aomi build migrate`. See the two examples:
 | `portfolio::{Portfolio, ReadCtx, Batch, Vault, Lending, ..}` | position readers (feature `evm`): `confirm`, `read`, typed batches sent as one Multicall3 call (one counted read) |
 | `chain::svm(cluster)` | `account`, `balance`, `token_accounts`, `signatures`, `transaction`, `read` |
 | `simulation::run(&Request)` | `Request::new(chain_id, from)` with `prefix` (staged ids), `calls` and `reads`; returns a `Report` (block, per-call status, return data, gas, logs; per-read bytes). Serde with `0x` hex bytes |
-| `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0 decode; `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
+| `svm::Transaction::from_base64(..)` (feature `svm`) | checked legacy/v0/v1 decode. `message.resolve(&chain::svm(cluster))` reads lookup tables with `getAccountInfo` and returns `Instruction`s that serialize as `svm_stage_ix` entries |
+| `svm::Instruction::decode(&schemas)` (feature `svm-idl`) | decode one resolved instruction against canonical `ProgramSchema` layouts (imported from Anchor/Shank/Native IDLs or JSON) |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
 | `Outcome::trace(Trace::new().chain(..).token(..).detail(..))` (feature `trace`) | the package's own description of the call for the person's trace; below |
 
@@ -124,6 +125,72 @@ The host sends it on only when the tool returns that outcome without an error (a
 string; on `stage` and `sign` outcomes it shows only the details. Never put moved amounts,
 wallets or titles in it: the host derives those. A fixture's `trace` field is the summary the
 case must set.
+
+## Decode Solana instructions
+
+Enable `svm-idl` on a revision that provides it. This includes `svm`. The
+default and `svm` builds leave the IDL decoder out.
+
+```rust
+use aomi_sdk::svm::{
+    Table, Transaction,
+    idl::{DecodedInstruction, Idl, ProgramSchema},
+};
+
+fn decode(bytes: &[u8], tables: &[Table], idls: &[Idl])
+    -> aomi_sdk::Result<Vec<DecodedInstruction>>
+{
+    let tx = Transaction::decode(bytes)?;
+    let instructions = tx.message.instructions(tables)?;
+    let schemas: Vec<_> = idls
+        .iter()
+        .map(ProgramSchema::from_idl)
+        .collect::<Result<_, _>>()
+        .map_err(|e| aomi_sdk::err("svm_schema_invalid", e.to_string()))?;
+    Ok(instructions.iter().map(|ix| ix.decode(&schemas)).collect())
+}
+```
+
+Use `aomi_sdk::svm::idl` in a guest or `aomi_idl` directly on a host.
+`ProgramSchema` is the single canonical instruction layout representation:
+import Anchor, Shank, Native, or Codama IDLs via `ProgramSchema::from_idl(&idl)`
+(set `idl.address` first for legacy IDLs without one), or deserialize a
+`ProgramSchema` directly from JSON.
+
+```json
+{
+  "program_id": "11111111111111111111111111111111",
+  "format": "native",
+  "instructions": [{
+    "name": "transfer", "prefix": [2,0,0,0], "data_len": 12,
+    "args": [{"name": "amount", "type": "u64"}],
+    "accounts": null, "remaining": null
+  }]
+}
+```
+
+- `args` and `accounts` are unknown when omitted or null. Use `[]` for zero.
+  Each account role has `name`, `signer` and `writable` requirements, and an
+  `optional` flag. Optional slots can be omitted at the end; Anchor also
+  accepts the program ID as a placeholder. Set `remaining` to allow or forbid
+  extra slots. Actual transaction privileges can exceed the declared minimum.
+- `anchor`, `shank` and `prefix` use explicit prefix bytes and Borsh arguments.
+  `native` supports fixed-width integers, booleans, public keys and strings
+  with a little-endian u64 length.
+- For a wrapper/proxy, set `WrapperLayout` (`"wrapper":{"inner_program_id":"…","account_offset":6,"data_offset":8}`,
+  where `data_offset` is optional and defaults to the end of outer arguments)
+  on the instruction schema. Wrappers stop after eight levels and reject
+  out-of-bounds offsets.
+- `Transaction::decode(bytes)?.message.wire_instructions(tables)?` returns the
+  original body with v1 config separate. Call `ix.decode(&schemas)` or
+  `idl::decode_instruction(&schemas, program_id, accounts, data)`. Longest
+  nonempty prefix wins: unmatched is `undecoded`, a longest-prefix tie is
+  `ambiguous`, and a recognized but incomplete or inconsistent layout is
+  `partial` with details in `reasons`.
+- `schema.encode_instruction(name, &args, accounts)` encodes non-wrapper
+  instructions and verifies them via exact round-trip replay. The crate is a
+  pure stateless codec: trust and deployment authentication belong to the host
+  registry that selects `schema`.
 
 ## Host imports and outcomes
 

@@ -33,7 +33,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::Idl;
-use crate::walker::{Budget, WalkError};
+use crate::walker::{self, Budget, WalkError};
 
 /// Failures while encoding. Each carries the field path so the agent can
 /// fix the offending arg without guessing.
@@ -71,8 +71,6 @@ pub enum EncodeError {
     Unsupported(String),
     #[error("malformed IDL type node: {0}")]
     BadTypeNode(String),
-    /// Beyond what the decoder reads: nested too deep, or too many
-    /// elements of no width.
     #[error("field `{field}`: {limit}")]
     Limit { field: String, limit: WalkError },
 }
@@ -107,14 +105,14 @@ pub fn encode_instruction(
     })?;
 
     let mut out = match idl.framework {
-        crate::Framework::Anchor => idl
-            .instruction_discriminator(instruction)
-            .expect("known Anchor instruction has a discriminator"),
-        crate::Framework::Native => ix.native_discriminator.clone().ok_or_else(|| {
-            EncodeError::Unsupported(format!(
-                "native instruction `{instruction}` has no native_discriminator"
-            ))
-        })?,
+        crate::Framework::Anchor | crate::Framework::Native => ix
+            .prefix(idl.framework)
+            .map(|p| p.into_owned())
+            .ok_or_else(|| {
+                EncodeError::Unsupported(format!(
+                    "native instruction `{instruction}` has no native_discriminator"
+                ))
+            })?,
         framework => {
             return Err(EncodeError::Unsupported(format!(
                 "{framework:?} instruction encoding requires an explicit native codec"
@@ -122,12 +120,23 @@ pub fn encode_instruction(
         }
     };
     let native = matches!(idl.framework, crate::Framework::Native);
-    // The args are one struct to the decoder: each nests one deeper.
-    let mut budget = Budget::default();
-    budget.enter().map_err(|limit| EncodeError::Limit {
-        field: instruction.to_string(),
-        limit,
-    })?;
+    crate::schema::validate_fields(&idl.types, native, arg_defs)
+        .map_err(|e| EncodeError::Unsupported(e.to_string()))?;
+    encode_args(&idl.types, native, arg_defs, args, &mut out)?;
+    Ok(out)
+}
+
+/// Shared instruction argument encoder used by both [`encode_instruction`] and
+/// [`crate::ProgramSchema::encode_instruction`].
+pub(crate) fn encode_args(
+    types: &[Value],
+    native: bool,
+    arg_defs: &[Value],
+    args: &Value,
+    out: &mut Vec<u8>,
+) -> Result<(), EncodeError> {
+    let mut budget = Budget::new(usize::MAX);
+    let start = out.len();
     for def in arg_defs {
         let name = def
             .get("name")
@@ -140,38 +149,53 @@ pub fn encode_instruction(
             .get(name)
             .ok_or_else(|| EncodeError::MissingField(name.to_string()))?;
         if native {
-            encode_value_native(&mut out, ty, value, name)?;
+            encode_value_native(types, out, ty, value, name)?;
         } else {
-            encode(idl, &mut budget, &mut out, ty, value, name)?;
+            encode_value_with(types, &mut budget, out, ty, value, name)?;
         }
     }
-    Ok(out)
+    check_size(&budget, out.len() - start, "args")
 }
 
-/// Bincode arg encoding for `native`-framework instructions.
-///
-/// Only shapes whose bincode (fixint, little-endian — the Solana runtime's
-/// configuration) encoding is verified are accepted:
-/// - fixed-width ints, `bool`, and `pubkey` are byte-identical to Borsh →
-///   delegated to [`encode_primitive`];
-/// - `string` diverges: bincode length-prefixes with u64, Borsh with u32 —
-///   encoded here;
-/// - everything else (`bytes`, options, vecs, enums, structs, arrays,
-///   `defined` refs) is `Unsupported` until someone verifies its bincode
-///   layout. Wrong bytes on a money path are strictly worse than a typed
-///   error the agent can route around.
+/// The decoder bases its expansion limit on the complete encoded length.
+fn check_size(budget: &Budget, bytes: usize, field: &str) -> Result<(), EncodeError> {
+    if walker::node_limit(usize::MAX) - budget.left > walker::node_limit(bytes) {
+        return Err(EncodeError::Limit {
+            field: field.to_owned(),
+            limit: WalkError::TooManyElements,
+        });
+    }
+    Ok(())
+}
+
+/// Native fixed-int bincode structs concatenate fields in declaration order.
+/// Keep nested string framing native. Layouts are validated before encoding.
 fn encode_value_native(
+    types: &[Value],
     out: &mut Vec<u8>,
     type_node: &Value,
     value: &Value,
     field: &str,
 ) -> Result<(), EncodeError> {
-    let Some(prim) = type_node.as_str() else {
-        return Err(EncodeError::Unsupported(format!(
-            "native (bincode) codec: non-primitive arg type {type_node} — only verified \
-             primitives are supported for native-framework instructions"
-        )));
-    };
+    if let Some(name) = crate::types::defined_name(type_node) {
+        let ty = crate::types::lookup_type(types, name)
+            .ok_or_else(|| EncodeError::UnknownDefined(name.into()))?;
+        return encode_value_native(types, out, ty, value, field);
+    }
+    if type_node["kind"] == "struct"
+        && let Some(fields) = type_node["fields"].as_array()
+    {
+        if !value.is_object() {
+            return Err(EncodeError::TypeMismatch {
+                field: field.into(),
+                expected: "object (struct)".into(),
+            });
+        }
+        return encode_args(types, true, fields, value, out);
+    }
+    let prim = type_node
+        .as_str()
+        .ok_or_else(|| EncodeError::Unsupported("native layout".into()))?;
     match prim {
         "string" => {
             let s = value.as_str().ok_or_else(|| EncodeError::TypeMismatch {
@@ -193,8 +217,7 @@ fn encode_value_native(
 }
 
 /// Encode a single `value` per `type_node`, appending Borsh bytes to `out`.
-/// `field` is the JSON path used in error messages. Within the decoder's
-/// bounds: what this writes, [`crate::decode_account_fields`] reads back.
+/// `field` is the JSON path used in error messages.
 pub fn encode_value(
     idl: &Idl,
     out: &mut Vec<u8>,
@@ -202,31 +225,38 @@ pub fn encode_value(
     value: &Value,
     field: &str,
 ) -> Result<(), EncodeError> {
-    encode(idl, &mut Budget::default(), out, type_node, value, field)
+    walker::check_type(&idl.types, type_node)
+        .map_err(|e| EncodeError::BadTypeNode(e.to_string()))?;
+    crate::schema::validate_account(&idl.types, type_node)
+        .map_err(|e| EncodeError::Unsupported(e.to_string()))?;
+    let mut budget = Budget::new(usize::MAX);
+    let start = out.len();
+    encode_value_with(&idl.types, &mut budget, out, type_node, value, field)?;
+    check_size(&budget, out.len() - start, field)
 }
 
-/// [`encode_node`], one value deeper in `budget`.
-fn encode(
-    idl: &Idl,
+fn encode_value_with(
+    types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
     type_node: &Value,
     value: &Value,
     field: &str,
 ) -> Result<(), EncodeError> {
-    let limit = |limit| EncodeError::Limit {
-        field: field.to_string(),
+    let resolved =
+        walker::resolve(types, type_node).map_err(|e| EncodeError::BadTypeNode(e.to_string()))?;
+    budget.enter().map_err(|limit| EncodeError::Limit {
+        field: field.to_owned(),
         limit,
-    };
-    budget.enter().map_err(limit)?;
-    let encoded = encode_node(idl, budget, out, type_node, value, field);
+    })?;
+    let result = encode_node(types, budget, out, resolved, value, field);
     budget.leave();
-    encoded
+    result
 }
 
 fn encode_node(
-    idl: &Idl,
-    b: &mut Budget,
+    types: &[Value],
+    budget: &mut Budget,
     out: &mut Vec<u8>,
     type_node: &Value,
     value: &Value,
@@ -240,50 +270,27 @@ fn encode_node(
     // Container kinds.
     if let Some(kind) = type_node.get("kind").and_then(|k| k.as_str()) {
         return match kind {
-            "struct" => encode_struct(idl, b, out, type_node, value, field),
-            "enum" => encode_enum(idl, b, out, type_node, value, field),
+            "struct" => encode_struct(types, budget, out, type_node, value, field),
+            "enum" => encode_enum(types, budget, out, type_node, value, field),
             other => Err(EncodeError::Unsupported(format!("kind={other}"))),
         };
     }
 
     // Composite wrappers — exactly one key.
     if let Some(inner) = type_node.get("option") {
-        return encode_option(idl, b, out, inner, value, field);
+        return encode_option(types, budget, out, inner, value, field);
     }
     if let Some(inner) = type_node.get("vec") {
-        return encode_vec(idl, b, out, inner, value, field);
+        return encode_vec(types, budget, out, inner, value, field);
     }
     if let Some(arr) = type_node.get("array") {
-        return encode_array(idl, b, out, arr, value, field);
+        return encode_array(types, budget, out, arr, value, field);
     }
-    if defined_name(type_node).is_some() {
-        let resolved = crate::walker::resolve(&idl.types, type_node).map_err(|e| match e {
-            WalkError::UnknownDefined(name) => EncodeError::UnknownDefined(name),
-            e => EncodeError::BadTypeNode(e.to_string()),
-        })?;
-        return encode_node(idl, b, out, resolved, value, field);
-    }
-
     Err(EncodeError::BadTypeNode(type_node.to_string()))
 }
 
-/// The elements of a vec or fixed array, each bounded as the decoder
-/// bounds it.
-fn encode_elements(
-    idl: &Idl,
-    b: &mut Budget,
-    out: &mut Vec<u8>,
-    inner: &Value,
-    items: &[Value],
-    field: &str,
-) -> Result<(), EncodeError> {
-    for (i, item) in items.iter().enumerate() {
-        let (path, start) = (format!("{field}[{i}]"), out.len());
-        encode(idl, b, out, inner, item, &path)?;
-        (b.element(out.len() - start))
-            .map_err(|limit| EncodeError::Limit { field: path, limit })?;
-    }
-    Ok(())
+fn length(n: usize) -> Result<u32, EncodeError> {
+    u32::try_from(n).map_err(|_| EncodeError::Unsupported("length exceeds u32".into()))
 }
 
 fn encode_primitive(
@@ -328,7 +335,7 @@ fn encode_primitive(
         "string" => {
             let s = value.as_str().ok_or_else(|| mismatch("string"))?;
             let bytes = s.as_bytes();
-            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&length(bytes.len())?.to_le_bytes());
             out.extend_from_slice(bytes);
         }
         "bytes" => {
@@ -341,7 +348,7 @@ fn encode_primitive(
                     field: field.to_string(),
                     err: err.to_string(),
                 })?;
-            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&length(bytes.len())?.to_le_bytes());
             out.extend_from_slice(&bytes);
         }
         "pubkey" | "publicKey" => {
@@ -429,8 +436,8 @@ fn int(
 }
 
 fn encode_struct(
-    idl: &Idl,
-    b: &mut Budget,
+    types: &[Value],
+    budget: &mut Budget,
     out: &mut Vec<u8>,
     node: &Value,
     value: &Value,
@@ -456,14 +463,14 @@ fn encode_struct(
         let f_val = obj
             .get(f_name)
             .ok_or_else(|| EncodeError::MissingField(path.clone()))?;
-        encode(idl, b, out, f_ty, f_val, &path)?;
+        encode_value_with(types, budget, out, f_ty, f_val, &path)?;
     }
     Ok(())
 }
 
 fn encode_enum(
-    idl: &Idl,
-    b: &mut Budget,
+    types: &[Value],
+    budget: &mut Budget,
     out: &mut Vec<u8>,
     node: &Value,
     value: &Value,
@@ -511,34 +518,28 @@ fn encode_enum(
     // Fielded variant → encode the payload struct-style.
     if let Some(fields) = variants[idx].get("fields").and_then(|f| f.as_array()) {
         let payload =
-            payload
-                .and_then(|p| p.as_object())
+            payload.ok_or_else(|| EncodeError::MissingField(format!("{field}.fields")))?;
+        if crate::types::tuple_fields(fields) {
+            let items = payload
+                .as_array()
+                .filter(|v| v.len() == fields.len())
                 .ok_or_else(|| EncodeError::TypeMismatch {
-                    field: field.to_string(),
-                    expected: format!("fields object for variant `{variant_name}`"),
+                    field: field.into(),
+                    expected: format!("tuple with {} fields", fields.len()),
                 })?;
-        for f in fields {
-            let f_name = f.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
-                EncodeError::BadTypeNode(format!("variant `{variant_name}` field missing name"))
-            })?;
-            let f_ty = f.get("type").ok_or_else(|| {
-                EncodeError::BadTypeNode(format!(
-                    "variant `{variant_name}` field `{f_name}` missing type"
-                ))
-            })?;
-            let path = format!("{field}.{f_name}");
-            let f_val = payload
-                .get(f_name)
-                .ok_or_else(|| EncodeError::MissingField(path.clone()))?;
-            encode(idl, b, out, f_ty, f_val, &path)?;
+            for (i, (ty, item)) in fields.iter().zip(items).enumerate() {
+                encode_value_with(types, budget, out, ty, item, &format!("{field}[{i}]"))?;
+            }
+        } else {
+            encode_struct(types, budget, out, &variants[idx], payload, field)?;
         }
     }
     Ok(())
 }
 
 fn encode_option(
-    idl: &Idl,
-    b: &mut Budget,
+    types: &[Value],
+    budget: &mut Budget,
     out: &mut Vec<u8>,
     inner: &Value,
     value: &Value,
@@ -548,14 +549,14 @@ fn encode_option(
         out.push(0);
     } else {
         out.push(1);
-        encode(idl, b, out, inner, value, field)?;
+        encode_value_with(types, budget, out, inner, value, field)?;
     }
     Ok(())
 }
 
 fn encode_vec(
-    idl: &Idl,
-    b: &mut Budget,
+    types: &[Value],
+    budget: &mut Budget,
     out: &mut Vec<u8>,
     inner: &Value,
     value: &Value,
@@ -565,13 +566,16 @@ fn encode_vec(
         field: field.to_string(),
         expected: "array (vec)".to_string(),
     })?;
-    out.extend_from_slice(&(arr.len() as u32).to_le_bytes());
-    encode_elements(idl, b, out, inner, arr, field)
+    out.extend_from_slice(&length(arr.len())?.to_le_bytes());
+    for (i, item) in arr.iter().enumerate() {
+        encode_value_with(types, budget, out, inner, item, &format!("{field}[{i}]"))?;
+    }
+    Ok(())
 }
 
 fn encode_array(
-    idl: &Idl,
-    b: &mut Budget,
+    types: &[Value],
+    budget: &mut Budget,
     out: &mut Vec<u8>,
     arr_node: &Value,
     value: &Value,
@@ -589,8 +593,8 @@ fn encode_array(
     let inner = &pair[0];
     let n = pair[1]
         .as_u64()
-        .ok_or_else(|| EncodeError::BadTypeNode("array length not a number".to_string()))?
-        as usize;
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| EncodeError::BadTypeNode("invalid array length".into()))?;
     let arr = value.as_array().ok_or_else(|| EncodeError::TypeMismatch {
         field: field.to_string(),
         expected: format!("array of {n} (fixed)"),
@@ -603,17 +607,10 @@ fn encode_array(
         });
     }
     // Fixed arrays carry NO length prefix (Borsh).
-    encode_elements(idl, b, out, inner, arr, field)
-}
-
-// --- small helpers mirrored from the walker (kept private to each side) ---
-
-fn defined_name(node: &Value) -> Option<&str> {
-    let def = node.get("defined")?;
-    if let Some(s) = def.as_str() {
-        return Some(s);
+    for (i, item) in arr.iter().enumerate() {
+        encode_value_with(types, budget, out, inner, item, &format!("{field}[{i}]"))?;
     }
-    def.get("name").and_then(|n| n.as_str())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -771,12 +768,12 @@ mod tests {
     #[test]
     fn native_instruction_uses_variable_width_discriminator() {
         let idl = Idl::from_value(json!({
-            "name": "system",
+            "name": "system", "address":"p",
             "version": "1.0.0",
             "framework": "native",
             "instructions": [{
                 "name": "transfer",
-                "native_discriminator": [2, 0, 0, 0],
+                "native_discriminator": [2, 0, 0, 0], "discriminator":[3,0,0,0],
                 "accounts": [],
                 "args": [{ "name": "lamports", "type": "u64" }]
             }]
@@ -787,6 +784,13 @@ mod tests {
             .expect("native transfer encodes");
 
         assert_eq!(&data[..4], &2u32.to_le_bytes());
+        let schema = crate::ProgramSchema::from_idl(&idl).unwrap();
+        assert_eq!(
+            schema
+                .encode_instruction("transfer", &json!({"lamports":10_000_000}), &[])
+                .unwrap(),
+            data
+        );
         assert_eq!(&data[4..], &10_000_000u64.to_le_bytes());
     }
 
@@ -911,7 +915,6 @@ mod tests {
         let err = encode_instruction(&idl, "do_it", &json!({ "small": 300 })).unwrap_err();
         assert!(matches!(err, EncodeError::OutOfRange { ty: "u8", .. }));
     }
-
     /// RV-SDK3 C6: a type referring to itself is an error, never a stack
     /// overflow.
     #[test]
@@ -923,6 +926,6 @@ mod tests {
             json!([{ "name": "A", "type": { "defined": "A" } }]),
         );
         let err = encode_instruction(&idl, "do_it", &json!({ "a": 1 })).unwrap_err();
-        assert!(matches!(err, EncodeError::BadTypeNode(_)), "{err}");
+        assert!(matches!(err, EncodeError::Unsupported(_)), "{err}");
     }
 }

@@ -1,0 +1,47 @@
+{
+  "address": "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+  "framework": "anchor",
+  "metadata": {
+    "name": "marinade_finance",
+    "version": "0.1.0"
+  },
+  "instructions": [
+    {
+      "name": "deposit",
+      "discriminator": [
+        242,
+        35,
+        198,
+        137,
+        82,
+        225,
+        242,
+        182
+      ],
+      "accounts": [
+        {"name": "state", "writable": true},
+        {"name": "msol_mint", "writable": true},
+        {"name": "liq_pool_sol_leg_pda", "writable": true},
+        {"name": "liq_pool_msol_leg", "writable": true},
+        {
+          "name": "liq_pool_msol_leg_authority"
+        },
+        {"name": "reserve_pda", "writable": true},
+        {"name": "transfer_from", "writable": true, "signer": true},
+        {"name": "mint_to", "writable": true},
+        {
+          "name": "msol_mint_authority"
+        },
+        {
+          "name": "system_program"
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {"name": "lamports", "type": "u64"}
+      ]
+    }
+  ]
+}
