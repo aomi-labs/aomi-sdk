@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Package manifests and guest contract lookups recognize Plasma mainnet (`plasma`, chain ID 9745).
+
 Contract `aomi:package@2.0.0` (one cut, CONTRACT.md §15) now also carries the `trace`
 interface of the `trace/display` line (§18): `aomi_sdk::Trace`, `Outcome::trace`,
 `aomi_sandbox::trace::Summary`, `CallOutput.trace`, and a fixture's `trace` field. There is
