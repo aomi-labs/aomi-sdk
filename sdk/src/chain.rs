@@ -42,6 +42,7 @@ pub const EVM_CHAINS: &[(&str, u64)] = &[
     ("worldchain", 480),
     ("stable", 988),
     ("hyperevm", 999),
+    ("plasma", 9745),
     ("tempo", 4217),
     ("avalanche", 43114),
     ("katana", 747474),

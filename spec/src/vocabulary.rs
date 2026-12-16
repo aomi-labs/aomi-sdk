@@ -7,7 +7,7 @@ use aomi_sandbox::Family;
 /// `chains` hold these names and the wildcards `evm:*` and `svm:*`; each
 /// backend expands the wildcards to the chains it has providers for. A
 /// name this backend does not serve is valid; it drops out at turn start.
-pub const CHAINS: [(&str, Family, Option<u64>); 25] = [
+pub const CHAINS: [(&str, Family, Option<u64>); 26] = [
     ("ethereum", Family::Evm, Some(1)),
     ("sepolia", Family::Evm, Some(11155111)),
     ("arbitrum", Family::Evm, Some(42161)),
@@ -29,6 +29,7 @@ pub const CHAINS: [(&str, Family, Option<u64>); 25] = [
     ("worldchain", Family::Evm, Some(480)),
     ("stable", Family::Evm, Some(988)),
     ("hyperevm", Family::Evm, Some(999)),
+    ("plasma", Family::Evm, Some(9745)),
     ("tempo", Family::Evm, Some(4217)),
     ("avalanche", Family::Evm, Some(43114)),
     ("katana", Family::Evm, Some(747474)),
