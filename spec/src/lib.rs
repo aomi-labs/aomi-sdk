@@ -17,6 +17,7 @@
 
 pub mod guards;
 pub mod position;
+pub use position::PositionView;
 pub mod tool_schema;
 pub mod vocabulary;
 

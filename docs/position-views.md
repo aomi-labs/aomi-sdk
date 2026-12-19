@@ -31,3 +31,20 @@ Append a derived JSON object file to check that the script output supplies every
 ```
 
 Other blocks include `metric` (label, value, optional hint), `slider` (unique key, label, min, max, step, initial, unit), `range` (lower, upper, value, points) and `bars` (label, points). Series contain 1–256 nonnegative numbers. Sliders allow up to 10,000 steps. Numeric gauge literals use percentage points. Bound gauge and range values require numeric results.
+
+## Distribution
+
+Register each view under the ID of the reader it describes in the package's
+`aomi.yaml`.
+
+```yaml
+views:
+  positions:
+    loans: borrow
+```
+
+For reader `loans`, the release includes `positions/borrow/query.json`,
+`view.json`, `derive.star` and, when present, `formats.json`. Local fixtures
+and preview configuration stay outside the release. Changing any included
+bytes changes the digest. The host calls `Bundle::position_view("loans")`
+on that release. A missing view leaves the standard position display intact.

@@ -161,6 +161,9 @@ impl PackageManifest {
             crate::aomi_yaml::read(text).map_err(|e| invalid(format!("{MANIFEST}: {e}")))?;
         let mut manifest = Self::read(toml_of(&value).expect("a map"))?;
         // The release row keeps what only aomi.yaml says beside the rest.
+        if !extras.views.positions.is_empty() {
+            manifest.json["views"] = json!(extras.views);
+        }
         if !extras.tokens.is_empty() {
             manifest.json["tokens"] = json!(extras.tokens);
         }
@@ -198,6 +201,7 @@ impl PackageManifest {
     /// stay in [`Self::json`].
     pub fn stored(json: &Value) -> Result<Self, ReleaseRejection> {
         let mut rest = json.clone();
+        let views = rest.as_object_mut().and_then(|m| m.remove("views"));
         let parts = rest.as_object_mut().and_then(|m| m.remove("parts"));
         let uses = rest.as_object_mut().and_then(|m| m.remove("uses"));
         let (tokens, portfolio) = match rest.as_object_mut() {
@@ -207,6 +211,12 @@ impl PackageManifest {
         let value = toml_of(&rest).ok_or_else(|| invalid(format!("{MANIFEST}: not a table")))?;
         let mut manifest = Self::read(value)?;
         let bad = |key: &str, e: serde_json::Error| invalid(format!("{MANIFEST}: {key}: {e}"));
+        if let Some(views) = views {
+            manifest.extras.views =
+                serde_json::from_value(views.clone()).map_err(|e| bad("views", e))?;
+            manifest.extras.views.validate().map_err(invalid)?;
+            manifest.json["views"] = views;
+        }
         if let Some(tokens) = tokens {
             manifest.extras.tokens =
                 serde_json::from_value(tokens.clone()).map_err(|e| bad("tokens", e))?;
@@ -322,6 +332,9 @@ impl PackageManifest {
     pub fn members(&self) -> BTreeSet<String> {
         let mut members = BTreeSet::from([MANIFEST.to_owned(), PROVENANCE.to_owned()]);
         members.extend(self.assets().map(str::to_owned));
+        for dir in self.extras.views.positions.values() {
+            members.extend(crate::position::paths(dir));
+        }
         if !self.contracts.is_empty() {
             members.insert(DESCRIPTOR.to_owned());
             members.extend(
@@ -343,6 +356,9 @@ impl PackageManifest {
             .filter_map(|(label, contract)| contract.interface(label))
             .collect();
         optional.insert(PROVENANCE.to_owned());
+        for dir in self.extras.views.positions.values() {
+            optional.insert(format!("positions/{dir}/formats.json"));
+        }
         for path in self.assets() {
             optional.remove(path);
         }
@@ -485,6 +501,18 @@ impl PackageManifest {
             (declared.difference(&optional)).find(|path| !members.contains_key(*path))
         {
             return Err(invalid(format!("{path} is not in the bundle")));
+        }
+        for dir in self
+            .extras
+            .views
+            .positions
+            .values()
+            .collect::<BTreeSet<_>>()
+        {
+            crate::position::PositionView::from_members(dir, members)
+                .ok_or_else(|| invalid(format!("incomplete view positions/{dir}")))?
+                .check()
+                .map_err(|e| invalid(format!("positions/{dir}: {e:#}")))?;
         }
         if let Some(icon) = &self.icon {
             check_icon(icon, &members[icon]).map_err(|e| invalid(format!("icon {icon}: {e}")))?;

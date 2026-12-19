@@ -1,5 +1,5 @@
 //! `aomi.yaml`, the package manifest of contract 2 (Part C of the design):
-//! eight top-level keys, facts only. [`read`] checks the file and maps it to
+//! top-level keys, facts only. [`read`] checks the file and maps it to
 //! the sections the rest of the crate already validates and compiles
 //! (`[package]`, `[contracts.<label>]` with each contract's calls,
 //! `[network]`, `[[secrets]]`, `[limits]`, `[capabilities]`), so the same
@@ -24,6 +24,8 @@ pub const AOMI_YAML: &str = "aomi.yaml";
 #[serde(deny_unknown_fields)]
 pub struct AomiYaml {
     pub package: Package,
+    #[serde(default)]
+    pub views: Views,
     /// The part of another package this one is a fork of:
     /// `publisher/package:part@range`.
     #[serde(default)]
@@ -317,9 +319,40 @@ pub struct PacedHost {
     pub skip_with: Option<String>,
 }
 
+/// Package-owned views, grouped by the host surface that renders them.
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Views {
+    /// Reader ID to directory name under positions/.
+    #[serde(default)]
+    pub positions: std::collections::BTreeMap<String, String>,
+}
+
+impl Views {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.positions.len() > 16 {
+            return Err("views.positions: at most 16 readers".into());
+        }
+        for name in self.positions.keys().chain(self.positions.values()) {
+            if name.is_empty()
+                || name.len() > 64
+                || !name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                })
+            {
+                return Err(format!(
+                    "views.positions: invalid reader or directory {name:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// What only `aomi.yaml` says, kept beside the compiled sections.
 #[derive(Clone, Debug, Default)]
 pub struct Extras {
+    pub views: Views,
     /// Contract labels grouped by the part which reads them.
     pub parts: IndexMap<String, Vec<String>>,
     /// Contract label to the external reader requested at publish.
@@ -442,7 +475,11 @@ fn merge<T>(
 }
 
 fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras), String> {
-    let mut extras = Extras::default();
+    file.views.validate()?;
+    let mut extras = Extras {
+        views: file.views.clone(),
+        ..Default::default()
+    };
     if let Some(uses) = &file.uses {
         reader_reference(uses, true).map_err(|e| format!("uses: {e}"))?;
         if !file.contracts.values().any(|c| c.claim.is_some()) {

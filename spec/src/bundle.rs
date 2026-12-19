@@ -356,6 +356,12 @@ impl Bundle {
         self.provenance.as_ref()
     }
 
+    /// Descriptor bytes for the named reader, validated when opening the bundle.
+    pub fn position_view(&self, reader: &str) -> Option<crate::position::PositionView<'_>> {
+        let dir = self.manifest.extras.views.positions.get(reader)?;
+        crate::position::PositionView::from_members(dir, &self.members)
+    }
+
     /// A declared member's bytes, such as a skill file.
     pub fn member(&self, path: &str) -> Option<&[u8]> {
         self.members.get(path).map(Vec::as_slice)
@@ -908,6 +914,45 @@ mod tests {
             (both.version, both.writes, both.spenders),
             (alone.version, alone.writes, alone.spenders)
         );
+    }
+
+    #[test]
+    fn position_view_release_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        let dir = folder.join("positions/borrow");
+        std::fs::create_dir_all(&dir).unwrap();
+        let yaml = "package:\n  name: lend\n  display_name: Lend\n  description: Example lender.\n  version: 1.0.0\n  engine: ^2.0\nviews:\n  positions: { loans: borrow }\n";
+        std::fs::write(folder.join(MANIFEST), yaml).unwrap();
+        std::fs::write(
+            dir.join("query.json"),
+            r#"{"version":1,"sources":[{"id":"loan","source":"reader.position"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("view.json"),r#"{"version":1,"tabs":[{"label":"Loan","blocks":[{"type":"metric","label":"Ratio","value":"$ltv"}]}]}"#).unwrap();
+        std::fs::write(dir.join("derive.star"), r#"{"ltv": 100}"#).unwrap();
+        std::fs::write(dir.join("preview.json"), "local only").unwrap();
+        let pack = || Bundle::pack(folder, None, &EvaluatorIds, &BuiltBy::spec());
+        let first = pack().unwrap();
+        assert!(first.position_view("loans").unwrap().formats.is_none());
+        assert!(first.member("positions/borrow/preview.json").is_none());
+        assert!(first.position_view("borrow").is_none());
+        std::fs::write(dir.join("formats.json"), r#"{"ltv":"%:100:2"}"#).unwrap();
+        let next = pack().unwrap();
+        assert_ne!(first.digest(), next.digest());
+        let bundle = Bundle::open(next.bytes().to_vec(), &EvaluatorIds).unwrap();
+        assert_eq!(
+            bundle.position_view("loans").unwrap().derive,
+            br#"{"ltv": 100}"#
+        );
+        let stored = PackageManifest::stored(&bundle.release_manifest(&[])).unwrap();
+        assert_eq!(stored.extras.views.positions["loans"], "borrow");
+        let mut files = bundle.members;
+        files.insert("positions/borrow/view.json".into(), b"{}".to_vec());
+        assert!(Bundle::open(encode(&files).unwrap(), &EvaluatorIds).is_err());
+        std::fs::write(dir.join("formats.json"), r#"{"ltv":"%:0:1"}"#).unwrap();
+        assert!(pack().is_err());
+        assert!(PackageManifest::parse(&yaml.replace("borrow", "../borrow")).is_err());
     }
 
     /// RV19 F14: an asset that is also an address-only entry's optional

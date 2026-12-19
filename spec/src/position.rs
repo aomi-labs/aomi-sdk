@@ -299,19 +299,65 @@ fn check_formats(bytes: &[u8], bindings: &Bindings) -> Result<()> {
     Ok(())
 }
 
+/// Read-only files supplied by one position extension.
+#[derive(Debug, Clone, Copy)]
+pub struct PositionView<'a> {
+    pub query: &'a [u8],
+    pub view: &'a [u8],
+    pub derive: &'a [u8],
+    pub formats: Option<&'a [u8]>,
+}
+
+#[cfg(feature = "release")]
+pub(crate) fn paths(dir: &str) -> [String; 4] {
+    ["query.json", "view.json", "derive.star", "formats.json"]
+        .map(|file| format!("positions/{dir}/{file}"))
+}
+
+impl<'a> PositionView<'a> {
+    #[cfg(feature = "release")]
+    pub(crate) fn from_members(dir: &str, members: &'a BTreeMap<String, Vec<u8>>) -> Option<Self> {
+        let [query, view, derive, formats] =
+            paths(dir).map(|path| members.get(&path).map(Vec::as_slice));
+        Some(Self {
+            query: query?,
+            view: view?,
+            derive: derive?,
+            formats,
+        })
+    }
+
+    /// Check the query and presentation contract. The host separately compiles
+    /// the script in its restricted runtime before it can run.
+    pub fn check(&self) -> Result<Bindings> {
+        check_query(self.query).context("query.json")?;
+        let bindings = check_view(self.view).context("view.json")?;
+        if let Some(formats) = self.formats {
+            ensure!(formats.len() <= 16384, "oversize formats.json");
+            check_formats(formats, &bindings).context("formats.json")?;
+        }
+        ensure!(
+            self.derive.len() <= 65536 && !std::str::from_utf8(self.derive)?.trim().is_empty(),
+            "invalid derive.star"
+        );
+        Ok(bindings)
+    }
+}
+
 /// Check a local bundle's descriptors and fixture envelopes without executing code.
 pub fn check_directory(dir: &Path) -> Result<Bindings> {
-    check_query(&read(&dir.join("query.json"), 16384)?).context("query.json")?;
-    let bindings = check_view(&read(&dir.join("view.json"), 65536)?).context("view.json")?;
     let formats = dir.join("formats.json");
-    if formats.try_exists()? {
-        check_formats(&read(&formats, 16384)?, &bindings).context("formats.json")?;
+    let formats = formats
+        .try_exists()?
+        .then(|| read(&formats, 16384))
+        .transpose()?;
+    let bindings = PositionView {
+        query: &read(&dir.join("query.json"), 16384)?,
+        view: &read(&dir.join("view.json"), 65536)?,
+        derive: &read(&dir.join("derive.star"), 65536)?,
+        formats: formats.as_deref(),
     }
-    let script = read(&dir.join("derive.star"), 65536)?;
-    ensure!(
-        !std::str::from_utf8(&script)?.trim().is_empty(),
-        "empty derive.star"
-    );
+    .check()?;
     let fixtures = dir.join("fixtures");
     ensure!(
         fs::symlink_metadata(&fixtures)?.is_dir(),

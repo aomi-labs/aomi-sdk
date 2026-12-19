@@ -260,6 +260,16 @@
             "string",
             "null"
           ]
+        },
+        "views": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Views"
+            }
+          ],
+          "default": {
+            "positions": {}
+          }
         }
       },
       "required": [
@@ -1296,6 +1306,21 @@
             "type": "string"
           },
           "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Views": {
+      "additionalProperties": false,
+      "description": "Package-owned views, grouped by the host surface that renders them.",
+      "properties": {
+        "positions": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Reader ID to directory name under positions/.",
+          "type": "object"
         }
       },
       "type": "object"
