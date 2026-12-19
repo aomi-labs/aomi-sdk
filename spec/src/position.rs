@@ -10,21 +10,6 @@ use std::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Query {
-    version: u8,
-    sources: Vec<Source>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Source {
-    id: String,
-    source: String,
-    #[serde(default)]
-    args: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct View {
     version: u8,
     tabs: Vec<Tab>,
@@ -200,7 +185,7 @@ pub fn check_view(bytes: &[u8]) -> Result<Bindings> {
                     text(&label, 96)?;
                     text(&unit, 16)?;
                     ensure!(
-                        identifier(&key) && sliders.insert(key),
+                        identifier(&key) && key != "position" && sliders.insert(key),
                         "invalid or duplicate slider key"
                     );
                     ensure!(
@@ -234,39 +219,6 @@ pub fn check_view(bytes: &[u8]) -> Result<Bindings> {
 fn field(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
-/// Validate an ordered, read-only source plan. The host authorizes each source.
-pub fn check_query(bytes: &[u8]) -> Result<()> {
-    ensure!(bytes.len() <= 16384, "oversize query");
-    let plan: Query = serde_json::from_slice(bytes)?;
-    ensure!(
-        plan.version == 1 && (1..=16).contains(&plan.sources.len()),
-        "expected v1 with 1–16 sources"
-    );
-    let mut ids = BTreeSet::new();
-    for s in plan.sources {
-        ensure!(
-            field(&s.id) && s.id != "wallet" && s.source.split('.').all(field),
-            "invalid source {}",
-            s.id
-        );
-        ensure!(s.args.len() <= 16, "too many arguments");
-        for (key, arg) in s.args {
-            ensure!(field(&key) && arg.len() <= 512, "invalid argument {key}");
-            if let Some(reference) = arg.strip_prefix('$') {
-                ensure!(
-                    reference == "wallet"
-                        || reference
-                            .split_once('.')
-                            .is_some_and(|(id, key)| ids.contains(id) && field(key)),
-                    "invalid reference {arg}"
-                );
-            }
-        }
-        ensure!(ids.insert(s.id), "duplicate source ID");
-    }
-    Ok(())
-}
-
 fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
     let meta = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
     ensure!(
@@ -302,42 +254,37 @@ fn check_formats(bytes: &[u8], bindings: &Bindings) -> Result<()> {
 /// Read-only files supplied by one position extension.
 #[derive(Debug, Clone, Copy)]
 pub struct PositionView<'a> {
-    pub query: &'a [u8],
     pub view: &'a [u8],
     pub derive: &'a [u8],
     pub formats: Option<&'a [u8]>,
 }
 
 #[cfg(feature = "release")]
-pub(crate) fn paths(dir: &str) -> [String; 4] {
-    ["query.json", "view.json", "derive.star", "formats.json"]
-        .map(|file| format!("positions/{dir}/{file}"))
+pub(crate) fn paths(dir: &str) -> [String; 3] {
+    ["view.json", "derive.star", "formats.json"].map(|file| format!("positions/{dir}/{file}"))
 }
 
 impl<'a> PositionView<'a> {
     #[cfg(feature = "release")]
     pub(crate) fn from_members(dir: &str, members: &'a BTreeMap<String, Vec<u8>>) -> Option<Self> {
-        let [query, view, derive, formats] =
-            paths(dir).map(|path| members.get(&path).map(Vec::as_slice));
+        let [view, derive, formats] = paths(dir).map(|path| members.get(&path).map(Vec::as_slice));
         Some(Self {
-            query: query?,
             view: view?,
             derive: derive?,
             formats,
         })
     }
 
-    /// Check the query and presentation contract. The host separately compiles
+    /// Check the presentation contract. The host separately compiles
     /// the script in its restricted runtime before it can run.
     pub fn check(&self) -> Result<Bindings> {
-        check_query(self.query).context("query.json")?;
         let bindings = check_view(self.view).context("view.json")?;
         if let Some(formats) = self.formats {
             ensure!(formats.len() <= 16384, "oversize formats.json");
             check_formats(formats, &bindings).context("formats.json")?;
         }
         ensure!(
-            self.derive.len() <= 65536 && !std::str::from_utf8(self.derive)?.trim().is_empty(),
+            self.derive.len() <= 8192 && !std::str::from_utf8(self.derive)?.trim().is_empty(),
             "invalid derive.star"
         );
         Ok(bindings)
@@ -352,9 +299,8 @@ pub fn check_directory(dir: &Path) -> Result<Bindings> {
         .then(|| read(&formats, 16384))
         .transpose()?;
     let bindings = PositionView {
-        query: &read(&dir.join("query.json"), 16384)?,
         view: &read(&dir.join("view.json"), 65536)?,
-        derive: &read(&dir.join("derive.star"), 65536)?,
+        derive: &read(&dir.join("derive.star"), 8192)?,
         formats: formats.as_deref(),
     }
     .check()?;
@@ -417,19 +363,8 @@ mod tests {
         assert!(check_view(json!({"version":1,"tabs":[tab,tab]}).to_string().as_bytes()).is_err());
     }
     #[test]
-    fn query_order_is_explicit() {
-        let a = json!({"id":"a","source":"dex.pool","args":{"owner":"$wallet"}});
-        let b = json!({"id":"b","source":"dex.tick","args":{"pool":"$a.id"}});
-        let plan = |sources: Value| {
-            check_query(
-                json!({"version":1,"sources":sources})
-                    .to_string()
-                    .as_bytes(),
-            )
-        };
-        assert!(plan(json!([a, b])).is_ok());
-        assert!(plan(json!([b, a])).is_err());
-        assert!(plan(json!([a, a])).is_err());
+    fn reserved_slider_key() {
+        assert!(single(json!({"type":"slider","key":"position","label":"A","min":0,"max":10,"step":1,"initial":1,"unit":"%"})).is_err());
     }
     #[test]
     fn formats_are_bounded() {
@@ -443,15 +378,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         fs::create_dir(dir.join("fixtures")).unwrap();
-        fs::write(
-            dir.join("query.json"),
-            r#"{"version":1,"sources":[{"id":"pool","source":"dex.pool"}]}"#,
-        )
-        .unwrap();
         fs::write(dir.join("view.json"),r#"{"version":1,"tabs":[{"label":"Range","blocks":[{"type":"note","text":"Example"}]}]}"#).unwrap();
         fs::write(dir.join("derive.star"), "{}").unwrap();
         assert!(check_directory(dir).is_err());
         fs::write(dir.join("fixtures/base.json"), r#"{"price":61}"#).unwrap();
         assert!(check_directory(dir).is_ok());
+        fs::write(dir.join("derive.star"), "x".repeat(8193)).unwrap();
+        assert!(check_directory(dir).is_err());
     }
 }

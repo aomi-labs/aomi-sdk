@@ -21,12 +21,24 @@ const JUPITER_REPLY: &str =
     r#"{"So11111111111111111111111111111111111111112":{"usdPrice":150.25}}"#;
 const MINT: &str = "So11111111111111111111111111111111111111112";
 
-struct Secrets(Option<&'static str>);
+#[derive(Default)]
+struct Services {
+    secret: Option<&'static str>,
+    observations: std::sync::Mutex<Vec<Value>>,
+}
 
 #[async_trait::async_trait]
-impl HostServices for Secrets {
+impl HostServices for Services {
+    async fn position_evidence(&self, contract: &str, id: Option<&str>, data: &str) {
+        self.observations.lock().unwrap().push(json!([
+            contract,
+            id,
+            serde_json::from_str::<Value>(data).unwrap()
+        ]));
+    }
+
     async fn secret(&self, _: &str, _: &str, _: SecretOwner, _: Option<&str>) -> Option<String> {
-        self.0.map(str::to_owned)
+        self.secret.map(str::to_owned)
     }
 
     async fn evm_read(&self, _: u64, _: &View, _: &str, _: &Value) -> Result<ReadReply, Error> {
@@ -79,7 +91,10 @@ async fn price(
         public: false,
         continuation: None,
     };
-    let services = Arc::new(Secrets(secret));
+    let services = Arc::new(Services {
+        secret,
+        ..Default::default()
+    });
     sandbox
         .call(module, "price", &args.to_string(), ctx, services)
         .await
@@ -190,16 +205,16 @@ async fn an_svm_only_reader_reads_account_items() {
         chain: Chain::Svm("mainnet-beta".into()),
         block: None,
     };
-    let services = || Arc::new(Secrets(None));
+    let services = Arc::new(Services::default());
     let account = "Stake11111111111111111111111111111111111111";
     let confirmed = sandbox
-        .confirm(&module, "stakes", account, at(), services())
+        .confirm(&module, "stakes", account, at(), services.clone())
         .await;
     assert!(confirmed.result.unwrap());
     let wallet = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
     let item = aomi_sandbox::Item::Account(account.into());
     let read = sandbox
-        .read(&module, "stakes", &[item], wallet, at(), services())
+        .read(&module, "stakes", &[item], wallet, at(), services.clone())
         .await;
     let positions = read.result.unwrap();
     assert_eq!(positions.len(), 1);
@@ -213,6 +228,24 @@ async fn an_svm_only_reader_reads_account_items() {
         (account, Some(wallet), "1000000000")
     );
     assert!(matches!(p.kind, aomi_sandbox::PositionKind::Staked));
+    assert_eq!(
+        *services.observations.lock().unwrap(),
+        [json!([account,wallet,{"stake":1000000000}])]
+    );
+    // Two indistinguishable returned positions cannot share one observation.
+    let duplicate = || aomi_sandbox::Item::Account(account.into());
+    let read = sandbox
+        .read(
+            &module,
+            "stakes",
+            &[duplicate(), duplicate()],
+            wallet,
+            at(),
+            services.clone(),
+        )
+        .await;
+    assert_eq!(read.result.unwrap().len(), 2);
+    assert_eq!(services.observations.lock().unwrap().len(), 1);
 }
 
 /// A9: an API-only position: no inventory candidate, the reader's
@@ -231,7 +264,13 @@ async fn discover_finds_what_no_inventory_lists() {
     };
     let wallet = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
     let found = sandbox
-        .discover(&module, "stakes", wallet, at(), Arc::new(Secrets(None)))
+        .discover(
+            &module,
+            "stakes",
+            wallet,
+            at(),
+            Arc::new(Services::default()),
+        )
         .await
         .result
         .unwrap();
@@ -246,12 +285,12 @@ async fn discover_finds_what_no_inventory_lists() {
             &found,
             wallet,
             at(),
-            Arc::new(Secrets(None)),
+            Arc::new(Services::default()),
         )
         .await;
     assert_eq!(read.result.unwrap()[0].contract, *account);
     let unknown = sandbox
-        .discover(&module, "nope", wallet, at(), Arc::new(Secrets(None)))
+        .discover(&module, "nope", wallet, at(), Arc::new(Services::default()))
         .await;
     assert!(
         matches!(unknown.result, Err(aomi_sandbox::ReadError::Package(e)) if e.code == "unknown_reader")

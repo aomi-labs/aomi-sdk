@@ -249,6 +249,7 @@ is `spec/aomi.schema.json`. YAML rules: one document; addresses are quoted strin
 | `contracts` | no | per label (`[a-z0-9-]`): `name`, `abi` or `idl` (path; `abi/<label>.json` / `idl/<label>.json` when left out), `icon`, and either `addresses` (by chain name) or `claim` (exactly one of `address` (a `label.function` returning `address[]`, or addresses by chain), `parent` (+ `confirm`, a function of the parent taking an address and returning bool), `nft`, `account { program, type, owner }`, `api: rust`); `uses` is reserved |
 | `tokens` | no | per label: a reference (`publisher/package:name`; a bare `publisher/package` only for a contract label of the same name, matched by address) or a definition (`address` unless a contract of the same label has it, `symbol`, `name`, `decimals` (one number or one per chain; required, held to the chain when the release is approved), `underlying`, `price`: `market` \| `{ market: id }` \| `{ rate }` (needs `underlying`) \| `{ oracle }`, `icon`, `tags`, `alias`). Every token fact compiles into its label's `descriptor.json` entry (`token`), so the release's envelope binds it. A native coin is a label whose every address is `native` (below) |
 | `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a builtin id) |
+| `views` | no | `positions`: exported reader ID → directory under `positions/` containing `view.json`, `derive.star` (8192 bytes maximum) and optional `formats.json`. The host reserves `position` for reader evidence. |
 | `portfolio` | no | `watch`: contract label → event → exactly one of `position`, `holder`, `range: [a, b]`, each an argument of the event |
 | `permissions` | no | `http` (host names, or `{ host, rate, burst, weights, max_wait, skip_with }`), `secrets` (§6), `limits` (§9), `transactions` (`evm`, `svm`), `signatures` |
 | `uses`, `parts` | no | reserved: refused until resolving a part to one release at publish is built |
@@ -421,13 +422,13 @@ Nothing listed for 1.0.0.
 ## 14. Versions
 
 - The WIT package is `aomi:package@MAJOR.MINOR.PATCH`. A component imports each interface it
-  uses at the version it was built with, e.g. `aomi:package/chain@2.0.0`. An interface the code
+  uses at the version it was built with, e.g. `aomi:package/chain@2.1.0`. An interface the code
   never calls is not imported; `types` always is.
 - `package.engine` is the range of `aomi:package` versions the author accepts. Packing and
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.0.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.1.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -447,7 +448,7 @@ Nothing listed for 1.0.0.
   case; changing a signature, record, variant or enum (adding a case to `outcome` or
   `position-kind` included); changing what an existing call means or refuses.
 - **1.x → 2.0 was one coordinated cut** (10 Dec 2026), not served side by side: the host
-  serves `2.0.0` only, every package is converted (`migrate`) and republished once, and a 1.x
+  initially served `2.0.0` only, every package was converted (`migrate`) and republished once, and a 1.x
   release does not open after the host deploys. There is no alias, shim or dual read. A later
   major decides again, in this file, whether it is a cut or served beside the one before (a
   second binding module, `SERVED` with both, the `describe()` check per major).

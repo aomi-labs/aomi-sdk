@@ -26,10 +26,13 @@ impl Portfolio for Stakes {
         let owner = wallet.svm()?;
         Ok((accounts.into_iter())
             .map(|Account(key)| {
-                Staked::new(key)
+                let position: Position = Staked::new(key)
                     .id(owner)
                     .staked(WSOL, 1_000_000_000u64)
-                    .into()
+                    .into();
+                let evidence = aomi_sdk::serde_json::json!({"stake":1000000000});
+                let _ = aomi_sdk::portfolio::publish_evidence(&position, &evidence);
+                position
             })
             .collect())
     }

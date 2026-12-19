@@ -924,11 +924,6 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let yaml = "package:\n  name: lend\n  display_name: Lend\n  description: Example lender.\n  version: 1.0.0\n  engine: ^2.0\nviews:\n  positions: { loans: borrow }\n";
         std::fs::write(folder.join(MANIFEST), yaml).unwrap();
-        std::fs::write(
-            dir.join("query.json"),
-            r#"{"version":1,"sources":[{"id":"loan","source":"reader.position"}]}"#,
-        )
-        .unwrap();
         std::fs::write(dir.join("view.json"),r#"{"version":1,"tabs":[{"label":"Loan","blocks":[{"type":"metric","label":"Ratio","value":"$ltv"}]}]}"#).unwrap();
         std::fs::write(dir.join("derive.star"), r#"{"ltv": 100}"#).unwrap();
         std::fs::write(dir.join("preview.json"), "local only").unwrap();
@@ -947,6 +942,8 @@ mod tests {
         );
         let stored = PackageManifest::stored(&bundle.release_manifest(&[])).unwrap();
         assert_eq!(stored.extras.views.positions["loans"], "borrow");
+        assert!(stored.check_readers(&[]).is_err());
+        assert!(stored.check_readers(&[("loans".into(), None)]).is_ok());
         let mut files = bundle.members;
         files.insert("positions/borrow/view.json".into(), b"{}".to_vec());
         assert!(Bundle::open(encode(&files).unwrap(), &EvaluatorIds).is_err());

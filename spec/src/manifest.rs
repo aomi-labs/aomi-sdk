@@ -717,6 +717,11 @@ impl PackageManifest {
                 return Err(invalid(format!("duplicate reader name {name}")));
             }
         }
+        for name in self.extras.views.positions.keys() {
+            if !exports.contains_key(name) {
+                return Err(invalid(format!("views.positions.{name}: no such reader")));
+            }
+        }
         let readers = exports.iter().map(|(name, part)| (name.as_str(), *part));
         for (label, contract) in &self.contracts {
             if contract.claim.is_some()
