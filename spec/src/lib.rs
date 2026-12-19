@@ -16,6 +16,7 @@
 //! [`guards::EvaluatorIds`] (ids only, row checks left to publish).
 
 pub mod guards;
+pub mod position;
 pub mod tool_schema;
 pub mod vocabulary;
 
