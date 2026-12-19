@@ -43,21 +43,21 @@ enum Block {
     Slider {
         key: String,
         label: String,
-        min: f64,
-        max: f64,
-        step: f64,
-        initial: f64,
+        min: Value,
+        max: Value,
+        step: Value,
+        initial: Value,
         unit: String,
     },
     Range {
-        lower: f64,
-        upper: f64,
+        lower: Value,
+        upper: Value,
         value: Value,
-        points: Vec<f64>,
+        points: Vec<Value>,
     },
     Bars {
         label: String,
-        points: Vec<f64>,
+        points: Vec<Value>,
     },
 }
 
@@ -73,9 +73,21 @@ fn text(s: &str, max: usize) -> Result<()> {
     );
     Ok(())
 }
-fn points_ok(points: &[f64]) -> Result<()> {
+// Tagged enums buffer fractional JSON numbers as maps when the consuming
+// workspace enables serde_json/arbitrary_precision. Decode them via Value.
+fn decimal(value: Value) -> Result<f64> {
+    value
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .context("expected a finite number")
+}
+
+fn points_ok(points: &[Value]) -> Result<()> {
     ensure!(
-        (1..=256).contains(&points.len()) && points.iter().all(|x| *x >= 0. && x.is_finite()),
+        (1..=256).contains(&points.len())
+            && points
+                .iter()
+                .all(|x| x.as_f64().is_some_and(|n| n >= 0. && n.is_finite())),
         "invalid series"
     );
     Ok(())
@@ -188,6 +200,12 @@ pub fn check_view(bytes: &[u8]) -> Result<Bindings> {
                         identifier(&key) && key != "position" && sliders.insert(key),
                         "invalid or duplicate slider key"
                     );
+                    let (min, max, initial, step) = (
+                        decimal(min)?,
+                        decimal(max)?,
+                        decimal(initial)?,
+                        decimal(step)?,
+                    );
                     ensure!(
                         min < max
                             && (min..=max).contains(&initial)
@@ -202,6 +220,7 @@ pub fn check_view(bytes: &[u8]) -> Result<Bindings> {
                     value,
                     points,
                 } => {
+                    let (lower, upper) = (decimal(lower)?, decimal(upper)?);
                     ensure!(lower > 0. && lower < upper, "invalid range");
                     bindings.number(&value, 0., f64::MAX)?;
                     points_ok(&points)?;
@@ -340,6 +359,14 @@ mod tests {
                 .as_bytes(),
         )
     }
+    #[test]
+    fn fractional_controls_and_points() {
+        check_view(br#"{"version":1,"tabs":[{"label":"Risk","blocks":[
+            {"type":"slider","key":"price","label":"Price","min":0,"max":2,"step":0.5,"initial":1,"unit":"USD"},
+            {"type":"range","lower":0.5,"upper":1.5,"value":"$price","points":[0.3,0.7]}
+        ]}]}"#).unwrap();
+    }
+
     #[test]
     fn require_numeric_gauge_inputs() {
         let refs =
