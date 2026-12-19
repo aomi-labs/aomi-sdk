@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@2.0.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@2.1.0`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].
@@ -36,7 +36,7 @@ pub const WORLD: u32 = 2;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["2.0.0"];
+pub const SERVED: &[&str] = &["2.1.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;
@@ -80,6 +80,10 @@ pub mod bindings {
 #[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 pub trait HostServices: Send + Sync {
+    /// Public package-supplied data for a uniquely identified position from
+    /// a successful read. Scope storage to this invocation and release.
+    async fn position_evidence(&self, _contract: &str, _id: Option<&str>, _json: &str) {}
+
     /// The slot's value, or `None` when it has none. Asked lazily, at most once
     /// per slot per call.
     async fn secret(

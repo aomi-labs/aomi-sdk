@@ -76,6 +76,7 @@ pub struct CallState {
     pub(crate) chain_reads: u32,
     pub(crate) simulations: u32,
     pub(crate) log_lines: u32,
+    pub(crate) evidence: Option<crate::host::Evidence>,
 }
 
 /// The part of a call that outlives a host function: HTTP futures run on their
@@ -202,6 +203,10 @@ impl Sandbox {
         secrets::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         chain::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::position_evidence::add_to_linker::<_, HasSelf<_>>(
+            &mut l,
+            |s| s,
+        )?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
@@ -417,17 +422,34 @@ impl Sandbox {
                 &module.pre,
                 call.clone(),
                 async |package: &Package, store: &mut Store<CallState>| {
-                    package
+                    store.data_mut().evidence = Some(Default::default());
+                    let result = package
                         .aomi_package_reader()
-                        .call_read(store, reader, items, wallet, &ctx)
-                        .await
+                        .call_read(&mut *store, reader, items, wallet, &ctx)
+                        .await?;
+                    Ok((result, store.data_mut().evidence.take().unwrap_or_default()))
                 },
             )
             .await;
         ReadOutput {
             result: match result {
-                Ok(Ok(value)) => Ok(value),
-                Ok(Err(error)) => Err(ReadError::Package(error)),
+                Ok((Ok(value), evidence)) => {
+                    for ((contract, id), json) in evidence {
+                        if value
+                            .iter()
+                            .filter(|p| p.contract == contract && p.id == id)
+                            .take(2)
+                            .count()
+                            == 1
+                        {
+                            call.services
+                                .position_evidence(&contract, id.as_deref(), &json)
+                                .await;
+                        }
+                    }
+                    Ok(value)
+                }
+                Ok((Err(error), _)) => Err(ReadError::Package(error)),
                 Err(error) => Err(ReadError::Host(error)),
             },
             chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
@@ -626,6 +648,7 @@ impl CallState {
             chain_reads: 0,
             simulations: 0,
             log_lines: 0,
+            evidence: None,
         }
     }
 

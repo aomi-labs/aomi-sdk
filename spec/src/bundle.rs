@@ -1250,7 +1250,7 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^3.0: this host serves aomi:package 2.0.0"
+                "engine ^3.0: this host serves aomi:package 2.1.0"
             )
         );
     }

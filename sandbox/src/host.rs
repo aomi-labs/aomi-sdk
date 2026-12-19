@@ -312,6 +312,30 @@ impl CallState {
     }
 }
 
+pub(crate) type Evidence = std::collections::BTreeMap<(String, Option<String>), String>;
+
+impl crate::bindings::aomi::package::position_evidence::Host for CallState {
+    async fn publish(&mut self, contract: String, id: Option<String>, json: String) -> bool {
+        let Some(entries) = self.evidence.as_mut() else {
+            return false;
+        };
+        if entries.len() >= 64
+            || contract.is_empty()
+            || contract.len() > 256
+            || id.as_ref().is_some_and(|i| i.len() > 256)
+            || json.len() > 16384
+            || !serde_json::from_str::<Value>(&json).is_ok_and(|v| v.is_object())
+        {
+            return false;
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = entries.entry((contract, id)) {
+            entry.insert(json);
+            return true;
+        }
+        false
+    }
+}
+
 impl secrets::Host for CallState {
     async fn has(&mut self, slot: String) -> bool {
         self.call.secret(&slot).await.is_some()

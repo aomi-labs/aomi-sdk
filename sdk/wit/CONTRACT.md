@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.0.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.0.0` only (one coordinated cut, §15).
+Current version: **`aomi:package@2.1.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.1.0` including 2.0 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.0.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.1.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -105,6 +105,12 @@ A `position` is raw facts only: `kind`, one of `receipt`, `vault`, `pool-share`,
 `claimable`, `fees`, `long`, `short`, `outcome`, `asset` a lowercase address (or a mint) and
 `amount` a raw integer as a decimal string; and for `concentrated` a `range { lower, upper,
 liquidity }`. The host adds symbols, decimals, prices and values.
+
+During `reader.read` only, `position-evidence.publish(contract, id, json)`
+accepts public, untrusted JSON objects up to 16 KiB, at most 64 per call,
+once per pair. Contract and ID are limited to 256 bytes each. The host
+forwards only evidence matching exactly one position in a successful result.
+These observations have no effect on valuation or permissions.
 
 **The batch rule.** Every `evm-read` counts against the call's chain reads (32 by default,
 128 at most). A reader reads in rounds and sends each round as one batch: the SDK's
@@ -450,6 +456,7 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.1.0** (20 Dec 2026): adds the position-evidence import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`
   (`confirm`, `discover`, `read`), `manifest.readers`, `read-context`, nine position kinds, legs and tick
   ranges, four item shapes; tool-def `writes` and `icon`; the batch rule (Multicall3, one read).

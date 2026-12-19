@@ -382,11 +382,12 @@ mod tests {
 
     #[test]
     fn served_versions_are_the_hosts_majors_at_or_below_their_entry() {
-        // One cut: 2.0 only; no 1.x beside it.
+        // 2.1 includes 2.0 imports; no 1.x beside it.
         assert!(served(&Version::new(2, 0, 0)));
         assert!(!served(&Version::new(1, 0, 0)));
         assert!(!served(&Version::new(1, 1, 0)));
-        assert!(!served(&Version::new(2, 1, 0)));
+        assert!(served(&Version::new(2, 1, 0)));
+        assert!(!served(&Version::new(2, 2, 0)));
         assert!(!served(&Version::new(3, 0, 0)));
         assert!(!served(&Version::parse("2.0.0-rc.1").unwrap()));
     }
@@ -412,7 +413,7 @@ mod tests {
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "engine ^1.0: this host serves aomi:package 2.0.0"
+            "engine ^1.0: this host serves aomi:package 2.1.0"
         );
         // Text-only: only the engine itself.
         assert_eq!(check("^2.0", &[]), Ok(()));
@@ -426,7 +427,7 @@ mod tests {
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "the component imports aomi:package/chain@2.2.0; this host serves aomi:package 2.0.0"
+            "the component imports aomi:package/chain@2.2.0; this host serves aomi:package 2.1.0"
         );
     }
 
@@ -438,7 +439,7 @@ mod tests {
         let refused = check_stored(Some("^1.0"), 2, &types).unwrap_err();
         assert_eq!(
             refused.message,
-            "engine ^1.0: this host serves aomi:package 2.0.0"
+            "engine ^1.0: this host serves aomi:package 2.1.0"
         );
         assert_eq!(
             check_stored(None, 1, &[]).unwrap_err().code,

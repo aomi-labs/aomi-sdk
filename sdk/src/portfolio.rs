@@ -39,6 +39,33 @@ pub use crate::bindings::aomi::package::types::{
     Item, Leg, LegRole, NftId, Position, PositionKind, TickRange,
 };
 
+/// Attach public, untrusted data to a position during a read. The host only
+/// forwards data for a unique (contract, id) in the successful result.
+/// A reader can ignore a refusal to preserve regular portfolio accounting.
+pub fn publish_evidence(position: &Position, evidence: &serde_json::Value) -> Result<()> {
+    let json = evidence.to_string();
+    if !evidence.is_object()
+        || json.len() > 16384
+        || position.contract.is_empty()
+        || position.contract.len() > 256
+        || position.id.as_ref().is_some_and(|id| id.len() > 256)
+    {
+        return Err(err(
+            "invalid_evidence",
+            "Expected a position and a JSON object up to 16 KiB",
+        ));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if !crate::bindings::aomi::package::position_evidence::publish(
+        &position.contract,
+        position.id.as_deref(),
+        &json,
+    ) {
+        return Err(err("invalid_evidence", "Host refused position evidence"));
+    }
+    Ok(())
+}
+
 /// The wallet a reader reads for.
 #[derive(Clone, Debug)]
 pub struct Wallet(String);
