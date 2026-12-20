@@ -35,6 +35,8 @@ use crate::bindings::aomi::package::types::{ReadContext, ReaderDef};
 use crate::export::{Export, IsReader};
 use crate::{Result, err};
 
+use crate::bindings::aomi::package::quotes::Quote;
+pub use crate::bindings::aomi::package::quotes::{PerpQuote, RangeState};
 pub use crate::bindings::aomi::package::types::{
     Item, Leg, LegRole, NftId, Position, PositionKind, TickRange,
 };
@@ -235,6 +237,28 @@ impl<T: Portfolio> Export<IsReader> for T {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract(pub String);
 
+impl ItemShape for Contract {
+    fn from_item(item: Item) -> Result<Self> {
+        match item {
+            Item::Contract(address) => Ok(Self(address)),
+            other => Err(wrong("contract", &other)),
+        }
+    }
+
+    fn into_item(self) -> Item {
+        Item::Contract(self.0)
+    }
+}
+
+#[test]
+fn contract_items_preserve_solana_mint_case() {
+    let mint = "So11111111111111111111111111111111111111112";
+    let contract = Contract::from_item(Item::Contract(mint.into())).unwrap();
+    assert_eq!(contract.as_str(), mint);
+    assert!(matches!(contract.into_item(), Item::Contract(s) if s == mint));
+    assert!(Contract::from_item(Item::Account(mint.into())).is_err());
+}
+
 impl Contract {
     pub fn as_str(&self) -> &str {
         &self.0
@@ -379,6 +403,22 @@ impl PoolShare {
     }
 }
 
+// Bind a quote to the immutable identity of the finished position. On native
+// builds the reader can still be tested without a component host.
+fn quoted(p: Position, quote: Quote) -> Result<Position> {
+    let id =
+        p.id.as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| err("invalid_quote", "a quoted position needs an id"))?;
+    #[cfg(target_arch = "wasm32")]
+    if !crate::bindings::aomi::package::quotes::set(&p.contract, id, quote) {
+        return Err(err("invalid_quote", "position quote refused"));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (id, quote);
+    Ok(p)
+}
+
 impl Concentrated {
     pub fn range(mut self, lower: i32, upper: i32, liquidity: u128) -> Self {
         self.0.range = Some(TickRange {
@@ -393,6 +433,10 @@ impl Concentrated {
     }
     pub fn fees(self, asset: impl AssetId, amount: impl ToString) -> Self {
         self.leg(LegRole::Fees, asset, amount)
+    }
+    /// Finish a range with the pool's current tick or active bin.
+    pub fn at(self, state: RangeState) -> Result<Position> {
+        quoted(self.0, Quote::Range(state))
     }
 }
 
@@ -449,6 +493,10 @@ impl Claim {
 }
 
 impl Perp {
+    /// Finish a USD-settled position with the venue's quote, in microdollars.
+    pub fn quoted(self, quote: PerpQuote) -> Result<Position> {
+        quoted(self.0, Quote::Perp(quote))
+    }
     pub fn long(self, asset: impl AssetId, size: impl ToString) -> Self {
         self.leg(LegRole::Long, asset, size)
     }
