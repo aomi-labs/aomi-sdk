@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.0.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.0.0` only (one coordinated cut, §15).
+Current version: **`aomi:package@2.1.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.1.0`, including 2.0 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.0.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.1.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -105,6 +105,14 @@ A `position` is raw facts only: `kind`, one of `receipt`, `vault`, `pool-share`,
 `claimable`, `fees`, `long`, `short`, `outcome`, `asset` a lowercase address (or a mint) and
 `amount` a raw integer as a decimal string; and for `concentrated` a `range { lower, upper,
 liquidity }`. The host adds symbols, decimals, prices and values.
+
+During `reader.read`, `quotes.set` optionally supplies the current tick (or active bin and bin
+step in basis points) for a concentrated position, or a USD-settled perp quote in millionths
+of a dollar. The first two underlying legs give the pool order for a range. Ticks have an
+exclusive upper bound, bins an inclusive one. The host accepts one quote per (contract, id)
+with nonempty keys up to 128 and 256 bytes respectively and at most 1024 quotes per call.
+Only unambiguous positions returned by the same successful call can receive a quote. Positions
+without quotes keep their existing interpretation.
 
 **The batch rule.** Every `evm-read` counts against the call's chain reads (32 by default,
 128 at most). A reader reads in rounds and sends each round as one batch: the SDK's
@@ -421,7 +429,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.0.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.1.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -450,6 +458,7 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`
   (`confirm`, `discover`, `read`), `manifest.readers`, `read-context`, nine position kinds, legs and tick
   ranges, four item shapes; tool-def `writes` and `icon`; the batch rule (Multicall3, one read).

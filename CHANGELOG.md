@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to
+portfolio reads. Existing 2.0 readers work unchanged. The sandbox reports whether
+a read used HTTP, separately from its chain read count.
+
 Contract `aomi:package@2.0.0` (one cut, CONTRACT.md §15) now also carries the `trace`
 interface of the `trace/display` line (§18): `aomi_sdk::Trace`, `Outcome::trace`,
 `aomi_sandbox::trace::Summary`, `CallOutput.trace`, and a fixture's `trace` field. There is

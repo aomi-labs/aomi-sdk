@@ -76,6 +76,63 @@ pub struct CallState {
     pub(crate) chain_reads: u32,
     pub(crate) simulations: u32,
     pub(crate) log_lines: u32,
+    pub(crate) quotes: Option<Quotes>,
+}
+
+type Quotes = HashMap<(String, String), crate::Quote>;
+/// Only attach a quote to a unique result of the right kind in this call.
+fn matching_quotes(rows: &[Position], mut quotes: Quotes) -> Quotes {
+    if quotes.is_empty() {
+        return quotes;
+    }
+    let mut matched = std::collections::HashSet::new();
+    for row in rows {
+        let Some(id) = &row.id else { continue };
+        let key = (row.contract.clone(), id.clone());
+        let Some(quote) = quotes.get(&key) else {
+            continue;
+        };
+        if !matched.insert(key.clone())
+            || !matches!(
+                (row.kind, quote),
+                (crate::PositionKind::Concentrated, crate::Quote::Range(_))
+                    | (crate::PositionKind::Perp, crate::Quote::Perp(_))
+            )
+        {
+            quotes.remove(&key);
+        }
+    }
+    quotes.retain(|key, _| matched.contains(key));
+    quotes
+}
+
+#[test]
+fn quotes_belong_to_one_matching_position() {
+    let mut row = Position {
+        id: Some("7".into()),
+        kind: crate::PositionKind::Concentrated,
+        contract: "pool".into(),
+        legs: vec![],
+        range: None,
+        health: None,
+    };
+    let quotes = || {
+        Quotes::from([(
+            ("pool".into(), "7".into()),
+            crate::Quote::Range(crate::RangeState {
+                current: 1,
+                bin_step_bps: None,
+            }),
+        )])
+    };
+    assert_eq!(
+        matching_quotes(std::slice::from_ref(&row), quotes()).len(),
+        1
+    );
+    assert!(matching_quotes(&[row.clone(), row.clone()], quotes()).is_empty());
+    assert!(matching_quotes(&[], quotes()).is_empty());
+    row.kind = crate::PositionKind::Lending;
+    assert!(matching_quotes(&[row], quotes()).is_empty());
 }
 
 /// The part of a call that outlives a host function: HTTP futures run on their
@@ -107,6 +164,25 @@ pub(crate) struct Call {
 pub struct ReadOutput<T> {
     pub result: Result<T, ReadError>,
     pub chain_reads: u32,
+    /// Whether this call received data over HTTP, independent of discovery.
+    pub used_http: bool,
+    /// Only returned by `read`, keyed by (contract, position id).
+    pub quotes: Quotes,
+}
+
+impl<T> ReadOutput<T> {
+    fn finish(call: &Call, result: Result<Result<T, ToolError>, Error>) -> Self {
+        Self {
+            result: match result {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(ReadError::Package(error)),
+                Err(error) => Err(ReadError::Host(error)),
+            },
+            chain_reads: call.reads.load(Ordering::Relaxed),
+            used_http: !call.ledger.lock().unwrap().records.is_empty(),
+            quotes: Quotes::new(),
+        }
+    }
 }
 
 /// Why a reader call failed: the package's own error, or the host's
@@ -202,6 +278,7 @@ impl Sandbox {
         secrets::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         chain::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
@@ -356,14 +433,7 @@ impl Sandbox {
                 },
             )
             .await;
-        ReadOutput {
-            result: match result {
-                Ok(Ok(value)) => Ok(value),
-                Ok(Err(error)) => Err(ReadError::Package(error)),
-                Err(error) => Err(ReadError::Host(error)),
-            },
-            chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
-        }
+        ReadOutput::finish(&call, result)
     }
 
     /// Read-only door, for a `claim: api` contract: the items `reader`'s API
@@ -390,14 +460,7 @@ impl Sandbox {
                 },
             )
             .await;
-        ReadOutput {
-            result: match result {
-                Ok(Ok(value)) => Ok(value),
-                Ok(Err(error)) => Err(ReadError::Package(error)),
-                Err(error) => Err(ReadError::Host(error)),
-            },
-            chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
-        }
+        ReadOutput::finish(&call, result)
     }
 
     /// Read-only door: `wallet`'s positions in the claimed `items` (JSON of the
@@ -417,20 +480,26 @@ impl Sandbox {
                 &module.pre,
                 call.clone(),
                 async |package: &Package, store: &mut Store<CallState>| {
-                    package
+                    store.data_mut().quotes = Some(Quotes::new());
+                    let result = package
                         .aomi_package_reader()
-                        .call_read(store, reader, items, wallet, &ctx)
-                        .await
+                        .call_read(&mut *store, reader, items, wallet, &ctx)
+                        .await?;
+                    Ok(result
+                        .map(|rows| (rows, store.data_mut().quotes.take().unwrap_or_default())))
                 },
             )
             .await;
+        let mut quotes = Quotes::new();
+        let result = result.map(|r| {
+            r.map(|(rows, reported)| {
+                quotes = matching_quotes(&rows, reported);
+                rows
+            })
+        });
         ReadOutput {
-            result: match result {
-                Ok(Ok(value)) => Ok(value),
-                Ok(Err(error)) => Err(ReadError::Package(error)),
-                Err(error) => Err(ReadError::Host(error)),
-            },
-            chain_reads: call.reads.load(std::sync::atomic::Ordering::Relaxed),
+            quotes,
+            ..ReadOutput::finish(&call, result)
         }
     }
 
@@ -626,6 +695,7 @@ impl CallState {
             chain_reads: 0,
             simulations: 0,
             log_lines: 0,
+            quotes: None,
         }
     }
 
