@@ -132,6 +132,9 @@ pub struct Identity {
 pub struct Update {
     pub status: Status,
     pub attributes: Value,
+    /// Optional new access-management link for this account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_url: Option<String>,
 }
 
 /// The immutable part of the approval. The service alone interprets state.

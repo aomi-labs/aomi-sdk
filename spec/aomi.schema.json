@@ -1340,6 +1340,13 @@
         "default": {
           "$ref": "#/definitions/InitialWalletMode"
         },
+        "hosts": {
+          "description": "Exact subset of HTTP hosts available to the isolated service\nhandler. No service transport is available when omitted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "make_on": {
           "items": {
             "type": "string"

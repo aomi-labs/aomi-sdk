@@ -70,6 +70,10 @@ pub struct WalletPolicy {
     /// This package can discover service accounts for a connected owner.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub portfolio: bool,
+    /// Exact subset of HTTP hosts available to the isolated service
+    /// handler. No service transport is available when omitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
     pub make_on: Vec<String>,
     pub note: String,
 }
@@ -329,6 +333,13 @@ impl PackageConfig {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
         if let Some(policy) = &self.wallet {
             policy.validate()?;
+            for host in &policy.hosts {
+                if !self.network.hosts.contains(host) {
+                    return fail(format!(
+                        "wallet.hosts requires an exact permissions.http entry for {host:?}"
+                    ));
+                }
+            }
         }
         let name = &self.package.name;
         if name.is_empty()
@@ -583,7 +594,19 @@ timeout_s = 45
         let source = "package:\n  name: exchange\nwallet:\n  agent: true\n  default: ask\n  ask_only: false\n  make_on: [connect]\n  note: Signs an approved order\n";
         let config = PackageConfig::from_aomi_yaml(source).unwrap();
         config.validate().unwrap();
-        assert!(!config.wallet.unwrap().ask_only);
+        assert!(!config.wallet.as_ref().unwrap().ask_only);
+        let mut config = config;
+        assert!(config.wallet.as_ref().unwrap().hosts.is_empty());
+        config
+            .wallet
+            .as_mut()
+            .unwrap()
+            .hosts
+            .push("service.example".into());
+        config.network.hosts = vec!["quotes.example".into()];
+        assert!(config.validate().is_err());
+        config.network.hosts.push("service.example".into());
+        config.validate().unwrap();
         assert!(
             PackageConfig::from_aomi_yaml(&source.replace("default: ask", "default: instant"))
                 .is_err()

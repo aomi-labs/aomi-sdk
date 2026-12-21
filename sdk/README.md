@@ -68,8 +68,10 @@ Its binding includes opaque public attributes and a sequence. Only a
 reviewed release may register a `Service` alongside its tools in `package!`.
 The handler is absent from tool discovery. The signing host separately
 invokes it to verify a proposal, reconstruct a review, and resolve receipts.
-The service request import never returns signing material. Changing the
-release requires operator approval. Set `wallet.portfolio` to expose
+The service request import never returns signing material. List the exact
+service endpoints in `wallet.hosts`. They must be a subset of `permissions.http`.
+Omitting the list denies service transport, even when a tool can read public
+data. Changing the release requires operator approval. Set `wallet.portfolio` to expose
 read-only account discovery without requiring an active delegation.
 
 ## The surface
