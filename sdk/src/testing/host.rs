@@ -43,8 +43,8 @@ pub(crate) trait Host {
         &self,
         reason: crate::Purpose,
         network: &str,
-        account: Option<u64>,
-        slot: Option<u8>,
+        account: Option<String>,
+        options: String,
     ) -> Result<Option<crate::Binding>, HostError>;
     fn signed_transaction(&self) -> Result<Option<String>, HostError>;
     fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary);
@@ -145,8 +145,8 @@ impl Host for Chain {
         &self,
         _: crate::Purpose,
         _: &str,
-        _: Option<u64>,
-        _: Option<u8>,
+        _: Option<String>,
+        _: String,
     ) -> Result<Option<crate::Binding>, HostError> {
         panic!("managed wallet under a ChainHost")
     }
@@ -199,10 +199,10 @@ pub(crate) fn log(level: Level, message: &str) {
 pub(crate) fn managed_wallet(
     reason: crate::Purpose,
     network: &str,
-    account: Option<u64>,
-    slot: Option<u8>,
+    account: Option<String>,
+    options: String,
 ) -> Result<Option<crate::Binding>, HostError> {
-    installed("managed-wallet.resolve").managed_wallet(reason, network, account, slot)
+    installed("managed-wallet.resolve").managed_wallet(reason, network, account, options)
 }
 
 pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {

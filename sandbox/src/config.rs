@@ -67,6 +67,9 @@ pub struct WalletPolicy {
     pub agent: bool,
     pub default: InitialWalletMode,
     pub ask_only: bool,
+    /// This package can discover service accounts for a connected owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub portfolio: bool,
     pub make_on: Vec<String>,
     pub note: String,
 }
@@ -80,13 +83,20 @@ pub enum InitialWalletMode {
 impl WalletPolicy {
     pub fn validate(&self) -> Result<(), Error> {
         if !self.agent
-            || self.make_on != ["connect"]
+            || self.make_on.is_empty()
+            || self.make_on.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            })
             || self.note.trim().is_empty()
             || self.note.len() > 256
         {
             return Err(Error::new(
                 ErrorCode::ContractMismatch,
-                "wallet requires agent, make_on [connect] and a short note",
+                "wallet requires agent, explicit setup tools and a short note",
             ));
         }
         Ok(())
@@ -579,7 +589,7 @@ timeout_s = 45
                 .is_err()
         );
         for invalid in [
-            source.replace("[connect]", "[account]"),
+            source.replace("[connect]", "[]"),
             source.replace("agent: true", "agent: false"),
         ] {
             assert!(

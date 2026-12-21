@@ -37,6 +37,23 @@
 pub mod chain;
 mod ctx;
 mod export;
+pub use export::Service;
+
+/// Send a structured request during an isolated service invocation. No
+/// signature, access token or secret is returned to the component.
+pub fn service_request(command: &str) -> Result<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        bindings::aomi::package::managed_wallet::request(command)
+            .map_err(|e| err(&e.code, e.message))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = command;
+        Err(err("sign_not_declared", "no service context"))
+    }
+}
+
 #[cfg(feature = "fixture")]
 pub mod fixture;
 pub mod http;

@@ -331,6 +331,12 @@ impl Sandbox {
         ctx: CallContext,
         services: Arc<dyn HostServices>,
     ) -> Result<CallOutput, Error> {
+        if tool == "@service" {
+            return Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "reserved entry point",
+            ));
+        }
         if ctx.public
             && let Some(slot) = module
                 .config
@@ -346,14 +352,61 @@ impl Sandbox {
                 ),
             ));
         }
-        let call = Arc::new(self.scope(
+        let call = self.scope(
             &module.pace_key,
             &module.config,
             &module.digest,
             module.limits,
             ctx,
             services,
-        ));
+        );
+        self.invoke(module, call, tool, args).await
+    }
+
+    /// The caller verifies the exact release and limits the request import
+    /// to the current operation. No secrets or ordinary HTTP for signing.
+    /// Public portfolio reads have their own HTTP budget and no credentials.
+    pub async fn service(
+        &self,
+        module: &PackageModule,
+        args: &str,
+        ctx: CallContext,
+        services: Arc<dyn HostServices>,
+        portfolio: bool,
+    ) -> Result<CallOutput, Error> {
+        if !module
+            .config
+            .wallet
+            .as_ref()
+            .is_some_and(|policy| !portfolio || policy.portfolio)
+        {
+            return Err(Error::new(ErrorCode::SignNotDeclared, "undeclared service"));
+        }
+        let mut config = (*module.config).clone();
+        config.secrets.clear();
+        if !portfolio {
+            config.network = Default::default();
+        }
+        let pace_key = format!("service:{}", module.pace_key);
+        let call = self.scope(
+            &pace_key,
+            &Arc::new(config),
+            &module.digest,
+            module.limits,
+            ctx,
+            services,
+        );
+        self.invoke(module, call, "@service", args).await
+    }
+
+    async fn invoke(
+        &self,
+        module: &PackageModule,
+        call: Call,
+        tool: &str,
+        args: &str,
+    ) -> Result<CallOutput, Error> {
+        let call = Arc::new(call);
         let ctx = &call.ctx;
         let result = self
             .run(

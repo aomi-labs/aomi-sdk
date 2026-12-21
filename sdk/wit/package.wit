@@ -527,17 +527,18 @@ interface managed-wallet {
     public-key: string,
     /// Public identifier as the external service reports it.
     identifier: string,
-    account: option<u64>,
-    slot: option<u8>,
-    /// Public market restrictions. None on venues without market grants.
-    market-ids: option<list<u32>>,
+    /// Public service-specific facts. No credential material.
+    attributes: string,
     expires-at-ms: u64,
     status: binding-status,
-    /// A monotonic millisecond nonce when the service uses time-based nonces.
-    nonce: u64,
+    /// Host-allocated monotonic value scoped to this generation.
+    sequence: u64,
   }
   /// Owner, publisher, release and tool are determined by the host.
-  resolve: func(reason: purpose, network: string, account: option<u64>, slot: option<u8>) -> result<option<binding>, host-error>;
+  resolve: func(reason: purpose, network: string, account: option<string>, options: string) -> result<option<binding>, host-error>;
+  /// Available only to the independently invoked, approved service handler.
+  /// The host checks phase and destination and injects sealed credentials.
+  request: func(command: string) -> result<string, host-error>;
 }
 
 interface continuation {

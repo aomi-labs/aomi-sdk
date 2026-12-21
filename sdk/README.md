@@ -59,6 +59,19 @@ with `aomi build migrate`. See the two examples:
   injects as the `x-api-key` header; the package checks `secrets::has` and
   returns the reply's evidence `record()`.
 
+## Service accounts
+
+A wallet declaration identifies the tools allowed to request setup. Each
+key starts in Ask. The host chooses the owner and key generation.
+`Ctx::managed_wallet` accepts a service account reference and public options.
+Its binding includes opaque public attributes and a sequence. Only a
+reviewed release may register a `Service` alongside its tools in `package!`.
+The handler is absent from tool discovery. The signing host separately
+invokes it to verify a proposal, reconstruct a review, and resolve receipts.
+The service request import never returns signing material. Changing the
+release requires operator approval. Set `wallet.portfolio` to expose
+read-only account discovery without requiring an active delegation.
+
 ## The surface
 
 | Item | What it does |

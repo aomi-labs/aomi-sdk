@@ -24,7 +24,7 @@ fn managed_wallet_permission_is_checked_even_if_the_guest_catches_a_refusal() {
     .unwrap();
     let manifest = Manifest::read(std::path::Path::new(DIR)).unwrap();
     let host = Mock::new(&fixture, manifest);
-    let _ = host.managed_wallet(Purpose::Lookup, "testnet", None, None);
+    let _ = host.managed_wallet(Purpose::Lookup, "testnet", None, "{}".into());
     assert_eq!(
         host.state.borrow().failure.as_ref().unwrap().code,
         "sign_not_declared"
@@ -33,18 +33,18 @@ fn managed_wallet_permission_is_checked_even_if_the_guest_catches_a_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("aomi.yaml");
     let policy = "wallet:\n  agent: true\n  default: ask\n  ask_only: false\n  make_on: [connect]\n  note: Signs an approved order\n";
-    std::fs::write(&path, policy.replace("connect", "lookup")).unwrap();
+    std::fs::write(&path, policy.replace("connect", "invalid name")).unwrap();
     assert!(Manifest::read(dir.path()).is_err());
     std::fs::write(path, policy).unwrap();
     let manifest = Manifest::read(dir.path()).unwrap();
     let host = Mock::new(&fixture, manifest);
     assert!(
-        host.managed_wallet(Purpose::Lookup, "testnet", None, None)
+        host.managed_wallet(Purpose::Lookup, "testnet", None, "{}".into())
             .unwrap()
             .is_none()
     );
     assert!(host.state.borrow().failure.is_none());
-    let _ = host.managed_wallet(Purpose::Reserve, "testnet", None, None);
+    let _ = host.managed_wallet(Purpose::Reserve, "testnet", None, "{}".into());
     assert_eq!(
         host.state.borrow().failure.as_ref().unwrap().code,
         "sign_not_declared"

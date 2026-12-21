@@ -20,7 +20,7 @@ members = [
     "examples/portfolio",
     "idl",
     "sandbox",
-    "trading",
+    "actions",
     "sandbox/tests/guests/abuse",
     "sandbox/tests/guests/svm-reader",
     "spec",
