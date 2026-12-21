@@ -303,6 +303,10 @@ fn encode_primitive(
         field: field.to_string(),
         expected: expected.to_string(),
     };
+    // A JS number is exact up to 32 bits. Wider integers may be decimal strings.
+    if value.is_string() && matches!(prim, "u8" | "u16" | "u32" | "i8" | "i16" | "i32") {
+        return Err(mismatch(prim));
+    }
     match prim {
         "bool" => {
             let b = value.as_bool().ok_or_else(|| mismatch("bool"))?;
