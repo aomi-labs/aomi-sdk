@@ -24,6 +24,8 @@ pub const AOMI_YAML: &str = "aomi.yaml";
 #[serde(deny_unknown_fields)]
 pub struct AomiYaml {
     pub package: Package,
+    #[serde(default)]
+    pub wallet: Option<aomi_sandbox::WalletPolicy>,
     /// The part of another package this one is a fork of:
     /// `publisher/package:part@range`.
     #[serde(default)]
@@ -727,6 +729,9 @@ fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras
     root.insert("package".into(), package);
     if !contracts.is_empty() {
         root.insert("contracts".into(), Value::Object(contracts));
+    }
+    if let Some(policy) = &file.wallet {
+        root.insert("wallet".into(), json!(policy));
     }
     root.extend(aomi_sandbox::permission_sections(&permissions_json));
     Ok((Value::Object(root), extras))

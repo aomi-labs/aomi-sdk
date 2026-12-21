@@ -280,6 +280,10 @@ impl Sandbox {
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::managed_wallet::add_to_linker::<_, HasSelf<_>>(
+            &mut l,
+            |s| s,
+        )?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)

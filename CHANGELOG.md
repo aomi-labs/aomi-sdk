@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Contract `aomi:package@2.2.0` adds an optional managed-wallet import and a
+wallet declaration to aomi.yaml. Lookup returns public binding data.
+Only the host can select a signing key. Existing 2.0 and 2.1 components
+continue to work.
+
 Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to
 portfolio reads. Existing 2.0 readers work unchanged. The sandbox reports whether
 a read used HTTP, separately from its chain read count.

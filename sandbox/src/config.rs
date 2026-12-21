@@ -45,6 +45,8 @@ pub enum SignatureKind {
 pub struct PackageConfig {
     pub package: PackageInfo,
     #[serde(default)]
+    pub wallet: Option<WalletPolicy>,
+    #[serde(default)]
     pub secrets: Vec<SecretSlot>,
     #[serde(default)]
     pub network: Network,
@@ -55,6 +57,24 @@ pub struct PackageConfig {
     /// `[tools.<name>]`, by the tool's short name.
     #[serde(default)]
     pub tools: BTreeMap<String, ToolConfig>,
+}
+
+/// Request to reserve a managed wallet on explicit connection. New keys
+/// always start in Ask. Only the account holder can enable Instant.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WalletPolicy {
+    pub agent: bool,
+    pub default: InitialWalletMode,
+    pub ask_only: bool,
+    pub make_on: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InitialWalletMode {
+    Ask,
 }
 
 /// What `describe()` does not say about a tool.
@@ -264,6 +284,9 @@ impl PackageConfig {
             .map(crate::yaml::Node::json)
             .unwrap_or_default();
         let mut root = permission_sections(&permissions);
+        if let Some(wallet) = node.get("wallet") {
+            root.insert("wallet".into(), wallet.json());
+        }
         root.insert("package".into(), serde_json::json!({ "name": name }));
         serde_json::from_value(serde_json::Value::Object(root)).map_err(|e| e.to_string())
     }
@@ -271,6 +294,14 @@ impl PackageConfig {
     /// Checks what the host relies on. Failures are `contract_mismatch`.
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
+        if let Some(policy) = &self.wallet
+            && (!policy.agent
+                || policy.make_on != ["connect"]
+                || policy.note.trim().is_empty()
+                || policy.note.len() > 256)
+        {
+            return fail("wallet requires agent, make_on [connect] and a short note".into());
+        }
         let name = &self.package.name;
         if name.is_empty()
             || !name
@@ -517,5 +548,28 @@ timeout_s = 45
         let error = config.validate().unwrap_err();
         assert_eq!(error.code, ErrorCode::ContractMismatch);
         assert!(error.message.contains("evil.example"), "{error}");
+    }
+
+    #[test]
+    fn managed_keys_always_start_in_ask_and_require_connect() {
+        let source = "package:\n  name: exchange\nwallet:\n  agent: true\n  default: ask\n  ask_only: false\n  make_on: [connect]\n  note: Signs an approved order\n";
+        let config = PackageConfig::from_aomi_yaml(source).unwrap();
+        config.validate().unwrap();
+        assert!(!config.wallet.unwrap().ask_only);
+        assert!(
+            PackageConfig::from_aomi_yaml(&source.replace("default: ask", "default: instant"))
+                .is_err()
+        );
+        for invalid in [
+            source.replace("[connect]", "[account]"),
+            source.replace("agent: true", "agent: false"),
+        ] {
+            assert!(
+                PackageConfig::from_aomi_yaml(&invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }

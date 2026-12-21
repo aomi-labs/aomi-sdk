@@ -39,6 +39,21 @@ pub(crate) trait Host {
     fn reveal(&self, slot: &str) -> Result<String, HostError>;
     fn http(&self, request: Outbound) -> Result<Response, Error>;
     fn log(&self, level: Level, message: &str);
+    fn managed_wallet(
+        &self,
+        reason: crate::Purpose,
+        _network: &str,
+        _account: Option<u64>,
+        _slot: Option<u8>,
+    ) -> Result<Option<crate::Binding>, HostError> {
+        if matches!(reason, crate::Purpose::Lookup) {
+            return Ok(None);
+        }
+        Err(HostError {
+            code: "sign_not_declared".into(),
+            message: "No managed wallet provider".into(),
+        })
+    }
     fn signed_transaction(&self) -> Result<Option<String>, HostError>;
     fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary);
 }
@@ -178,6 +193,15 @@ pub(crate) fn log(level: Level, message: &str) {
         Some(host) => host.log(level, message),
         None => eprintln!("[{level:?}] {message}"),
     }
+}
+
+pub(crate) fn managed_wallet(
+    reason: crate::Purpose,
+    network: &str,
+    account: Option<u64>,
+    slot: Option<u8>,
+) -> Result<Option<crate::Binding>, HostError> {
+    installed("managed-wallet.resolve").managed_wallet(reason, network, account, slot)
 }
 
 pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {

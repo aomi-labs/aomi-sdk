@@ -399,6 +399,26 @@ impl log::Host for CallState {
     }
 }
 
+impl crate::bindings::aomi::package::managed_wallet::Host for CallState {
+    async fn resolve(
+        &mut self,
+        reason: crate::Purpose,
+        network: String,
+        account: Option<u64>,
+        slot: Option<u8>,
+    ) -> Result<Option<crate::Binding>, HostError> {
+        let result = if self.call.config.wallet.is_none() {
+            Err(Error::new(ErrorCode::SignNotDeclared, "no wallet declared"))
+        } else {
+            self.call
+                .services
+                .managed_wallet(reason, &network, account, slot)
+                .await
+        };
+        self.answer(result)
+    }
+}
+
 impl continuation::Host for CallState {
     async fn signed_transaction(&mut self) -> Result<Option<String>, HostError> {
         let result = if self.call.ctx.continuation.is_none() {

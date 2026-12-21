@@ -22,6 +22,21 @@ pub struct Continuation<T> {
 }
 
 impl Ctx {
+    /// Public details of this owner's package wallet. A lookup never creates a key.
+    pub fn managed_wallet(
+        &self,
+        reason: crate::Purpose,
+        network: &str,
+        account: Option<u64>,
+        slot: Option<u8>,
+    ) -> Result<Option<crate::Binding>> {
+        #[cfg(target_arch = "wasm32")]
+        use crate::bindings::aomi::package::managed_wallet::resolve;
+        #[cfg(not(target_arch = "wasm32"))]
+        use crate::testing::host::managed_wallet as resolve;
+        resolve(reason, network, account, slot).map_err(|e| err(&e.code, e.message))
+    }
+
     /// The wallet of `family` in scope for this call; at most one per family.
     pub fn wallet(&self, family: Family) -> Option<&Wallet> {
         self.wallets.iter().find(|w| w.family == family)
