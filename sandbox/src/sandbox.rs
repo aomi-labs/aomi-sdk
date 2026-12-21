@@ -280,6 +280,10 @@ impl Sandbox {
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::managed_wallet::add_to_linker::<_, HasSelf<_>>(
+            &mut l,
+            |s| s,
+        )?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)
@@ -327,6 +331,12 @@ impl Sandbox {
         ctx: CallContext,
         services: Arc<dyn HostServices>,
     ) -> Result<CallOutput, Error> {
+        if tool == "@service" {
+            return Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "reserved entry point",
+            ));
+        }
         if ctx.public
             && let Some(slot) = module
                 .config
@@ -342,14 +352,49 @@ impl Sandbox {
                 ),
             ));
         }
-        let call = Arc::new(self.scope(
+        let call = self.scope(
             &module.pace_key,
             &module.config,
             &module.digest,
             module.limits,
             ctx,
             services,
-        ));
+        );
+        self.invoke(module, call, tool, args).await
+    }
+
+    /// The caller verifies the exact release and limits the request import
+    /// to the current operation. No secrets or ordinary HTTP for signing.
+    /// Public portfolio reads have their own HTTP budget and no credentials.
+    pub async fn service(
+        &self,
+        module: &PackageModule,
+        args: &str,
+        ctx: CallContext,
+        services: Arc<dyn HostServices>,
+        portfolio: bool,
+    ) -> Result<CallOutput, Error> {
+        let config = module.config.for_service(portfolio)?;
+        let pace_key = format!("service:{}", module.pace_key);
+        let call = self.scope(
+            &pace_key,
+            &Arc::new(config),
+            &module.digest,
+            module.limits,
+            ctx,
+            services,
+        );
+        self.invoke(module, call, "@service", args).await
+    }
+
+    async fn invoke(
+        &self,
+        module: &PackageModule,
+        call: Call,
+        tool: &str,
+        args: &str,
+    ) -> Result<CallOutput, Error> {
+        let call = Arc::new(call);
         let ctx = &call.ctx;
         let result = self
             .run(

@@ -498,14 +498,18 @@ impl Bundle {
                 .collect(),
             chains: self.manifest.chains.clone().unwrap_or_default(),
         });
-        Envelope::new(
-            config.network.hosts.iter().cloned(),
-            secrets,
-            config.capabilities.transactions.iter().copied(),
-            signatures,
-            guards,
-            contracts,
-        )
+        Envelope {
+            wallet: config.wallet.clone(),
+            service_release: config.wallet.as_ref().map(|_| self.digest().to_owned()),
+            ..Envelope::new(
+                config.network.hosts.iter().cloned(),
+                secrets,
+                config.capabilities.transactions.iter().copied(),
+                signatures,
+                guards,
+                contracts,
+            )
+        }
     }
 
     /// The envelope a release row of this bundle stores: binding `guards`,
@@ -1205,7 +1209,7 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^3.0: this host serves aomi:package 2.1.0"
+                "engine ^3.0: this host serves aomi:package 2.2.0"
             )
         );
     }

@@ -1,7 +1,7 @@
 //! # aomi-sdk
 //!
 //! The guest SDK for Aomi packages. A package is a WebAssembly component for
-//! the `aomi:package@2.1.0` world (contract version 2), built for
+//! the `aomi:package@2.2.0` world (contract version 2), built for
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
@@ -37,6 +37,22 @@
 pub mod chain;
 mod ctx;
 mod export;
+pub use export::Service;
+
+/// Send a structured request during an isolated service invocation. No
+/// signature, access token or secret is returned to the component.
+pub fn service_request(command: &str) -> Result<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        bindings::aomi::package::managed_wallet::request(command)
+            .map_err(|e| err(&e.code, e.message))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        testing::host::service_request(command).map_err(|e| err(&e.code, e.message))
+    }
+}
+
 #[cfg(feature = "fixture")]
 pub mod fixture;
 pub mod http;
@@ -50,7 +66,7 @@ pub mod testing;
 mod tool;
 pub mod trace;
 
-/// The WIT bindings of `wit/` (aomi:package 2.1.0).
+/// The WIT bindings of `wit/` (aomi:package 2.2.0).
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
@@ -76,6 +92,7 @@ pub mod log {
         crate::testing::host::log(level, message);
     }
 }
+pub use bindings::aomi::package::managed_wallet::{Binding, BindingStatus, Purpose};
 pub use ctx::Continuation;
 pub use outcome::Outcome;
 pub use tool::Tool;

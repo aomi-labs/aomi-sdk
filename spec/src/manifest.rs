@@ -1508,6 +1508,48 @@ contracts:
             assert_eq!(same.hash(), approved.hash());
         }
 
+        #[test]
+        fn enabling_managed_wallets_or_instant_requires_new_approval() {
+            let envelope = |ask_only: Option<bool>| {
+                let dir = tempfile::tempdir().unwrap();
+                let mut manifest = String::from(
+                    "package:\n  name: exchange\n  display_name: Exchange\n  description: Test.\n  version: 1.0.0\n  engine: ^2.2\n",
+                );
+                if let Some(ask_only) = ask_only {
+                    manifest.push_str(&format!("wallet:\n  agent: true\n  default: ask\n  ask_only: {ask_only}\n  make_on: [connect]\n  note: Signs an approved order\n"));
+                }
+                std::fs::write(dir.path().join("aomi.yaml"), manifest).unwrap();
+                crate::Bundle::pack(
+                    dir.path(),
+                    None,
+                    &crate::EvaluatorIds,
+                    &crate::BuiltBy::spec(),
+                )
+                .unwrap()
+                .envelope()
+            };
+            let old = envelope(None);
+            let ask = envelope(Some(true));
+            let either = envelope(Some(false));
+            assert!(old.json().get("wallet").is_none());
+            assert_ne!(old.hash(), ask.hash());
+            assert_ne!(ask.hash(), either.hash());
+            let verified = |release: &crate::guards::Envelope,
+                            approved: &crate::guards::Envelope| {
+                let hash = format!("sha256:{}", approved.hash());
+                crate::guards::Envelope::verified(
+                    (&release.hash(), &release.json()),
+                    (Some(&hash), Some(&approved.json())),
+                )
+            };
+            assert!(!verified(&ask, &old));
+            assert!(!verified(&either, &ask));
+            // Even a narrower wallet requires a fresh review when its code changes.
+            assert!(!verified(&ask, &either));
+            assert!(verified(&ask, &ask));
+            assert!(verified(&old, &ask));
+        }
+
         /// A14: a token-only label works in a spender list; a rate names
         /// a view function of the token's ABI and its underlying a token.
         #[test]

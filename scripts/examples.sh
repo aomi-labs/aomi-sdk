@@ -51,8 +51,8 @@ cargo test --locked -p portfolio-examples --test readers -- --ignored
 # imports, and the SDK version `aomi_sdk::package!` marks it with (none for
 # a text-only package).
 sdk="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/Cargo.toml | head -1)"
-chain_reader="[\"^2.0\",[\"aomi:package/chain@2.1.0\",\"aomi:package/types@2.1.0\"],\"$sdk\"]"
-chain_tool="[\"^2.0\",[\"aomi:package/chain@2.1.0\",\"aomi:package/trace@2.1.0\",\"aomi:package/types@2.1.0\"],\"$sdk\"]"
+chain_reader="[\"^2.0\",[\"aomi:package/chain@2.2.0\",\"aomi:package/types@2.2.0\"],\"$sdk\"]"
+chain_tool="[\"^2.0\",[\"aomi:package/chain@2.2.0\",\"aomi:package/trace@2.2.0\",\"aomi:package/types@2.2.0\"],\"$sdk\"]"
 declare -A expected=(
   [evm-lend]="$chain_tool"
   [solana-stake]="$chain_tool"
@@ -60,7 +60,7 @@ declare -A expected=(
   [erc4626]="$chain_reader"
   [uniswap-v2]="$chain_reader"
   [savings-guide]='["^2.0",[],null]'
-  [hello-reader]="[\"^2.0\",[\"aomi:package/trace@2.1.0\",\"aomi:package/types@2.1.0\"],\"$sdk\"]"
+  [hello-reader]="[\"^2.0\",[\"aomi:package/trace@2.2.0\",\"aomi:package/types@2.2.0\"],\"$sdk\"]"
 )
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

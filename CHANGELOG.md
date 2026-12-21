@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Contract `aomi:package@2.2.0` adds service accounts, an opaque public key binding
+and a private handler for managed packages. The verification envelope pins
+the exact release. Keys always start in Ask. Packages can name Arbitrum
+Sepolia as `arbitrum-sepolia`. Existing 2.0 and 2.1 guests remain supported.
+
 Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to
 portfolio reads. Existing 2.0 readers work unchanged. The sandbox reports whether
 a read used HTTP, separately from its chain read count.

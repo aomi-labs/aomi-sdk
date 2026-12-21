@@ -82,7 +82,8 @@ fn schema_matches_types() {
             "permissions",
             "portfolio",
             "tokens",
-            "uses"
+            "uses",
+            "wallet"
         ]
     );
     let contract = &schema["definitions"]["ContractYaml"];

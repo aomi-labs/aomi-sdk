@@ -45,6 +45,8 @@ pub enum SignatureKind {
 pub struct PackageConfig {
     pub package: PackageInfo,
     #[serde(default)]
+    pub wallet: Option<WalletPolicy>,
+    #[serde(default)]
     pub secrets: Vec<SecretSlot>,
     #[serde(default)]
     pub network: Network,
@@ -55,6 +57,54 @@ pub struct PackageConfig {
     /// `[tools.<name>]`, by the tool's short name.
     #[serde(default)]
     pub tools: BTreeMap<String, ToolConfig>,
+}
+
+/// Request to reserve a managed wallet on explicit connection. New keys
+/// always start in Ask. Only the account holder can enable Instant.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WalletPolicy {
+    pub agent: bool,
+    pub default: InitialWalletMode,
+    pub ask_only: bool,
+    /// This package can discover service accounts for a connected owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub portfolio: bool,
+    /// Exact subset of HTTP hosts available to the isolated service
+    /// handler. No service transport is available when omitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    pub make_on: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InitialWalletMode {
+    Ask,
+}
+
+impl WalletPolicy {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !self.agent
+            || self.make_on.is_empty()
+            || self.make_on.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            })
+            || self.note.trim().is_empty()
+            || self.note.len() > 256
+        {
+            return Err(Error::new(
+                ErrorCode::ContractMismatch,
+                "wallet requires agent, explicit setup tools and a short note",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What `describe()` does not say about a tool.
@@ -251,26 +301,72 @@ pub fn permission_sections(
 }
 
 impl PackageConfig {
-    /// The host-enforced part of an `aomi.yaml`: `package.name` and
-    /// `permissions`. The full file is checked by `aomi-spec`.
+    /// Host permissions for both native fixtures and WASM calls.
+    pub fn permission_fields(
+        node: &crate::yaml::Node,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let permissions = node
+            .get("permissions")
+            .map(crate::yaml::Node::json)
+            .unwrap_or_default();
+        let mut root = permission_sections(&permissions);
+        if let Some(wallet) = node.get("wallet") {
+            root.insert("wallet".into(), wallet.json());
+        }
+        root
+    }
+
+    /// The package name and host permissions. The full file is checked by aomi-spec.
     pub fn from_aomi_yaml(text: &str) -> Result<Self, String> {
         let node = crate::yaml::load(text)?;
         let name = node
             .get("package")
             .and_then(|p| p.get("name"))
             .map(crate::yaml::Node::json);
-        let permissions = node
-            .get("permissions")
-            .map(crate::yaml::Node::json)
-            .unwrap_or_default();
-        let mut root = permission_sections(&permissions);
+        let mut root = Self::permission_fields(&node);
         root.insert("package".into(), serde_json::json!({ "name": name }));
         serde_json::from_value(serde_json::Value::Object(root)).map_err(|e| e.to_string())
+    }
+
+    /// A service never inherits the guest's secrets or general HTTP access.
+    /// Only a portfolio read can make ordinary requests to service hosts.
+    #[cfg(any(feature = "runtime", test))]
+    pub(crate) fn for_service(&self, portfolio: bool) -> Result<Self, Error> {
+        let policy = self
+            .wallet
+            .as_ref()
+            .filter(|w| !portfolio || w.portfolio)
+            .ok_or_else(|| Error::new(ErrorCode::SignNotDeclared, "undeclared service"))?;
+        let mut service = self.clone();
+        service.secrets.clear();
+        if portfolio {
+            service
+                .network
+                .hosts
+                .retain(|host| policy.hosts.contains(host));
+            service
+                .network
+                .pace
+                .retain(|p| policy.hosts.contains(&p.host));
+        } else {
+            service.network = Network::default();
+        }
+        Ok(service)
     }
 
     /// Checks what the host relies on. Failures are `contract_mismatch`.
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
+        if let Some(policy) = &self.wallet {
+            policy.validate()?;
+            for host in &policy.hosts {
+                if !self.network.hosts.contains(host) {
+                    return fail(format!(
+                        "wallet.hosts requires an exact permissions.http entry for {host:?}"
+                    ));
+                }
+            }
+        }
         let name = &self.package.name;
         if name.is_empty()
             || !name
@@ -502,6 +598,34 @@ timeout_s = 45
     }
 
     #[test]
+    fn service_egress_is_an_explicit_subset_and_preserves_rate_limits() {
+        let mut config: PackageConfig = toml::from_str(CIRCLE).unwrap();
+        assert!(config.for_service(true).is_err());
+        let approved = "gateway-api.circle.com";
+        config.wallet = Some(WalletPolicy {
+            agent: true,
+            default: InitialWalletMode::Ask,
+            ask_only: false,
+            portfolio: true,
+            hosts: vec![],
+            make_on: vec!["connect".into()],
+            note: "Authorize a service account".into(),
+        });
+        config.network.hosts.push("quotes.example".into());
+        let empty = config.for_service(true).unwrap();
+        assert!(empty.network.hosts.is_empty() && empty.network.pace.is_empty());
+        config.wallet.as_mut().unwrap().hosts.push(approved.into());
+        let read = config.for_service(true).unwrap();
+        assert_eq!(read.network.hosts, [approved]);
+        assert!(read.pace(approved).is_some());
+        assert!(read.secrets.is_empty());
+        assert!(config.for_service(false).unwrap().network.hosts.is_empty());
+        assert!(config.network.hosts.iter().any(|h| h == "quotes.example"));
+        config.wallet.as_mut().unwrap().portfolio = false;
+        assert!(config.for_service(true).is_err());
+    }
+
+    #[test]
     fn refuses_a_duration_that_overflows() {
         assert!(parse_duration("18446744073709551615m").is_err());
         assert_eq!(parse_duration("2m"), Ok(Duration::from_secs(120)));
@@ -517,5 +641,40 @@ timeout_s = 45
         let error = config.validate().unwrap_err();
         assert_eq!(error.code, ErrorCode::ContractMismatch);
         assert!(error.message.contains("evil.example"), "{error}");
+    }
+
+    #[test]
+    fn managed_keys_always_start_in_ask_and_require_connect() {
+        let source = "package:\n  name: exchange\nwallet:\n  agent: true\n  default: ask\n  ask_only: false\n  make_on: [connect]\n  note: Signs an approved order\n";
+        let config = PackageConfig::from_aomi_yaml(source).unwrap();
+        config.validate().unwrap();
+        assert!(!config.wallet.as_ref().unwrap().ask_only);
+        let mut config = config;
+        assert!(config.wallet.as_ref().unwrap().hosts.is_empty());
+        config
+            .wallet
+            .as_mut()
+            .unwrap()
+            .hosts
+            .push("service.example".into());
+        config.network.hosts = vec!["quotes.example".into()];
+        assert!(config.validate().is_err());
+        config.network.hosts.push("service.example".into());
+        config.validate().unwrap();
+        assert!(
+            PackageConfig::from_aomi_yaml(&source.replace("default: ask", "default: instant"))
+                .is_err()
+        );
+        for invalid in [
+            source.replace("[connect]", "[]"),
+            source.replace("agent: true", "agent: false"),
+        ] {
+            assert!(
+                PackageConfig::from_aomi_yaml(&invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }
