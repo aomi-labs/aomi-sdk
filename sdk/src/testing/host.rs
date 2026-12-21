@@ -199,10 +199,15 @@ pub(crate) fn log(level: Level, message: &str) {
 pub(crate) fn managed_wallet(
     reason: crate::Purpose,
     network: &str,
-    account: Option<String>,
-    options: String,
+    account: Option<&str>,
+    options: &str,
 ) -> Result<Option<crate::Binding>, HostError> {
-    installed("managed-wallet.resolve").managed_wallet(reason, network, account, options)
+    installed("managed-wallet.resolve").managed_wallet(
+        reason,
+        network,
+        account.map(str::to_owned),
+        options.into(),
+    )
 }
 
 pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {
