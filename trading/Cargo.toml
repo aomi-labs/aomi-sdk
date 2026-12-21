@@ -9,6 +9,8 @@ publish = false
 description = "Typed perpetuals requests shared by Aomi guests and signing hosts"
 
 [dependencies]
+# Guest builds only need UTC arithmetic, never the system timezone.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 sha3 = "0.10"
 hex = "0.4"
 poseidon-hash = "=0.1.4"

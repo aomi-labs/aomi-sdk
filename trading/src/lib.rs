@@ -76,6 +76,14 @@ pub struct Review {
     pub expires_at_ms: u64,
 }
 
+/// Reviews use UTC across both hosts. Signed wire fields keep venue units.
+pub fn utc(seconds: u64) -> Result<String> {
+    let seconds = i64::try_from(seconds).map_err(|_| "invalid expiry")?;
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|date| date.format("%d %b %Y %H:%M:%S UTC").to_string())
+        .ok_or("invalid expiry")
+}
+
 pub fn address(value: &str) -> bool {
     value.len() == 42
         && value.starts_with("0x")

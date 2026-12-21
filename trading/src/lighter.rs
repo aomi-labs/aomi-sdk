@@ -271,7 +271,10 @@ impl Request {
                 );
                 (
                     Role::Owner,
-                    format!("Limit key {slot} to markets {markets} until {until} UTC seconds"),
+                    format!(
+                        "Limit key {slot} to markets {markets} until {}",
+                        crate::utc(*until)?
+                    ),
                     body,
                     timestamp.saturating_add(120).saturating_mul(1000),
                 )
@@ -320,7 +323,7 @@ impl Request {
                         let tif = if *market_order {
                             "IOC".into()
                         } else {
-                            format!("GTT until {expiry} ms")
+                            format!("GTT until {}", crate::utc(*expiry / 1000)?)
                         };
                         (
                             Role::Trading,
@@ -473,7 +476,8 @@ mod tests {
         };
         assert!(req.review(Network::Testnet, 1_000_000).is_err());
         req.slot = 4;
-        assert!(req.review(Network::Testnet, 1_000_000).is_ok());
+        let review = req.review(Network::Testnet, 1_000_000).unwrap();
+        assert!(review.description.contains("01 Jan 1970 00:33:20 UTC"));
         req.account = MAX48;
         assert!(req.review(Network::Testnet, 1_000_000).is_err());
         req.account = 1;

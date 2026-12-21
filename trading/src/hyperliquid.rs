@@ -86,7 +86,7 @@ pub enum OrderType {
     },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tif {
     Ioc,
     Gtc,
@@ -293,7 +293,8 @@ impl Request {
                             agent.as_str(),
                             format!("{AGENT_NAME} valid_until {until}"),
                             format!(
-                                "Allow Aomi key {agent} to trade until {until} UTC ms. Trading can lose margin"
+                                "Allow Aomi key {agent} to trade until {}. Trading can lose margin",
+                                crate::utc(*until / 1000)?
                             ),
                         )
                     }
