@@ -8,7 +8,13 @@ use serde_json::{Value, json};
 const MAX48: u64 = (1 << 48) - 1;
 // Lighter reserves the all-ones account index and market 255.
 const NIL_MARKET: u32 = 255;
-const REVOKE: &str = "020000000000000000000000000000000000000000000000000000000000000000";
+// The venue's revoke sentinel is not a public key. Only the dedicated
+// Revoke action may encode it.
+const REVOKE: [u8; 33] = {
+    let mut bytes = [0; 33];
+    bytes[0] = 2;
+    bytes
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,7 +83,7 @@ impl Transaction {
 fn public_key(text: &str) -> Result<[u8; 33]> {
     let mut bytes = [0; 33];
     hex::decode_to_slice(text, &mut bytes).map_err(|_| "expected a compressed ECDSA public key")?;
-    if !matches!(bytes[0], 2 | 3) || hex::encode(bytes) != text {
+    if hex::encode(bytes) != text || k256::PublicKey::from_sec1_bytes(&bytes).is_err() {
         return Err("invalid compressed ECDSA public key");
     }
     Ok(bytes)
@@ -144,12 +150,11 @@ impl Request {
         ];
         match tx {
             Transaction::Register { .. } | Transaction::Revoke => {
-                let key = if let Transaction::Register { key } = tx {
-                    key.as_str()
+                let bytes = if let Transaction::Register { key } = tx {
+                    public_key(key)?
                 } else {
                     REVOKE
                 };
-                let bytes = public_key(key)?;
                 for limb in bytes[1..].rchunks_exact(4) {
                     fields.push(u32::from_be_bytes(limb.try_into().unwrap()) as u64);
                 }
@@ -207,7 +212,7 @@ impl Request {
         match tx {
             Transaction::Register { key } => out["PubKey"] = json!(public_key(key)?.as_slice()),
             Transaction::Revoke => {
-                out["PubKey"] = json!(public_key(REVOKE)?.as_slice());
+                out["PubKey"] = json!(REVOKE.as_slice());
                 out["L2TxAttributes"] = json!({"9":1});
                 out["L1Sig"] = json!("");
             }
@@ -254,8 +259,7 @@ impl Request {
             } => {
                 self.validate_key_slot()?;
                 public_key(key)?;
-                if key == REVOKE
-                    || markets.contains(&NIL_MARKET)
+                if markets.contains(&NIL_MARKET)
                     || markets.is_empty()
                     || markets.len() > 16
                     || !markets.windows(2).all(|p| p[0] < p[1])
@@ -288,9 +292,6 @@ impl Request {
                 let body = format!("0x{}", hex::encode(hash));
                 let (role, desc, body) = match tx {
                     Transaction::Register { key } => {
-                        if key == REVOKE {
-                            return Err("invalid registration key");
-                        }
                         let body = format!(
                             "Register Lighter Account\n\npubkey: 0x{key}\nnonce: {nonce:#018x}\naccount index: {account:#018x}\napi key index: {slot:#018x}\nexpired at: {expires_at:#018x}\nchainId: {chain:#018x}"
                         );
@@ -463,12 +464,39 @@ mod tests {
     }
 
     #[test]
+    fn registration_and_restriction_require_an_actual_public_key() {
+        let net = Network::Testnet;
+        for key in [hex::encode(REVOKE), format!("02{}", "ff".repeat(32))] {
+            let register = request(1, Transaction::Register { key: key.clone() });
+            assert!(register.review(net, 1799999990000).is_err());
+            assert!(register.tx_info(net).is_err());
+            assert!(register.tx_hash(net).is_err());
+            let restrict = Request {
+                account: 1,
+                slot: 4,
+                operation: Operation::Restrict {
+                    key,
+                    markets: vec![0],
+                    until: 2000,
+                    timestamp: 1000,
+                },
+            };
+            assert!(restrict.review(net, 1_000_000).is_err());
+        }
+        let revoke = request(1, Transaction::Revoke);
+        assert_eq!(
+            revoke.tx_info(net).unwrap()["PubKey"],
+            json!(REVOKE.as_slice())
+        );
+    }
+
+    #[test]
     fn no_reserved_keys_or_unrestricted_access() {
         let mut req = Request {
             account: 1,
             slot: 3,
             operation: Operation::Restrict {
-                key: format!("03{}", "ab".repeat(32)),
+                key: "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".into(),
                 markets: vec![0],
                 until: 2000,
                 timestamp: 1000,

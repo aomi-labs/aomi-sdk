@@ -801,8 +801,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hex",
+ "k256",
  "poseidon-hash",
  "rmp-serde",
+ "rust_decimal",
  "serde",
  "serde_json",
  "sha3",
@@ -4290,6 +4292,16 @@ name = "ruint-macro"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48fd7bd8a6377e15ad9d42a8ec25371b94ddc67abe7c8b9127bec79bebaaae18"
+
+[[package]]
+name = "rust_decimal"
+version = "1.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7653272e75dcac41dc199fbea6f5797633994fafd339943c06c9af16bf29cd3a"
+dependencies = [
+ "arrayvec",
+ "num-traits",
+]
 
 [[package]]
 name = "rustc-demangle"

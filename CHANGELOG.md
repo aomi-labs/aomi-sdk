@@ -8,8 +8,10 @@ including any market restrictions. Packages can name Arbitrum Sepolia
 as `arbitrum-sepolia` in their chain list.
 Only the host can select a signing key. Adding managed-wallet access or
 allowing Instant on an Ask-only release requires fresh operator approval.
-Existing 2.0 and 2.1 components
-continue to work.
+Existing 2.0 and 2.1 components continue to work.
+
+The internal trading crate shares exact price and size calculations with the
+signing host and validates compressed Lighter keys before registration.
 
 Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to
 portfolio reads. Existing 2.0 readers work unchanged. The sandbox reports whether
