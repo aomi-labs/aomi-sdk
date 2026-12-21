@@ -112,6 +112,23 @@ fn canonical_review_is_bound_to_price_generation_expiry_and_network() {
 }
 
 #[test]
+fn approval_has_a_readable_utc_expiry_and_still_signs_milliseconds() {
+    let request = intent(Operation::Approve {
+        agent: format!("0x{}", "ab".repeat(20)),
+        until: NOW + 3_600_000,
+    });
+    let approval = request.review(NOW).unwrap();
+    assert!(approval.description.contains("09 Dec 2026 08:06:40 UTC"));
+    let Message::Typed(data) = approval.message else {
+        panic!()
+    };
+    assert_eq!(
+        data["message"]["agentName"],
+        "Aomi valid_until 1796803600000"
+    );
+}
+
+#[test]
 fn owner_only_withdrawal() {
     let mut request = intent(Operation::Withdraw {
         amount: "12".into(),

@@ -799,6 +799,7 @@ dependencies = [
 name = "aomi-trading"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "hex",
  "poseidon-hash",
  "rmp-serde",
