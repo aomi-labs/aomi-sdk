@@ -558,6 +558,29 @@ interface venue {
   report: func(value: account) -> bool;
 }
 
+/// Only the host chooses a signer. A package can see its public identity.
+interface managed-wallet {
+  use types.{host-error};
+  enum purpose { lookup, reserve, prepare, disconnect }
+  enum binding-status { pending, restricted, active, disabled }
+  record binding {
+    /// Opaque generation. Include this in the signed continuation state.
+    id: string,
+    address: string,
+    public-key: string,
+    /// Public identifier as the external service reports it.
+    identifier: string,
+    account: option<u64>,
+    slot: option<u8>,
+    expires-at-ms: u64,
+    status: binding-status,
+    /// A monotonic millisecond nonce when the service uses time-based nonces.
+    nonce: u64,
+  }
+  /// Owner, publisher, release and tool are determined by the host.
+  resolve: func(reason: purpose, network: string, account: option<u64>, slot: option<u8>) -> result<option<binding>, host-error>;
+}
+
 interface continuation {
   use types.{host-error};
 
@@ -635,6 +658,7 @@ world %package {
   import quotes;
   import venue;
   import continuation;
+  import managed-wallet;
   import trace;
 
   use types.{manifest, call-context, outcome, tool-error};

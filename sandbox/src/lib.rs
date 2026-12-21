@@ -22,9 +22,9 @@ pub mod yaml;
 
 pub use capabilities::RequestedSignature;
 pub use config::{
-    Capabilities, Family, LimitsConfig, Network, Pace, PackageConfig, PackageInfo, Rate,
-    SecretEncoding, SecretOwner, SecretSlot, SignatureCapability, SignatureDomain, SignatureKind,
-    ToolConfig, permission_sections,
+    Capabilities, Family, InitialWalletMode, LimitsConfig, Network, Pace, PackageConfig,
+    PackageInfo, Rate, SecretEncoding, SecretOwner, SecretSlot, SignatureCapability,
+    SignatureDomain, SignatureKind, ToolConfig, WalletPolicy, permission_sections,
 };
 pub use error::{Error, ErrorCode};
 pub use grant::{AsOf, FieldRule, GrantField, GrantMethod, HttpGrant};
@@ -48,6 +48,8 @@ pub use sandbox::{CallOutput, PackageModule, ReadError, ReadOutput, Sandbox, Ven
 
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::chain::{ReadReply, View};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::managed_wallet::{Binding, BindingStatus, Purpose};
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::quotes::{PerpQuote, Quote, RangeState};
 #[cfg(feature = "runtime")]
@@ -88,6 +90,20 @@ pub mod bindings {
 #[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 pub trait HostServices: Send + Sync {
+    /// Resolve a public binding for this exact package call.
+    async fn managed_wallet(
+        &self,
+        _reason: Purpose,
+        _network: &str,
+        _account: Option<u64>,
+        _slot: Option<u8>,
+    ) -> Result<Option<Binding>, Error> {
+        Err(Error::new(
+            ErrorCode::SignNotDeclared,
+            "managed wallet unavailable",
+        ))
+    }
+
     /// The slot's value, or `None` when it has none. Asked lazily, at most once
     /// per slot per call.
     async fn secret(

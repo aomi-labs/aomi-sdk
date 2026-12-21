@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Contract `aomi:package@2.2.0` adds an optional managed-wallet import and a
+wallet declaration to aomi.yaml. Lookup returns public binding data.
+Only the host can select a signing key. Existing 2.0 and 2.1 components
+continue to work.
+
 - `aomi.yaml` `permissions.readers` lists the exact HTTP requests each position
   reader may send: host, method, path, allowed query and body values, and the
   account it reads for. The sandbox refuses any other request with

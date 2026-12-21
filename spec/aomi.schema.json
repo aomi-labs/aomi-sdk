@@ -278,6 +278,17 @@
             "string",
             "null"
           ]
+        },
+        "wallet": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WalletPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -655,6 +666,12 @@
         "path"
       ],
       "type": "object"
+    },
+    "InitialWalletMode": {
+      "enum": [
+        "ask"
+      ],
+      "type": "string"
     },
     "LimitsConfig": {
       "description": "`[limits]` as written; [`crate::Limits::new`] clamps it.",
@@ -1438,6 +1455,38 @@
         "instant"
       ],
       "type": "string"
+    },
+    "WalletPolicy": {
+      "additionalProperties": false,
+      "description": "Request to reserve a managed wallet on explicit connection. New keys\nalways start in Ask. Only the account holder can enable Instant.",
+      "properties": {
+        "agent": {
+          "type": "boolean"
+        },
+        "ask_only": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/definitions/InitialWalletMode"
+        },
+        "make_on": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "default",
+        "ask_only",
+        "make_on",
+        "note"
+      ],
+      "type": "object"
     },
     "WalletRules": {
       "additionalProperties": false,

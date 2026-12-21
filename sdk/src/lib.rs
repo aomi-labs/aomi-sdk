@@ -76,6 +76,7 @@ pub mod log {
         crate::testing::host::log(level, message);
     }
 }
+pub use bindings::aomi::package::managed_wallet::{Binding, BindingStatus, Purpose};
 pub use ctx::Continuation;
 pub use outcome::Outcome;
 pub use tool::Tool;

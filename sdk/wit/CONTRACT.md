@@ -492,6 +492,15 @@ Nothing listed for 1.0.0.
 ## 16. Changelog
 
 - **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
+- **2.2.0** adds the optional managed-wallet import. A package with a declared
+  wallet may ask for the public binding of the selected owner. The host checks
+  the package identity, tool, network, account and purpose on every call.
+  Only an explicit connect can reserve a key. Lookup cannot create one.
+  Signing still requires a validated sign outcome and a matching generation.
+  A missing declaration returns sign_not_declared. Hosts without a binding
+  may answer lookup with none. Hosts without a provider must refuse writes.
+  Disabled covers local disconnect while a remote revocation is pending.
+  A retired binding is absent on subsequent lookups.
 - **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`
   (`confirm`, `discover`, `read`), `manifest.readers`, `read-context`, nine position kinds, legs and tick
