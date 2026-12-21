@@ -34,7 +34,7 @@ impl Ctx {
         use crate::bindings::aomi::package::managed_wallet::resolve;
         #[cfg(not(target_arch = "wasm32"))]
         use crate::testing::host::managed_wallet as resolve;
-        resolve(reason, network, account, options).map_err(|e| err(&e.code, e.message))
+        resolve(reason, network, account.as_deref(), &options).map_err(|e| err(&e.code, e.message))
     }
 
     /// The wallet of `family` in scope for this call; at most one per family.
