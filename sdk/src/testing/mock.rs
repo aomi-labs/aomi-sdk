@@ -849,6 +849,13 @@ impl Host for Mock {
         state.answer(result)
     }
 
+    fn service_request(&self, _: &str) -> Result<String, HostError> {
+        Err(self
+            .state
+            .borrow_mut()
+            .refuse(host_error("sign_not_declared", "no service context")))
+    }
+
     fn signed_transaction(&self) -> Result<Option<String>, HostError> {
         let mut state = self.state.borrow_mut();
         if state.ctx.continuation.is_none() {

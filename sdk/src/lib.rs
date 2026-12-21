@@ -49,8 +49,7 @@ pub fn service_request(command: &str) -> Result<String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = command;
-        Err(err("sign_not_declared", "no service context"))
+        testing::host::service_request(command).map_err(|e| err(&e.code, e.message))
     }
 }
 
