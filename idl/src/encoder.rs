@@ -122,13 +122,13 @@ pub fn encode_instruction(
     let native = matches!(idl.framework, crate::Framework::Native);
     crate::schema::validate_fields(&idl.types, native, arg_defs)
         .map_err(|e| EncodeError::Unsupported(e.to_string()))?;
-    encode_args(&idl.types, native, arg_defs, args, &mut out)?;
+    encode_args::<false>(&idl.types, native, arg_defs, args, &mut out)?;
     Ok(out)
 }
 
 /// Shared instruction argument encoder used by both [`encode_instruction`] and
 /// [`crate::ProgramSchema::encode_instruction`].
-pub(crate) fn encode_args(
+pub(crate) fn encode_args<const REPLAY: bool>(
     types: &[Value],
     native: bool,
     arg_defs: &[Value],
@@ -149,9 +149,9 @@ pub(crate) fn encode_args(
             .get(name)
             .ok_or_else(|| EncodeError::MissingField(name.to_string()))?;
         if native {
-            encode_value_native(types, out, ty, value, name)?;
+            encode_value_native::<REPLAY>(types, out, ty, value, name)?;
         } else {
-            encode_value_with(types, &mut budget, out, ty, value, name)?;
+            encode_value_with::<REPLAY>(types, &mut budget, out, ty, value, name)?;
         }
     }
     check_size(&budget, out.len() - start, "args")
@@ -170,7 +170,7 @@ fn check_size(budget: &Budget, bytes: usize, field: &str) -> Result<(), EncodeEr
 
 /// Native fixed-int bincode structs concatenate fields in declaration order.
 /// Keep nested string framing native. Layouts are validated before encoding.
-fn encode_value_native(
+fn encode_value_native<const REPLAY: bool>(
     types: &[Value],
     out: &mut Vec<u8>,
     type_node: &Value,
@@ -180,7 +180,7 @@ fn encode_value_native(
     if let Some(name) = crate::types::defined_name(type_node) {
         let ty = crate::types::lookup_type(types, name)
             .ok_or_else(|| EncodeError::UnknownDefined(name.into()))?;
-        return encode_value_native(types, out, ty, value, field);
+        return encode_value_native::<REPLAY>(types, out, ty, value, field);
     }
     if type_node["kind"] == "struct"
         && let Some(fields) = type_node["fields"].as_array()
@@ -191,7 +191,7 @@ fn encode_value_native(
                 expected: "object (struct)".into(),
             });
         }
-        return encode_args(types, true, fields, value, out);
+        return encode_args::<REPLAY>(types, true, fields, value, out);
     }
     let prim = type_node
         .as_str()
@@ -208,7 +208,7 @@ fn encode_value_native(
             Ok(())
         }
         "bool" | "u8" | "u16" | "u32" | "u64" | "u128" | "i8" | "i16" | "i32" | "i64" | "i128"
-        | "pubkey" | "publicKey" => encode_primitive(out, prim, value, field),
+        | "pubkey" | "publicKey" => encode_primitive::<REPLAY>(out, prim, value, field),
         other => Err(EncodeError::Unsupported(format!(
             "native (bincode) codec: primitive `{other}` not verified for native-framework \
              instructions"
@@ -231,11 +231,11 @@ pub fn encode_value(
         .map_err(|e| EncodeError::Unsupported(e.to_string()))?;
     let mut budget = Budget::new(usize::MAX);
     let start = out.len();
-    encode_value_with(&idl.types, &mut budget, out, type_node, value, field)?;
+    encode_value_with::<false>(&idl.types, &mut budget, out, type_node, value, field)?;
     check_size(&budget, out.len() - start, field)
 }
 
-fn encode_value_with(
+fn encode_value_with<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -249,12 +249,12 @@ fn encode_value_with(
         field: field.to_owned(),
         limit,
     })?;
-    let result = encode_node(types, budget, out, resolved, value, field);
+    let result = encode_node::<REPLAY>(types, budget, out, resolved, value, field);
     budget.leave();
     result
 }
 
-fn encode_node(
+fn encode_node<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -264,27 +264,27 @@ fn encode_node(
 ) -> Result<(), EncodeError> {
     // String primitives: "u8", "bool", "string", "pubkey", ...
     if let Some(prim) = type_node.as_str() {
-        return encode_primitive(out, prim, value, field);
+        return encode_primitive::<REPLAY>(out, prim, value, field);
     }
 
     // Container kinds.
     if let Some(kind) = type_node.get("kind").and_then(|k| k.as_str()) {
         return match kind {
-            "struct" => encode_struct(types, budget, out, type_node, value, field),
-            "enum" => encode_enum(types, budget, out, type_node, value, field),
+            "struct" => encode_struct::<REPLAY>(types, budget, out, type_node, value, field),
+            "enum" => encode_enum::<REPLAY>(types, budget, out, type_node, value, field),
             other => Err(EncodeError::Unsupported(format!("kind={other}"))),
         };
     }
 
     // Composite wrappers — exactly one key.
     if let Some(inner) = type_node.get("option") {
-        return encode_option(types, budget, out, inner, value, field);
+        return encode_option::<REPLAY>(types, budget, out, inner, value, field);
     }
     if let Some(inner) = type_node.get("vec") {
-        return encode_vec(types, budget, out, inner, value, field);
+        return encode_vec::<REPLAY>(types, budget, out, inner, value, field);
     }
     if let Some(arr) = type_node.get("array") {
-        return encode_array(types, budget, out, arr, value, field);
+        return encode_array::<REPLAY>(types, budget, out, arr, value, field);
     }
     Err(EncodeError::BadTypeNode(type_node.to_string()))
 }
@@ -293,7 +293,7 @@ fn length(n: usize) -> Result<u32, EncodeError> {
     u32::try_from(n).map_err(|_| EncodeError::Unsupported("length exceeds u32".into()))
 }
 
-fn encode_primitive(
+fn encode_primitive<const REPLAY: bool>(
     out: &mut Vec<u8>,
     prim: &str,
     value: &Value,
@@ -303,6 +303,11 @@ fn encode_primitive(
         field: field.to_string(),
         expected: expected.to_string(),
     };
+    // Schema replay allows decimal strings only where a JS number can lose
+    // precision. The low-level encoder retains its permissive input API.
+    if REPLAY && value.is_string() && matches!(prim, "u8" | "u16" | "u32" | "i8" | "i16" | "i32") {
+        return Err(mismatch(prim));
+    }
     match prim {
         "bool" => {
             let b = value.as_bool().ok_or_else(|| mismatch("bool"))?;
@@ -435,7 +440,7 @@ fn int(
     Ok(parsed)
 }
 
-fn encode_struct(
+fn encode_struct<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -463,12 +468,12 @@ fn encode_struct(
         let f_val = obj
             .get(f_name)
             .ok_or_else(|| EncodeError::MissingField(path.clone()))?;
-        encode_value_with(types, budget, out, f_ty, f_val, &path)?;
+        encode_value_with::<REPLAY>(types, budget, out, f_ty, f_val, &path)?;
     }
     Ok(())
 }
 
-fn encode_enum(
+fn encode_enum<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -528,16 +533,23 @@ fn encode_enum(
                     expected: format!("tuple with {} fields", fields.len()),
                 })?;
             for (i, (ty, item)) in fields.iter().zip(items).enumerate() {
-                encode_value_with(types, budget, out, ty, item, &format!("{field}[{i}]"))?;
+                encode_value_with::<REPLAY>(
+                    types,
+                    budget,
+                    out,
+                    ty,
+                    item,
+                    &format!("{field}[{i}]"),
+                )?;
             }
         } else {
-            encode_struct(types, budget, out, &variants[idx], payload, field)?;
+            encode_struct::<REPLAY>(types, budget, out, &variants[idx], payload, field)?;
         }
     }
     Ok(())
 }
 
-fn encode_option(
+fn encode_option<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -549,12 +561,12 @@ fn encode_option(
         out.push(0);
     } else {
         out.push(1);
-        encode_value_with(types, budget, out, inner, value, field)?;
+        encode_value_with::<REPLAY>(types, budget, out, inner, value, field)?;
     }
     Ok(())
 }
 
-fn encode_vec(
+fn encode_vec<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -568,12 +580,12 @@ fn encode_vec(
     })?;
     out.extend_from_slice(&length(arr.len())?.to_le_bytes());
     for (i, item) in arr.iter().enumerate() {
-        encode_value_with(types, budget, out, inner, item, &format!("{field}[{i}]"))?;
+        encode_value_with::<REPLAY>(types, budget, out, inner, item, &format!("{field}[{i}]"))?;
     }
     Ok(())
 }
 
-fn encode_array(
+fn encode_array<const REPLAY: bool>(
     types: &[Value],
     budget: &mut Budget,
     out: &mut Vec<u8>,
@@ -608,7 +620,7 @@ fn encode_array(
     }
     // Fixed arrays carry NO length prefix (Borsh).
     for (i, item) in arr.iter().enumerate() {
-        encode_value_with(types, budget, out, inner, item, &format!("{field}[{i}]"))?;
+        encode_value_with::<REPLAY>(types, budget, out, inner, item, &format!("{field}[{i}]"))?;
     }
     Ok(())
 }

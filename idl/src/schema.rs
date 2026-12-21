@@ -237,7 +237,7 @@ impl ProgramSchema {
     }
 
     /// Encode one non-wrapper instruction and verify structural exactness via replay.
-    /// Integers may be JSON numbers or canonical decimal strings; see [`Exact`].
+    /// Use canonical decoded JSON. Only i64 and u64 also accept canonical decimal strings.
     /// Privileges are minimum requirements because callers can pass compiled message
     /// accounts whose signer and writable bits are shared across instructions.
     pub fn encode_instruction(
@@ -261,10 +261,13 @@ impl ProgramSchema {
         validate_fields(&self.types, native, fields)?;
 
         let mut bytes = ix.prefix.clone();
-        encode_args(&self.types, native, fields, args, &mut bytes)?;
+        encode_args::<true>(&self.types, native, fields, args, &mut bytes)?;
 
         let replay = self.decode_instruction(accounts, &bytes);
-        let same_args = replay.args.as_ref().map(Exact) == Some(Exact(args));
+        let same_args = replay
+            .args
+            .as_ref()
+            .is_some_and(|decoded| matches_replay(decoded, args));
         if replay.status != DecodeStatus::Decoded
             || replay.name.as_deref() != Some(name)
             || !same_args
@@ -282,29 +285,20 @@ impl ProgramSchema {
     }
 }
 
-/// JSON equality where an integer and its canonical decimal string are the same value.
-/// The decoder emits 64-bit integers as numbers and wider ones as strings, while
-/// callers without exact 64-bit numbers (JavaScript) send strings. Non-canonical
-/// spellings (`"01"`, `"+1"`, `"-0"`, `" 1"`) never match.
-#[derive(Clone, Copy)]
-struct Exact<'a>(&'a Value);
-
-impl PartialEq for Exact<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self.0, other.0) {
-            (Value::Number(n), Value::String(s)) | (Value::String(s), Value::Number(n)) => {
-                (n.is_u64() || n.is_i64()) && *s == n.to_string()
-            }
-            (Value::Array(a), Value::Array(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Exact(x) == Exact(y))
-            }
-            (Value::Object(a), Value::Object(b)) => {
-                a.len() == b.len()
-                    && a.iter()
-                        .all(|(k, x)| b.get(k).is_some_and(|y| Exact(x) == Exact(y)))
-            }
-            (a, b) => a == b,
+// The typed encoder already rejects strings for narrower integer fields.
+// Compare in one direction so 128-bit fields still require decoded strings.
+fn matches_replay(decoded: &Value, input: &Value) -> bool {
+    match (decoded, input) {
+        (Value::Number(n), Value::String(s)) => (n.is_u64() || n.is_i64()) && *s == n.to_string(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| matches_replay(x, y))
         }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, x)| b.get(k).is_some_and(|y| matches_replay(x, y)))
+        }
+        _ => decoded == input,
     }
 }
 
