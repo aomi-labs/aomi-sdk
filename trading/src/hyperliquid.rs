@@ -348,6 +348,10 @@ impl Request {
                 if !decimal(amount, 6) {
                     return Err("invalid withdrawal amount");
                 }
+                let destination = match intent.network {
+                    Network::Mainnet => "Arbitrum",
+                    Network::Testnet => "Arbitrum Sepolia",
+                };
                 (
                     build(
                         "Withdraw",
@@ -358,7 +362,9 @@ impl Request {
                         ],
                         json!({"hyperliquidChain":chain,"destination":intent.owner,"amount":amount,"time":nonce}),
                     ),
-                    format!("Withdraw {amount} USDC to the owner on Arbitrum"),
+                    format!(
+                        "Withdraw {amount} USDC to the owner on {destination} · estimated fee 1 USDC"
+                    ),
                     "withdraw3",
                 )
             }

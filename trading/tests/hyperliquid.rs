@@ -123,6 +123,8 @@ fn owner_only_withdrawal() {
         panic!()
     };
     assert_eq!(review.role, Role::Owner);
+    assert!(review.description.contains("owner on Arbitrum Sepolia"));
+    assert!(review.description.contains("estimated fee 1 USDC"));
     assert_eq!(data["primaryType"], "HyperliquidTransaction:Withdraw");
     let Action::Hyperliquid(hl) = &request.action else {
         panic!()
@@ -131,6 +133,10 @@ fn owner_only_withdrawal() {
     assert_eq!(envelope["action"]["type"], "withdraw3");
     assert_eq!(envelope["action"]["destination"], request.owner);
     assert!(envelope.get("expiresAfter").is_none());
+    request.network = Network::Mainnet;
+    let main = request.review(NOW).unwrap().description;
+    assert!(main.contains("owner on Arbitrum ·"));
+    assert!(!main.contains("Sepolia"));
     request.owner.replace_range(2..3, "A");
     assert!(request.review(NOW).is_err());
 }
