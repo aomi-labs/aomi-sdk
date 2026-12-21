@@ -90,13 +90,18 @@ pub mod bindings {
 #[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 pub trait HostServices: Send + Sync {
+    /// Only the host's isolated service invocation implements this import.
+    async fn service_request(&self, _command: &str) -> Result<String, Error> {
+        Err(Error::new(ErrorCode::SignNotDeclared, "no service context"))
+    }
+
     /// Resolve a public binding for this exact package call.
     async fn managed_wallet(
         &self,
         _reason: Purpose,
         _network: &str,
-        _account: Option<u64>,
-        _slot: Option<u8>,
+        _account: Option<String>,
+        _options: String,
     ) -> Result<Option<Binding>, Error> {
         Err(Error::new(
             ErrorCode::SignNotDeclared,

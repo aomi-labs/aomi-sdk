@@ -834,8 +834,8 @@ impl Host for Mock {
         &self,
         reason: crate::Purpose,
         _: &str,
-        _: Option<u64>,
-        _: Option<u8>,
+        _: Option<String>,
+        _: String,
     ) -> Result<Option<crate::Binding>, HostError> {
         let mut state = self.state.borrow_mut();
         let result = match (&state.manifest.wallet, reason) {

@@ -1479,6 +1479,10 @@
         },
         "note": {
           "type": "string"
+        },
+        "portfolio": {
+          "description": "This package can discover service accounts for a connected owner.",
+          "type": "boolean"
         }
       },
       "required": [

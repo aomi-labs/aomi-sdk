@@ -138,6 +138,15 @@ pub(crate) fn emit(summary: &Summary) {
 }
 
 impl TokenRef {
+    /// An instrument at a service. Its registry id and symbol must agree.
+    /// This does not claim a token deployment on any chain.
+    pub fn asset(id: &str, symbol: &str) -> Self {
+        Self {
+            chain: None,
+            query: format!("asset:{id}:{symbol}"),
+        }
+    }
+
     pub fn on(chain: impl Into<String>, query: impl Into<String>) -> Self {
         Self {
             chain: Some(chain.into()),

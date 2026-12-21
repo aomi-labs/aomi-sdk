@@ -520,6 +520,7 @@ impl Bundle {
         });
         Envelope {
             wallet: config.wallet.clone(),
+            service_release: config.wallet.as_ref().map(|_| self.digest().to_owned()),
             ..Envelope::new(
                 config.network.hosts.iter().cloned(),
                 secrets,

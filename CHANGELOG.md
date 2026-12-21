@@ -2,16 +2,10 @@
 
 ## Unreleased
 
-Contract `aomi:package@2.2.0` adds an optional managed-wallet import and a
-wallet declaration to aomi.yaml. Lookup returns public binding data
-including any market restrictions. Packages can name Arbitrum Sepolia
-as `arbitrum-sepolia` in their chain list.
-Only the host can select a signing key. Adding managed-wallet access or
-allowing Instant on an Ask-only release requires fresh operator approval.
-Existing 2.0 and 2.1 components continue to work.
-
-The internal trading crate shares exact price and size calculations with the
-signing host and validates compressed Lighter keys before registration.
+Contract `aomi:package@2.2.0` adds service accounts, an opaque public key binding
+and a private handler for managed packages. The verification envelope pins
+the exact release. Keys always start in Ask. Packages can name Arbitrum
+Sepolia as `arbitrum-sepolia`. Existing 2.0 and 2.1 guests remain supported.
 
 - `aomi.yaml` `permissions.readers` lists the exact HTTP requests each position
   reader may send: host, method, path, allowed query and body values, and the

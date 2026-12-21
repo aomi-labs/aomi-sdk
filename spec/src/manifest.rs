@@ -1577,7 +1577,9 @@ contracts:
             };
             assert!(!verified(&ask, &old));
             assert!(!verified(&either, &ask));
-            assert!(verified(&ask, &either));
+            // Even a narrower wallet requires a fresh review when its code changes.
+            assert!(!verified(&ask, &either));
+            assert!(verified(&ask, &ask));
             assert!(verified(&old, &ask));
         }
 

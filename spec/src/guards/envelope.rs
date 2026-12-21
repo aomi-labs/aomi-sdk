@@ -26,6 +26,9 @@ pub struct Envelope {
     /// releases that predate it, including already approved envelopes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallet: Option<aomi_sandbox::WalletPolicy>,
+    /// An operator approves the exact bundle implementing this wallet policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_release: Option<String>,
     /// sha256 (hex) of the guards file.
     pub guards: Option<String>,
     /// Left out of the JSON for a release without `[contracts]`, so it hashes
@@ -134,6 +137,7 @@ impl Envelope {
             transactions: set(transactions),
             signatures: set(signatures),
             wallet: None,
+            service_release: None,
             guards: guards.map(|bytes| hex::encode(Sha256::digest(bytes))),
             contracts: contracts.map(|contracts| Contracts {
                 // Hashed in the old bare spelling, so stored approvals still match.
@@ -263,9 +267,12 @@ impl Envelope {
         });
         let wallet = self.wallet.as_ref().is_none_or(|policy| {
             approved.wallet.as_ref().is_some_and(|prior| {
-                policy.agent == prior.agent
+                self.service_release.is_some()
+                    && self.service_release == approved.service_release
+                    && policy.agent == prior.agent
                     && policy.default == prior.default
                     && policy.make_on == prior.make_on
+                    && (!policy.portfolio || prior.portfolio)
                     && (policy.ask_only || !prior.ask_only)
             })
         });
@@ -401,5 +408,25 @@ mod tests {
         assert!(row(&legacy, None).is_err(), "declared guards, none bound");
         let lying = (hash(&approved), widened.json());
         assert!(Envelope::bound((&lying.0, &lying.1), Some(&wide), None).is_err());
+    }
+    #[test]
+    fn managed_approval_cannot_move_to_another_component() {
+        let mut a = Envelope::new([], [], [], [], None, None);
+        a.wallet = Some(aomi_sandbox::WalletPolicy {
+            agent: true,
+            default: aomi_sandbox::InitialWalletMode::Ask,
+            ask_only: false,
+            make_on: vec!["enable".into()],
+            portfolio: false,
+            note: "Enable access".into(),
+        });
+        a.service_release = Some("one".into());
+        let hash = format!("sha256:{}", a.hash());
+        let mut b = a.clone();
+        b.service_release = Some("two".into());
+        assert!(!Envelope::verified(
+            (&format!("sha256:{}", b.hash()), &b.json()),
+            (Some(&hash), Some(&a.json()))
+        ));
     }
 }

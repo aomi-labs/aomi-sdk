@@ -496,8 +496,10 @@ Nothing listed for 1.0.0.
   wallet may ask for the public binding of the selected owner. The host checks
   the package identity, tool, network, account and purpose on every call.
   Only an explicit connect can reserve a key. Lookup cannot create one.
-  Market-restricted keys expose their public market IDs so a package can
-  explain a missing permission. The host checks the live grant independently.
+  The binding holds a generation, monotonic sequence and opaque public attributes.
+  The host invokes the reserved `@service` entry independently of model tools.
+  Only that isolated call has a request channel. The wallet envelope covers
+  the exact release digest. Changed code requires fresh operator approval.
   Signing still requires a validated sign outcome and a matching generation.
   A missing declaration returns sign_not_declared. Hosts without a binding
   may answer lookup with none. Hosts without a provider must refuse writes.
