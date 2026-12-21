@@ -179,7 +179,12 @@ impl Trade {
                     return Err("invalid size, limit price or client id");
                 }
                 let kind = match &order.t {
-                    OrderType::Limit { tif } => format!("{tif:?}"),
+                    OrderType::Limit { tif } => match tif {
+                        Tif::Ioc => "immediate or cancel",
+                        Tif::Gtc => "good until cancelled",
+                        Tif::Alo => "post only",
+                    }
+                    .to_owned(),
                     OrderType::Trigger {
                         is_market,
                         trigger_px,

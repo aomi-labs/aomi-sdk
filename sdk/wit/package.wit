@@ -572,6 +572,8 @@ interface managed-wallet {
     identifier: string,
     account: option<u64>,
     slot: option<u8>,
+    /// Public market restrictions. None on venues without market grants.
+    market-ids: option<list<u32>>,
     expires-at-ms: u64,
     status: binding-status,
     /// A monotonic millisecond nonce when the service uses time-based nonces.
