@@ -9,6 +9,7 @@ pub use account::{Venue, position_id};
 
 pub mod hyperliquid;
 pub mod lighter;
+pub mod quote;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
