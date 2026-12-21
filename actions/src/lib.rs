@@ -223,6 +223,24 @@ pub enum Outcome {
     Unknown,
 }
 
+/// A short-lived personal signature over delimited numeric fields. The
+/// component orders the fields. Only the host supplies account and expiry,
+/// appends the compact signature and sends the Authorization header.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedHeader {
+    pub separator: char,
+    pub fields: Vec<HeaderField>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderField {
+    Account,
+    Expires,
+    Index(u64),
+}
+
 /// Approved requests use opaque placeholders. No response may contain the
 /// injected values. A read credential is tied to a short-lived header.
 #[derive(Debug, Serialize, Deserialize)]
@@ -230,7 +248,7 @@ pub enum Outcome {
 pub enum Request {
     Get {
         url: String,
-        auth: Option<String>,
+        auth: Option<SignedHeader>,
     },
     Query {
         url: String,
