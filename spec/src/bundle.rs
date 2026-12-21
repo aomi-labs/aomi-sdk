@@ -518,14 +518,17 @@ impl Bundle {
                 .collect(),
             chains: self.manifest.chains.clone().unwrap_or_default(),
         });
-        Envelope::new(
-            config.network.hosts.iter().cloned(),
-            secrets,
-            config.capabilities.transactions.iter().copied(),
-            signatures,
-            guards,
-            contracts,
-        )
+        Envelope {
+            wallet: config.wallet.clone(),
+            ..Envelope::new(
+                config.network.hosts.iter().cloned(),
+                secrets,
+                config.capabilities.transactions.iter().copied(),
+                signatures,
+                guards,
+                contracts,
+            )
+        }
         .with_readers(&config.readers)
     }
 

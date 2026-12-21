@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX48: u64 = (1 << 48) - 1;
+// Lighter reserves the all-ones account index and market 255.
+const NIL_MARKET: u32 = 255;
 const REVOKE: &str = "020000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +111,13 @@ impl Request {
         ))
     }
 
+    fn validate_key_slot(&self) -> Result<()> {
+        if self.account >= MAX48 || !(4..=254).contains(&self.slot) {
+            return Err("invalid Lighter account or reserved slot");
+        }
+        Ok(())
+    }
+
     fn fields(&self, network: Network) -> Result<Vec<u64>> {
         let Operation::Transaction {
             nonce,
@@ -118,6 +127,10 @@ impl Request {
         else {
             return Err("not a transaction");
         };
+        self.validate_key_slot()?;
+        if tx.market() == Some(NIL_MARKET) {
+            return Err("reserved Lighter market");
+        }
         if *nonce > i64::MAX as u64 || *expires_at > MAX48 {
             return Err("invalid nonce or expiry");
         }
@@ -231,9 +244,6 @@ impl Request {
             slot,
             operation,
         } = self;
-        if *account > MAX48 || !(4..=254).contains(slot) {
-            return Err("invalid Lighter account or reserved slot");
-        }
         let chain = network.lighter_chain();
         let (role, description, body, expires_at_ms) = match operation {
             Operation::Restrict {
@@ -242,8 +252,10 @@ impl Request {
                 until,
                 timestamp,
             } => {
+                self.validate_key_slot()?;
                 public_key(key)?;
                 if key == REVOKE
+                    || markets.contains(&NIL_MARKET)
                     || markets.is_empty()
                     || markets.len() > 16
                     || !markets.windows(2).all(|p| p[0] < p[1])
@@ -281,7 +293,7 @@ impl Request {
                         );
                         (
                             Role::Owner,
-                            format!("Register restricted trading key {slot} ({key})"),
+                            format!("Register trading key {slot} ({key})"),
                             body,
                         )
                     }
@@ -423,6 +435,31 @@ mod tests {
         assert_eq!(order.tx_info(network).unwrap()["ClientOrderIndex"], 123456);
     }
     #[test]
+    fn reserved_identifiers_cannot_reach_review_hash_or_wire() {
+        let net = Network::Testnet;
+        let cancel = |market| Transaction::Cancel { market, index: 1 };
+        let mut valid = request(1, cancel(0));
+        valid.account = MAX48 - 1;
+        assert!(valid.review(net, 1799999990000).is_ok());
+        valid.account = MAX48;
+        let order = Transaction::Order {
+            market: 255,
+            client_id: 1,
+            amount: 10,
+            price: 2500,
+            sell: true,
+            reduce_only: true,
+            market_order: true,
+            expiry: 0,
+        };
+        for req in [valid, request(2, cancel(255)), request(3, order)] {
+            assert!(req.review(net, 1799999990000).is_err());
+            assert!(req.tx_hash(net).is_err());
+            assert!(req.tx_info(net).is_err());
+        }
+    }
+
+    #[test]
     fn no_reserved_keys_or_unrestricted_access() {
         let mut req = Request {
             account: 1,
@@ -437,6 +474,13 @@ mod tests {
         assert!(req.review(Network::Testnet, 1_000_000).is_err());
         req.slot = 4;
         assert!(req.review(Network::Testnet, 1_000_000).is_ok());
+        req.account = MAX48;
+        assert!(req.review(Network::Testnet, 1_000_000).is_err());
+        req.account = 1;
+        if let Operation::Restrict { markets, .. } = &mut req.operation {
+            markets.push(NIL_MARKET);
+        }
+        assert!(req.review(Network::Testnet, 1_000_000).is_err());
         if let Operation::Restrict { markets, .. } = &mut req.operation {
             markets.clear()
         }

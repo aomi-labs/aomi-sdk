@@ -22,6 +22,10 @@ pub struct Envelope {
     pub secrets: Vec<Slot>,
     pub transactions: Vec<Family>,
     pub signatures: Vec<Signature>,
+    /// Managed signing is a separate capability. Preserve the hash of
+    /// releases that predate it, including already approved envelopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet: Option<aomi_sandbox::WalletPolicy>,
     /// sha256 (hex) of the guards file.
     pub guards: Option<String>,
     /// Left out of the JSON for a release without `[contracts]`, so it hashes
@@ -129,6 +133,7 @@ impl Envelope {
             secrets: set(secrets),
             transactions: set(transactions),
             signatures: set(signatures),
+            wallet: None,
             guards: guards.map(|bytes| hex::encode(Sha256::digest(bytes))),
             contracts: contracts.map(|contracts| Contracts {
                 // Hashed in the old bare spelling, so stored approvals still match.
@@ -256,9 +261,18 @@ impl Envelope {
         let readers = self.readers.iter().all(|(name, grants)| {
             (approved.readers.get(name)).is_some_and(|a| grants.iter().all(|g| a.contains(g)))
         });
+        let wallet = self.wallet.as_ref().is_none_or(|policy| {
+            approved.wallet.as_ref().is_some_and(|prior| {
+                policy.agent == prior.agent
+                    && policy.default == prior.default
+                    && policy.make_on == prior.make_on
+                    && (policy.ask_only || !prior.ask_only)
+            })
+        });
         subset(&self.hosts, &approved.hosts)
             && readers
             && (approved.readers.is_empty() || !self.readers.is_empty())
+            && wallet
             && slots
             && self
                 .transactions
