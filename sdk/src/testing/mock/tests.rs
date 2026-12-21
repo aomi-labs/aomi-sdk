@@ -44,6 +44,14 @@ fn managed_wallet_permission_is_checked_even_if_the_guest_catches_a_refusal() {
             .is_none()
     );
     assert!(host.state.borrow().failure.is_none());
+    let host = std::rc::Rc::new(host);
+    crate::testing::host::with_host(host.clone(), || {
+        let _ = crate::service_request("{}");
+    });
+    assert_eq!(
+        host.state.borrow_mut().failure.take().unwrap().code,
+        "sign_not_declared"
+    );
     let _ = host.managed_wallet(Purpose::Reserve, "testnet", None, "{}".into());
     assert_eq!(
         host.state.borrow().failure.as_ref().unwrap().code,

@@ -411,19 +411,7 @@ impl Sandbox {
         services: Arc<dyn HostServices>,
         portfolio: bool,
     ) -> Result<CallOutput, Error> {
-        if !module
-            .config
-            .wallet
-            .as_ref()
-            .is_some_and(|policy| !portfolio || policy.portfolio)
-        {
-            return Err(Error::new(ErrorCode::SignNotDeclared, "undeclared service"));
-        }
-        let mut config = (*module.config).clone();
-        config.secrets.clear();
-        if !portfolio {
-            config.network = Default::default();
-        }
+        let config = module.config.for_service(portfolio)?;
         let pace_key = format!("service:{}", module.pace_key);
         let call = self.scope(
             &pace_key,

@@ -337,6 +337,32 @@ impl PackageConfig {
         serde_json::from_value(serde_json::Value::Object(root)).map_err(|e| e.to_string())
     }
 
+    /// A service never inherits the guest's secrets or general HTTP access.
+    /// Only a portfolio read can make ordinary requests to service hosts.
+    #[cfg(any(feature = "runtime", test))]
+    pub(crate) fn for_service(&self, portfolio: bool) -> Result<Self, Error> {
+        let policy = self
+            .wallet
+            .as_ref()
+            .filter(|w| !portfolio || w.portfolio)
+            .ok_or_else(|| Error::new(ErrorCode::SignNotDeclared, "undeclared service"))?;
+        let mut service = self.clone();
+        service.secrets.clear();
+        if portfolio {
+            service
+                .network
+                .hosts
+                .retain(|host| policy.hosts.contains(host));
+            service
+                .network
+                .pace
+                .retain(|p| policy.hosts.contains(&p.host));
+        } else {
+            service.network = Network::default();
+        }
+        Ok(service)
+    }
+
     /// Checks what the host relies on. Failures are `contract_mismatch`.
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
@@ -597,6 +623,34 @@ timeout_s = 45
         assert_eq!(pace.max_wait(), Duration::from_secs(2));
         assert_eq!(config.limits.timeout_s, Some(45));
         assert_eq!(config.capabilities.transactions, vec![Family::Evm]);
+    }
+
+    #[test]
+    fn service_egress_is_an_explicit_subset_and_preserves_rate_limits() {
+        let mut config: PackageConfig = toml::from_str(CIRCLE).unwrap();
+        assert!(config.for_service(true).is_err());
+        let approved = "gateway-api.circle.com";
+        config.wallet = Some(WalletPolicy {
+            agent: true,
+            default: InitialWalletMode::Ask,
+            ask_only: false,
+            portfolio: true,
+            hosts: vec![],
+            make_on: vec!["connect".into()],
+            note: "Authorize a service account".into(),
+        });
+        config.network.hosts.push("quotes.example".into());
+        let empty = config.for_service(true).unwrap();
+        assert!(empty.network.hosts.is_empty() && empty.network.pace.is_empty());
+        config.wallet.as_mut().unwrap().hosts.push(approved.into());
+        let read = config.for_service(true).unwrap();
+        assert_eq!(read.network.hosts, [approved]);
+        assert!(read.pace(approved).is_some());
+        assert!(read.secrets.is_empty());
+        assert!(config.for_service(false).unwrap().network.hosts.is_empty());
+        assert!(config.network.hosts.iter().any(|h| h == "quotes.example"));
+        config.wallet.as_mut().unwrap().portfolio = false;
+        assert!(config.for_service(true).is_err());
     }
 
     #[test]
