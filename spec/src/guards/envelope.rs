@@ -272,6 +272,7 @@ impl Envelope {
                     && policy.agent == prior.agent
                     && policy.default == prior.default
                     && policy.make_on == prior.make_on
+                    && policy.hosts.iter().all(|host| prior.hosts.contains(host))
                     && (!policy.portfolio || prior.portfolio)
                     && (policy.ask_only || !prior.ask_only)
             })
@@ -417,11 +418,22 @@ mod tests {
             default: aomi_sandbox::InitialWalletMode::Ask,
             ask_only: false,
             make_on: vec!["enable".into()],
+            hosts: vec!["service.example".into()],
             portfolio: false,
             note: "Enable access".into(),
         });
         a.service_release = Some("one".into());
         let hash = format!("sha256:{}", a.hash());
+        let mut b = a.clone();
+        b.wallet
+            .as_mut()
+            .unwrap()
+            .hosts
+            .push("quotes.example".into());
+        assert!(!Envelope::verified(
+            (&format!("sha256:{}", b.hash()), &b.json()),
+            (Some(&hash), Some(&a.json()))
+        ));
         let mut b = a.clone();
         b.service_release = Some("two".into());
         assert!(!Envelope::verified(
