@@ -469,6 +469,10 @@ Nothing listed for 1.0.0.
   may answer lookup with none. Hosts without a provider must refuse writes.
   Disabled covers local disconnect while a remote revocation is pending.
   A retired binding is absent on subsequent lookups.
+  The verification envelope binds wallet access. Adding a wallet or moving
+  from Ask-only to optional Instant requires fresh approval. Packages without
+  a wallet keep their previous envelope hash. The native fixture host returns
+  no binding on a declared lookup and records refusals even if caught.
 - **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`
   (`confirm`, `discover`, `read`), `manifest.readers`, `read-context`, nine position kinds, legs and tick

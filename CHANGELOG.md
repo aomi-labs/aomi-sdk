@@ -6,7 +6,9 @@ Contract `aomi:package@2.2.0` adds an optional managed-wallet import and a
 wallet declaration to aomi.yaml. Lookup returns public binding data
 including any market restrictions. Packages can name Arbitrum Sepolia
 as `arbitrum-sepolia` in their chain list.
-Only the host can select a signing key. Existing 2.0 and 2.1 components
+Only the host can select a signing key. Adding managed-wallet access or
+allowing Instant on an Ask-only release requires fresh operator approval.
+Existing 2.0 and 2.1 components
 continue to work.
 
 Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to

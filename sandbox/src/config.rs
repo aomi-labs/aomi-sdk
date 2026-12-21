@@ -61,7 +61,7 @@ pub struct PackageConfig {
 
 /// Request to reserve a managed wallet on explicit connection. New keys
 /// always start in Ask. Only the account holder can enable Instant.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletPolicy {
     pub agent: bool,
@@ -71,10 +71,26 @@ pub struct WalletPolicy {
     pub note: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum InitialWalletMode {
     Ask,
+}
+
+impl WalletPolicy {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !self.agent
+            || self.make_on != ["connect"]
+            || self.note.trim().is_empty()
+            || self.note.len() > 256
+        {
+            return Err(Error::new(
+                ErrorCode::ContractMismatch,
+                "wallet requires agent, make_on [connect] and a short note",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What `describe()` does not say about a tool.
@@ -271,14 +287,10 @@ pub fn permission_sections(
 }
 
 impl PackageConfig {
-    /// The host-enforced part of an `aomi.yaml`: `package.name` and
-    /// `permissions`. The full file is checked by `aomi-spec`.
-    pub fn from_aomi_yaml(text: &str) -> Result<Self, String> {
-        let node = crate::yaml::load(text)?;
-        let name = node
-            .get("package")
-            .and_then(|p| p.get("name"))
-            .map(crate::yaml::Node::json);
+    /// Host permissions for both native fixtures and WASM calls.
+    pub fn permission_fields(
+        node: &crate::yaml::Node,
+    ) -> serde_json::Map<String, serde_json::Value> {
         let permissions = node
             .get("permissions")
             .map(crate::yaml::Node::json)
@@ -287,6 +299,17 @@ impl PackageConfig {
         if let Some(wallet) = node.get("wallet") {
             root.insert("wallet".into(), wallet.json());
         }
+        root
+    }
+
+    /// The package name and host permissions. The full file is checked by aomi-spec.
+    pub fn from_aomi_yaml(text: &str) -> Result<Self, String> {
+        let node = crate::yaml::load(text)?;
+        let name = node
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .map(crate::yaml::Node::json);
+        let mut root = Self::permission_fields(&node);
         root.insert("package".into(), serde_json::json!({ "name": name }));
         serde_json::from_value(serde_json::Value::Object(root)).map_err(|e| e.to_string())
     }
@@ -294,13 +317,8 @@ impl PackageConfig {
     /// Checks what the host relies on. Failures are `contract_mismatch`.
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
-        if let Some(policy) = &self.wallet
-            && (!policy.agent
-                || policy.make_on != ["connect"]
-                || policy.note.trim().is_empty()
-                || policy.note.len() > 256)
-        {
-            return fail("wallet requires agent, make_on [connect] and a short note".into());
+        if let Some(policy) = &self.wallet {
+            policy.validate()?;
         }
         let name = &self.package.name;
         if name.is_empty()
