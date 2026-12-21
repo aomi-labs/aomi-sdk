@@ -261,7 +261,7 @@ impl ProgramSchema {
         validate_fields(&self.types, native, fields)?;
 
         let mut bytes = ix.prefix.clone();
-        encode_args::<true>(&self.types, native, fields, args, &mut bytes)?;
+        encode_args(&self.types, native, fields, args, &mut bytes)?;
 
         let replay = self.decode_instruction(accounts, &bytes);
         let same_args = replay
@@ -285,8 +285,8 @@ impl ProgramSchema {
     }
 }
 
-// The typed encoder already rejects strings for narrower integer fields.
-// Compare in one direction so 128-bit fields still require decoded strings.
+/// Replay equality: a decoded 64-bit number matches its canonical decimal string.
+/// One direction only, so 128-bit fields still need the decoder's strings.
 fn matches_replay(decoded: &Value, input: &Value) -> bool {
     match (decoded, input) {
         (Value::Number(n), Value::String(s)) => (n.is_u64() || n.is_i64()) && *s == n.to_string(),
