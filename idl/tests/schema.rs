@@ -517,3 +517,65 @@ fn empty_native_struct_requires_an_object() {
     );
     assert!(aomi_idl::encode_instruction(&idl, "go", &json!({"terms":7})).is_err());
 }
+
+#[test]
+fn replay_accepts_canonical_decimal_integers_at_any_depth() {
+    let mut s = empty();
+    s.types = vec![json!({"name":"Action","type":{"kind":"enum","variants":[
+        {"name":"Named","fields":[{"name":"cap","type":"u64"},{"name":"delta","type":"i64"}]},
+        {"name":"Tuple","fields":["u64",{"option":"i64"}]}
+    ]}})];
+    s.instructions[0].args = Some(vec![
+        json!({"name":"actions","type":{"vec":{"defined":"Action"}}}),
+        json!({"name":"range","type":{"array":["i64",2]}}),
+        json!({"name":"memo","type":"string"}),
+    ]);
+    let args = json!({
+        "actions":[
+            {"variant":"Named","fields":{"cap":u64::MAX.to_string(),"delta":i64::MIN.to_string()}},
+            {"variant":"Tuple","fields":["9007199254740993","-1"]}
+        ],
+        "range":[0,i64::MAX.to_string()], "memo":"001"
+    });
+    let bytes = s.encode_instruction("go", &args, &[]).unwrap();
+    assert_eq!(
+        s.decode_instruction(&[], &bytes).args.unwrap()["actions"][1]["fields"],
+        json!([9007199254740993u64, -1])
+    );
+    for bad in ["01", "+1", "-0", " 1"] {
+        let mut wrong = args.clone();
+        wrong["range"][0] = json!(bad);
+        assert!(s.encode_instruction("go", &wrong, &[]).is_err(), "{bad}");
+    }
+    let mut extra = args.clone();
+    extra["actions"][0]["fields"]["extra"] = json!(1);
+    assert!(s.encode_instruction("go", &extra, &[]).is_err());
+}
+
+#[test]
+fn replay_keeps_other_integer_widths_strict() {
+    let mut s = empty();
+    for ty in ["u8", "i8", "u16", "i16", "u32", "i32", "u128", "i128"] {
+        let (valid, invalid) = if ty.ends_with("128") {
+            (json!("1"), json!(1))
+        } else {
+            (json!(1), json!("1"))
+        };
+        for format in [SchemaFormat::Native, SchemaFormat::Prefix] {
+            s.format = format;
+            let field = if format == SchemaFormat::Native {
+                json!(ty)
+            } else {
+                json!({"option":ty})
+            };
+            s.instructions[0].args = Some(vec![json!({"name":"n","type":field})]);
+            s.encode_instruction("go", &json!({"n":valid}), &[])
+                .unwrap();
+            assert!(
+                s.encode_instruction("go", &json!({"n":invalid}), &[])
+                    .is_err(),
+                "{ty}"
+            );
+        }
+    }
+}
