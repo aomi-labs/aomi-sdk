@@ -65,6 +65,10 @@ fn host_checks() -> Value {
 /// is packed and checked as `check` does first.
 pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
     let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
+    run_bundle(folder, &bundle, only).await
+}
+
+pub async fn run_bundle(folder: &Path, bundle: &Bundle, only: &[String]) -> Result<Value, Refusal> {
     let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
     let checked = bundle
         .check(&sandbox, "local", &aomi_spec::TokenRegistry::default())

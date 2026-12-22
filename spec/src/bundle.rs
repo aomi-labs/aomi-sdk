@@ -198,6 +198,18 @@ pub struct CheckedRelease {
     pub module: Option<PackageModule>,
 }
 
+pub(crate) fn read_member(file: &Path, path: &str) -> Result<Vec<u8>, ReleaseRejection> {
+    let failed = |e: std::io::Error| bundle_invalid(format!("{path}: {e}"));
+    let meta = std::fs::symlink_metadata(file).map_err(failed)?;
+    if !meta.is_file() {
+        return Err(bundle_invalid(format!("{path} is not a regular file")));
+    }
+    if meta.len() > BUNDLE_CAP as u64 {
+        return Err(too_large(meta.len() as usize));
+    }
+    std::fs::read(file).map_err(failed)
+}
+
 impl Bundle {
     /// Packs the members `folder/aomi.yaml` declares; every other file in the
     /// folder is left out. The component comes from `wasm` when given (a
@@ -217,15 +229,7 @@ impl Bundle {
                 Some(wasm) if path == COMPONENT => wasm.to_path_buf(),
                 _ => folder.join(path),
             };
-            let failed = |e: std::io::Error| bundle_invalid(format!("{path}: {e}"));
-            let meta = std::fs::symlink_metadata(&file).map_err(failed)?;
-            if !meta.is_file() {
-                return Err(bundle_invalid(format!("{path} is not a regular file")));
-            }
-            if meta.len() > BUNDLE_CAP as u64 {
-                return Err(too_large(meta.len() as usize));
-            }
-            std::fs::read(&file).map_err(failed)
+            read_member(&file, path)
         };
         if !folder.join(MANIFEST).exists() && folder.join(OLD_MANIFEST).exists() {
             return Err(ReleaseRejection::new(

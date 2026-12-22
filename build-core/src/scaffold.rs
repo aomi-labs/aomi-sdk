@@ -80,14 +80,12 @@ pub fn new_package(root: &Path, name: &str) -> Result<Value, Refusal> {
             format!("{} already exists", folder.display()),
         ));
     }
-    write(
-        &folder.join("aomi.yaml"),
-        &format!(
-            "# yaml-language-server: $schema={SCHEMA}\npackage:\n  name: {name}\n  display_name: {name}\n  description: \"TODO: one line for the Library card: what it does, on which chains.\"\n  version: 0.1.0\n  engine: ^2.0\n  skills:\n    - {{ id: {name}, path: skills/{name}.md, description: \"TODO: when to load this skill\" }}\n"
-        ),
-    )?;
-    write(
-        &folder.join(format!("skills/{name}.md")),
+    package_files(
+        &folder,
+        name,
+        "0.1.0",
+        "TODO: one line for the Library card: what it does, on which chains.",
+        "TODO: when to load this skill",
         &format!(
             "# {name}\n\nTODO: when to use this package, the steps to take and the rules to keep.\n"
         ),
@@ -182,9 +180,7 @@ pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
             if !folder.join("Cargo.toml").exists() {
                 write(
                     &folder.join("Cargo.toml"),
-                    &CARGO
-                        .replace("{name}", &package)
-                        .replace("{sdk}", &sdk_requirement()),
+                    &cargo_manifest(&package, &sdk_requirement()),
                 )?;
             }
             format!("//! {package}: TODO: what its tools do.\n{stub}\naomi_sdk::package!({ty});\n")
@@ -248,7 +244,7 @@ const SDK_ON_CRATES_IO: bool = false;
 const SDK_GIT: &str = "https://github.com/aomi-labs/aomi-sdk";
 
 /// The `aomi-sdk` requirement a new package's `Cargo.toml` names.
-fn sdk_requirement() -> String {
+pub(crate) fn sdk_requirement() -> String {
     match sdk_source().as_slice() {
         [("version", major)] => format!("\"{major}\""),
         keys => {
@@ -348,9 +344,31 @@ fn name_invalid(what: &str, name: &str) -> Refusal {
     Refusal::new("name_invalid", format!("{what} {name:?} is not [a-z0-9-]"))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), Refusal> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), Refusal> {
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(path, text))
         .map_err(|e| Refusal::io(path, e))
+}
+
+pub(crate) fn package_files(
+    folder: &Path,
+    name: &str,
+    version: &str,
+    description: &str,
+    when: &str,
+    skill: &str,
+) -> Result<(), Refusal> {
+    let description = json!(description);
+    let when = json!(when);
+    write(
+        &folder.join("aomi.yaml"),
+        &format!(
+            "# yaml-language-server: $schema={SCHEMA}\npackage:\n  name: {name}\n  display_name: {name}\n  description: {description}\n  version: {version}\n  engine: ^2.0\n  skills:\n    - {{ id: {name}, path: skills/{name}.md, description: {when} }}\n"
+        ),
+    )?;
+    write(&folder.join(format!("skills/{name}.md")), skill)
+}
+pub(crate) fn cargo_manifest(name: &str, sdk: &str) -> String {
+    CARGO.replace("{name}", name).replace("{sdk}", sdk)
 }

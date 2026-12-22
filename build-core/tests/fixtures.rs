@@ -211,3 +211,74 @@ fn a_text_only_package_with_cases_is_refused() {
     assert!(ok, "{report}");
     assert_eq!(report["passed"], 0);
 }
+
+#[test]
+fn pipeline_tests_the_persisted_bytes_and_preserves_them_on_failure() {
+    let (folder, wasm) = example("hello-reader");
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("release.tar");
+    let build = |folder: &Path, extra: &[&str]| {
+        let mut args = vec![
+            "build",
+            "--dir",
+            folder.to_str().unwrap(),
+            "--wasm",
+            wasm.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        core(&args)
+    };
+    let (report, ok) = build(&folder, &[]);
+    assert!(ok, "{report}");
+    let bytes = std::fs::read(&out).unwrap();
+    let bundle = aomi_spec::Bundle::from_tar(&bytes, &aomi_spec::EvaluatorIds).unwrap();
+    assert_eq!(report["tests"]["digest"], bundle.digest());
+    assert_eq!(report["digest"], bundle.digest());
+    assert_eq!(report["tests"]["passed"], 3);
+    let (bad, _) = varied("no-coins", |case| case["expect"] = json!({"error":"other"}));
+    let (report, ok) = build(bad.path(), &[]);
+    assert!(!ok, "{report}");
+    assert_eq!(report["error"]["code"], "fixtures_failed");
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    let (report, ok) = build(bad.path(), &["--pack-only"]);
+    assert!(ok, "{report}");
+    assert!(report.get("tests").is_none());
+}
+
+#[test]
+fn draft_and_directory_emit_the_same_skill_bundle() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let draft = dir.path().join("draft.tar");
+    let local = dir.path().join("local.tar");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aomi-build-core"))
+        .args(["build", "--draft", "-", "--offline", "--out"])
+        .arg(&draft)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(),"{}",json!({"publisher":"builder","name":"ticker","version":"1.0.0","description":"Inspect prices","skill":"Read the price."})).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let bytes = std::fs::read(draft).unwrap();
+    let folder = dir.path().join("ticker");
+    tar::Archive::new(&bytes[..]).unpack(&folder).unwrap();
+    let (report, ok) = core(&[
+        "build",
+        "--dir",
+        folder.to_str().unwrap(),
+        "--out",
+        local.to_str().unwrap(),
+    ]);
+    assert!(ok, "{report}");
+    assert_eq!(report["tests"]["passed"], 0);
+    assert_eq!(bytes, std::fs::read(local).unwrap());
+}
