@@ -12,12 +12,15 @@
 //! `{"error":{"code","message"}}` and exits 1; so does a `test` report with
 //! failed cases, whose object then holds both the report and the `error`.
 
+mod compile;
 mod contracts;
 mod doctor;
+mod draft;
 mod fixtures;
 mod generate;
 mod legs;
 mod migrate;
+mod pipeline;
 mod scaffold;
 
 use std::path::{Path, PathBuf};
@@ -35,6 +38,8 @@ use crate::contracts::Interface;
 #[derive(Parser)]
 #[command(name = "aomi-build-core", version)]
 enum Command {
+    /// Build and validate one package, running fixtures before saving the bundle.
+    Build(pipeline::Build),
     /// Validate a package as publish does. Takes a package folder, which is
     /// packed first, or a bundle file, such as an existing release. Its
     /// guard ids name the publisher `local`. A folder keeps the release in
@@ -192,6 +197,7 @@ impl From<ReleaseRejection> for Refusal {
 impl Command {
     async fn run(self) -> Result<Value, Refusal> {
         match self {
+            Self::Build(build) => Ok(build.run().await),
             Self::Check {
                 path,
                 wasm,
@@ -280,16 +286,7 @@ impl Command {
             Self::Pack { folder, wasm, out } => {
                 let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
                 std::fs::write(&out, bundle.bytes()).map_err(|e| Refusal::io(&out, e))?;
-                let manifest = bundle.manifest();
-                Ok(json!({
-                    "package": manifest.config.package.name,
-                    "version": manifest.version.as_ref().map(ToString::to_string),
-                    "engine": manifest.engine_text,
-                    "digest": bundle.digest(),
-                    "size": bundle.bytes().len(),
-                    "provenance": bundle.provenance(),
-                    "out": out,
-                }))
+                Ok(pipeline::packed(&bundle, &out))
             }
             Self::Contracts(Contracts::Add {
                 label,

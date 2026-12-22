@@ -1047,7 +1047,12 @@ fn gen_types_match_descriptor() {
     assert!(ok, "{made}");
 
     let out = dir.path().join("aave.tar");
-    assert!(core(&["pack", path(&package), "--out", path(&out)]).1);
+    let descriptor_path = package.join("generated/descriptor.json");
+    let expected = std::fs::read(&descriptor_path).unwrap();
+    std::fs::write(&descriptor_path, b"stale").unwrap();
+    let (built, ok) = core(&["build", "--dir", path(&package), "--out", path(&out)]);
+    assert!(ok, "{built}");
+    assert_eq!(std::fs::read(&descriptor_path).unwrap(), expected);
     let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &EvaluatorIds).unwrap();
     let packed = bundle.member("descriptor.json").unwrap();
     let generated = std::fs::read(package.join("generated/descriptor.json")).unwrap();

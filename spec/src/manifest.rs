@@ -374,7 +374,10 @@ impl PackageManifest {
     ) -> Result<Option<Vec<u8>>, ReleaseRejection> {
         let mut members = BTreeMap::new();
         for path in self.members() {
-            if let Ok(bytes) = std::fs::read(folder.join(&path)) {
+            check_path(&path).map_err(invalid)?;
+            let file = folder.join(&path);
+            if file.exists() {
+                let bytes = crate::bundle::read_member(&file, &path)?;
                 members.insert(path, bytes);
             }
         }

@@ -14,7 +14,11 @@ const TYPES: &str = "generated/contracts.ts";
 
 pub fn run(folder: &Path) -> Result<Value, Refusal> {
     let bundle = crate::pack_unbuilt(folder)?;
-    let descriptor = bundle.member("descriptor.json").ok_or_else(|| {
+    write(folder, bundle.member("descriptor.json"))
+}
+
+pub(crate) fn write(folder: &Path, descriptor: Option<&[u8]>) -> Result<Value, Refusal> {
+    let descriptor = descriptor.ok_or_else(|| {
         Refusal::new(
             "contracts_missing",
             "aomi.yaml has no contracts: nothing to generate",
