@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-progenitor-client"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "aomi-sdk",
  "percent-encoding",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-progenitor-impl"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "heck",
  "indexmap 2.14.2",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk"
-version = "8.2.0"
+version = "8.2.1"
 dependencies = [
  "alloy-json-rpc",
  "alloy-primitives",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk-macros"
-version = "8.1.0"
+version = "8.1.1"
 dependencies = [
  "alloy-json-abi",
  "proc-macro2",

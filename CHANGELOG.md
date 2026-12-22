@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Package manifests and guest contract lookups recognize Plasma mainnet (`plasma`, chain ID 9745).
+
 Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to
 portfolio reads. Existing 2.0 readers work unchanged. The sandbox reports whether
 a read used HTTP, separately from its chain read count.
