@@ -20,6 +20,27 @@ const SIM_READS_CAP: usize = 16;
 const LOG_LINES: u32 = 64;
 const LOG_LINE_BYTES: usize = 1024;
 
+impl crate::bindings::aomi::package::quotes::Host for CallState {
+    async fn set(&mut self, contract: String, id: String, value: crate::Quote) -> bool {
+        let Some(quotes) = &mut self.quotes else {
+            return false;
+        };
+        if quotes.len() >= 1024
+            || contract.is_empty()
+            || id.is_empty()
+            || contract.len() > 128
+            || id.len() > 256
+        {
+            return false;
+        }
+        let std::collections::hash_map::Entry::Vacant(slot) = quotes.entry((contract, id)) else {
+            return false;
+        };
+        slot.insert(value);
+        true
+    }
+}
+
 const EVM_METHODS: [&str; 8] = [
     "eth_chainId",
     "eth_blockNumber",

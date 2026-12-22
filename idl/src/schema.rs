@@ -237,7 +237,7 @@ impl ProgramSchema {
     }
 
     /// Encode one non-wrapper instruction and verify structural exactness via replay.
-    /// Use the decoder's canonical JSON (e.g. decimal strings for 128-bit integers).
+    /// Use canonical decoded JSON. Only i64 and u64 also accept canonical decimal strings.
     /// Privileges are minimum requirements because callers can pass compiled message
     /// accounts whose signer and writable bits are shared across instructions.
     pub fn encode_instruction(
@@ -264,20 +264,41 @@ impl ProgramSchema {
         encode_args(&self.types, native, fields, args, &mut bytes)?;
 
         let replay = self.decode_instruction(accounts, &bytes);
+        let same_args = replay
+            .args
+            .as_ref()
+            .is_some_and(|decoded| matches_replay(decoded, args));
         if replay.status != DecodeStatus::Decoded
             || replay.name.as_deref() != Some(name)
-            || replay.args.as_ref() != Some(args)
+            || !same_args
         {
             let mut reasons = replay.reasons;
             if replay.name.as_deref() != Some(name) {
                 reasons.push("instruction name changed on replay".into());
             }
-            if replay.args.as_ref() != Some(args) {
+            if !same_args {
                 reasons.push("arguments differ from canonical decoded values".into());
             }
             return Err(SchemaError::ReplayMismatch { reasons });
         }
         Ok(bytes)
+    }
+}
+
+/// Replay equality: a decoded 64-bit number matches its canonical decimal string.
+/// One direction only, so 128-bit fields still need the decoder's strings.
+fn matches_replay(decoded: &Value, input: &Value) -> bool {
+    match (decoded, input) {
+        (Value::Number(n), Value::String(s)) => (n.is_u64() || n.is_i64()) && *s == n.to_string(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| matches_replay(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, x)| b.get(k).is_some_and(|y| matches_replay(x, y)))
+        }
+        _ => decoded == input,
     }
 }
 
