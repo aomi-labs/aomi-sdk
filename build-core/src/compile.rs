@@ -14,17 +14,21 @@ pub fn component(
     offline: bool,
     hosted: bool,
 ) -> Result<Option<PathBuf>, Refusal> {
-    let head = PackageManifest::head(&read_manifest(folder)?.1)?;
+    let manifest = PackageManifest::parse(&read_manifest(folder)?.1)?;
     let source = folder.join("src").is_dir();
     if source && no_build && wasm.is_none() {
         return Err(Refusal::new(
             "usage",
-            format!("--no-build needs --wasm {}=<path>", head.name),
+            format!(
+                "--no-build needs --wasm {}=<path>",
+                manifest.config.package.name
+            ),
         ));
     }
     let compiling = source && wasm.is_none();
-    if head.contracts || (compiling && folder.join(generate::DESCRIPTOR).exists()) {
-        generate::run(folder)?;
+    if !manifest.contracts.is_empty() || (compiling && folder.join(generate::DESCRIPTOR).exists()) {
+        let descriptor = manifest.compile_descriptor(folder)?;
+        generate::write(folder, descriptor.as_deref())?;
     }
     if !compiling {
         return Ok(wasm);

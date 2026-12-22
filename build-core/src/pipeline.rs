@@ -59,19 +59,15 @@ impl Build {
             scratch = tempfile::tempdir().map_err(|e| Refusal::new("io", e.to_string()))?;
             let input = std::io::read_to_string(std::io::stdin())
                 .map_err(|e| Refusal::new("io", e.to_string()))?;
-            let package = draft::prepare(&input, scratch.path())?;
-            // Validate both manifests before invoking Cargo. Doctor also packs
-            // an unbuilt package, which would duplicate the release pass here.
-            aomi_spec::RootManifest::parse(&crate::read_manifest(scratch.path())?.1)?;
-            aomi_spec::PackageManifest::parse(&crate::read_manifest(&package)?.1)?;
-            package
+            draft::prepare(&input, scratch.path())?
         };
+        let hosted = self.draft.is_some();
         let wasm = compile::component(
             &folder,
             self.wasm,
             self.no_build,
-            self.offline || self.draft.is_some(),
-            self.draft.is_some(),
+            self.offline || hosted,
+            hosted,
         )?;
         *phase = "pack";
         let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
@@ -93,7 +89,7 @@ impl Build {
                 return Ok(report);
             }
 
-            if self.draft.is_some() && wasm.is_some() && report["passed"] != 1 {
+            if hosted && wasm.is_some() && report["passed"] != 1 {
                 return Err(Refusal::new(
                     "fixture_invalid",
                     "a Rust draft requires one passing fixture",

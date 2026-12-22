@@ -25,7 +25,6 @@ pub(crate) fn prepare(input: &str, root: &Path) -> Result<PathBuf, Refusal> {
             "Check the publisher, package name, version, description, skill and Rust fixture.",
         )
     };
-    let draft: Draft = serde_json::from_str(input).map_err(|_| invalid())?;
     let Draft {
         publisher,
         name,
@@ -34,7 +33,7 @@ pub(crate) fn prepare(input: &str, root: &Path) -> Result<PathBuf, Refusal> {
         skill,
         rust,
         fixture,
-    } = draft;
+    } = serde_json::from_str(input).map_err(|_| invalid())?;
     if !aomi_spec::is_name(&publisher)
         || publisher.len() > 64
         || !aomi_spec::is_name(&name)
@@ -42,10 +41,6 @@ pub(crate) fn prepare(input: &str, root: &Path) -> Result<PathBuf, Refusal> {
         || !name.starts_with(|c: char| c.is_ascii_lowercase())
         || name.contains("--")
         || name.ends_with('-')
-        || version.split('.').count() != 3
-        || !version
-            .split('.')
-            .all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
         || description.trim().is_empty()
         || description.chars().count() > 240
         || skill.trim().is_empty()
@@ -55,11 +50,8 @@ pub(crate) fn prepare(input: &str, root: &Path) -> Result<PathBuf, Refusal> {
     {
         return Err(invalid());
     }
-    let folder = root.join("packages").join(&name);
-    write(
-        &root.join("aomi.yaml"),
-        &format!("project:\n  publisher: {publisher}\npackages: [packages/{name}]\n"),
-    )?;
+    let version = aomi_spec::version::parse_version(&version)?.to_string();
+    let folder = root.join(&name);
     scaffold::package_files(
         &folder,
         &name,
