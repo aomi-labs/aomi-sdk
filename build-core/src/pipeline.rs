@@ -71,6 +71,7 @@ impl Build {
             self.wasm,
             self.no_build,
             self.offline || self.draft.is_some(),
+            self.draft.is_some(),
         )?;
         *phase = "pack";
         let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;

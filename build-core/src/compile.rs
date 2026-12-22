@@ -12,6 +12,7 @@ pub fn component(
     wasm: Option<PathBuf>,
     no_build: bool,
     offline: bool,
+    hosted: bool,
 ) -> Result<Option<PathBuf>, Refusal> {
     let head = PackageManifest::head(&read_manifest(folder)?.1)?;
     let source = folder.join("src").is_dir();
@@ -43,13 +44,21 @@ pub fn component(
     if offline {
         cargo.arg("--offline");
     }
+    // Local callers inherit live diagnostics. Hosted failures travel in JSON.
+    if !hosted {
+        cargo.stderr(std::process::Stdio::inherit());
+    }
     let output = cargo
         .output()
         .map_err(|e| Refusal::new("compile", format!("cargo build: {e}")))?;
     if !output.status.success() {
         return Err(Refusal::new(
             "compile",
-            String::from_utf8_lossy(&output.stderr).trim(),
+            if hosted {
+                String::from_utf8_lossy(&output.stderr).trim().to_owned()
+            } else {
+                format!("cargo build failed ({})", output.status)
+            },
         ));
     }
     artifact(&manifest, &output.stdout).map(Some)
