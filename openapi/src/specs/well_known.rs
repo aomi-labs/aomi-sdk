@@ -122,6 +122,7 @@ mod tests {
     const PAGE: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n<html>welcome</html>";
     const SPEC: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nopenapi: 3.0.3";
     const MALFORMED: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nopenapi: [3.0.3";
+    const NULL: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{\"openapi\":null}";
     const DENIED: &str = "HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n";
     const DOWN: &str = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n";
     const TRUNCATED: &str = "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nopenapi";
@@ -133,7 +134,7 @@ mod tests {
 
     #[test]
     fn a_host_that_cannot_answer_is_an_error() {
-        for reply in [DENIED, DOWN, TRUNCATED, MALFORMED] {
+        for reply in [DENIED, DOWN, TRUNCATED, MALFORMED, NULL] {
             assert!(probe(&[origin(reply), origin(MISSING)]).is_err(), "{reply}");
         }
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
@@ -142,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_later_host_with_a_spec_wins_over_an_earlier_failure() {
-        for reply in [DOWN, MALFORMED] {
+        for reply in [DOWN, MALFORMED, NULL] {
             let hit = probe(&[origin(reply), origin(SPEC)]).unwrap().unwrap();
             assert_eq!(hit.body, "openapi: 3.0.3");
         }

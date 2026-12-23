@@ -40,6 +40,7 @@ fn a_named_spec_is_found_or_an_error() {
         "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{\"message\":\"openapi\"}",
         "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nsee the openapi: page",
         "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nopenapi: [3.0.3",
+        "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{\"openapi\":null}",
         "",
     ] {
         assert_eq!(from_url(reply), 1, "{reply}");

@@ -1,7 +1,7 @@
 use crate::client::Mode;
 use clap::{Args, ValueEnum};
 use eyre::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
 
 mod apis_guru;
@@ -80,11 +80,18 @@ pub struct SpecHit {
     pub version: Option<String>,
 }
 
-/// The version keys an OpenAPI document has at its top level.
+/// The version keys an OpenAPI document has at its top level. `None` is a key
+/// that is absent; a `null` one is `Some(Null)`.
 #[derive(Deserialize)]
 struct Version {
+    #[serde(default, deserialize_with = "present")]
     openapi: Option<serde_yaml::Value>,
+    #[serde(default, deserialize_with = "present")]
     swagger: Option<serde_yaml::Value>,
+}
+
+fn present<'de, D: Deserializer<'de>>(value: D) -> Result<Option<serde_yaml::Value>, D::Error> {
+    serde_yaml::Value::deserialize(value).map(Some)
 }
 
 impl SpecHit {
@@ -421,6 +428,10 @@ mod tests {
             "openapi: [3.0.3",
             "openapi: [3.0.3]",
             "openapi: latest",
+            "openapi: null",
+            "openapi:",
+            r#"{"openapi":null}"#,
+            r#"{"swagger":null}"#,
             r#"{"openapi": "3.0.3", "paths": {"#,
         ] {
             assert!(parse(body).is_err(), "{body}");
