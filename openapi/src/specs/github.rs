@@ -25,13 +25,7 @@ struct Repo {
 }
 
 pub fn find(name: &str) -> Result<Option<SpecHit>> {
-    let token = std::env::var("GITHUB_TOKEN").ok();
-    if token.is_none() {
-        // Unauth code search is heavily rate-limited; surface this as a soft skip.
-        println!("  github: GITHUB_TOKEN not set, skipping (code search needs auth)");
-        return Ok(None);
-    }
-    let token = token.unwrap();
+    let token = std::env::var("GITHUB_TOKEN").context("code search needs GITHUB_TOKEN")?;
 
     let query = format!(
         "{name} filename:openapi extension:yaml OR filename:openapi extension:json \

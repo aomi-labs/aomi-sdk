@@ -59,6 +59,20 @@ Tries, in order: well-known paths on the platform's API origin, the
 [APIs.guru](https://apis.guru) directory, and a GitHub search for `openapi.yaml` or
 `swagger.json`. `--source` picks one; `--from-url <URL>` fetches a spec directly.
 
+The exit code of `gen-specs` and `new` says how the lookup ended:
+
+| Code | Outcome | Meaning |
+|---|---|---|
+| `0` | found | the spec was written; for `new`, the package was generated too |
+| `3` | not found | every searched source answered and none has a spec |
+| `1` | error | a source could not answer, or a later step failed |
+
+A guessed host that does not exist, a 404 or 410, and a page that is not a spec count as an
+answer. A timeout, a refused connection, a DNS failure, a 401, 403, 429 or 5xx do not. A
+`--from-url` that yields no spec is always an error. Without `GITHUB_TOKEN` the GitHub search
+is skipped, so `3` is not proof that the API publishes no spec: the message names what was
+searched.
+
 When nothing is found, draft the spec from the platform's docs with the
 [`aomi-package`](https://github.com/aomi-labs/product-mono/blob/main/.agents/skills/aomi-package/openapi/guide.md) skill.
 

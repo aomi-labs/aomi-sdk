@@ -117,50 +117,99 @@ pub fn run(args: GenSpecsArgs) -> Result<()> {
     Ok(())
 }
 
-fn cascade(name: &str, source: Source, from_url: Option<&str>) -> Result<SpecHit> {
-    let try_well_known = matches!(source, Source::All | Source::WellKnown) || from_url.is_some();
-    let try_apis_guru = from_url.is_none() && matches!(source, Source::All | Source::ApisGuru);
-    let try_github = from_url.is_none() && matches!(source, Source::All | Source::Github);
+type Find = fn(&str) -> Result<Option<SpecHit>>;
 
-    if try_well_known {
-        match well_known::find(name, from_url) {
-            Ok(Some(hit)) => return Ok(hit),
-            Ok(None) => println!("  well-known: no match"),
-            Err(e) => println!("  well-known: error: {e:#}"),
-        }
-    }
-    if try_apis_guru {
-        match apis_guru::find(name) {
-            Ok(Some(hit)) => return Ok(hit),
-            Ok(None) => println!("  apis-guru: no match"),
-            Err(e) => println!("  apis-guru: error: {e:#}"),
-        }
-    }
-    if try_github {
-        match github::find(name) {
-            Ok(Some(hit)) => return Ok(hit),
-            Ok(None) => println!("  github: no match"),
-            Err(e) => println!("  github: error: {e:#}"),
-        }
-    }
-
-    bail!(skill_handoff_message(name));
+/// Every source that was searched answered, and none has a spec. A source that
+/// was skipped is named, since it may have one.
+#[derive(Debug)]
+pub struct NotFound {
+    name: String,
+    searched: Vec<&'static str>,
+    github_skipped: bool,
 }
 
-fn skill_handoff_message(name: &str) -> String {
-    format!(
-        "no spec found for `{name}` from any source.\n\n\
-         If you know the spec's URL, retry with --from-url:\n\n  \
-         aomi-openapi gen-specs {name} --from-url https://example.com/openapi.json\n\n\
-         Otherwise, draft one from docs via the `aomi-package` skill in Claude Code:\n\n  \
-         /aomi-package draft OpenAPI for {name} <docs-url>\n\n\
-         The skill will produce packages/{name}/openapi.yaml from the name's docs."
-    )
+impl std::error::Error for NotFound {}
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, searched, .. } = self;
+        let skipped = match self.github_skipped {
+            true => "; github was not searched (needs GITHUB_TOKEN)",
+            false => "",
+        };
+        write!(
+            f,
+            "no spec found for `{name}` in {}{skipped}.\n\n\
+             If you know the spec's URL, retry with --from-url:\n\n  \
+             aomi-openapi gen-specs {name} --from-url https://example.com/openapi.json\n\n\
+             Otherwise, draft one from docs via the `aomi-package` skill in Claude Code:\n\n  \
+             /aomi-package draft OpenAPI for {name} <docs-url>\n\n\
+             The skill will produce packages/{name}/openapi.yaml from the name's docs.",
+            searched.join(", ")
+        )
+    }
+}
+
+fn cascade(name: &str, source: Source, from_url: Option<&str>) -> Result<SpecHit> {
+    if let Some(url) = from_url {
+        return well_known::fetch(url);
+    }
+    // Unauthenticated code search is refused, so a search of every source goes
+    // without it; asking for github alone reports the missing token.
+    let github_skipped = source == Source::All && std::env::var_os("GITHUB_TOKEN").is_none();
+    if github_skipped {
+        println!("  github: GITHUB_TOKEN not set, skipping (code search needs auth)");
+    }
+    let sources: Vec<(&'static str, Find)> = [
+        (Source::WellKnown, "well-known", well_known::find as Find),
+        (Source::ApisGuru, "apis-guru", apis_guru::find),
+        (Source::Github, "github", github::find),
+    ]
+    .into_iter()
+    .filter(|(kind, ..)| match source {
+        Source::All => *kind != Source::Github || !github_skipped,
+        one => *kind == one,
+    })
+    .map(|(_, label, find)| (label, find))
+    .collect();
+    search(name, &sources, github_skipped)
+}
+
+/// The first spec the sources find. When none has one, the error is
+/// [`NotFound`] only if every source answered.
+fn search(name: &str, sources: &[(&'static str, Find)], github_skipped: bool) -> Result<SpecHit> {
+    let mut failed = Vec::new();
+    for (label, find) in sources {
+        match find(name) {
+            Ok(Some(hit)) => return Ok(hit),
+            Ok(None) => println!("  {label}: no match"),
+            Err(e) => {
+                println!("  {label}: error: {e:#}");
+                failed.push(format!("{label}: {e:#}"));
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "could not tell whether `{name}` has a spec: {}",
+            failed.join("; ")
+        );
+    }
+    Err(NotFound {
+        name: name.to_string(),
+        searched: sources.iter().map(|(label, _)| *label).collect(),
+        github_skipped,
+    }
+    .into())
 }
 
 fn normalise_to_yaml(hit: &SpecHit) -> Result<String> {
     match hit.format {
-        SpecFormat::Yaml => Ok(hit.body.clone()),
+        SpecFormat::Yaml => {
+            serde_yaml::from_str::<serde_yaml::Value>(&hit.body)
+                .context("upstream YAML spec is invalid")?;
+            Ok(hit.body.clone())
+        }
         SpecFormat::Json => {
             let value: serde_json::Value =
                 serde_json::from_str(&hit.body).context("upstream JSON spec is invalid")?;
@@ -263,5 +312,35 @@ pub(crate) fn detect_format(body: &str) -> SpecFormat {
         SpecFormat::Json
     } else {
         SpecFormat::Yaml
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: Find = |_| Ok(None);
+    const FAILS: Find = |_| bail!("timed out");
+    const FINDS: Find = |_| {
+        Ok(Some(SpecHit {
+            body: "openapi: 3.0.3".into(),
+            format: SpecFormat::Yaml,
+            source_url: "http://spec.test".into(),
+            source_kind: "apis-guru",
+            version: None,
+        }))
+    };
+
+    #[test]
+    fn not_found_needs_an_answer_from_every_source() {
+        let missing = search("demo", &[("a", NONE), ("b", NONE)], true).unwrap_err();
+        assert!(missing.is::<NotFound>());
+        assert!(missing.to_string().contains("github was not searched"));
+
+        let unsure = search("demo", &[("a", FAILS), ("b", NONE)], false).unwrap_err();
+        assert!(!unsure.is::<NotFound>());
+        assert!(unsure.to_string().contains("a: timed out"));
+
+        assert!(search("demo", &[("a", FAILS), ("b", FINDS)], false).is_ok());
     }
 }
