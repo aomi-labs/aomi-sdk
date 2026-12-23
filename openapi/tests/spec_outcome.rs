@@ -37,6 +37,8 @@ fn a_named_spec_is_found_or_an_error() {
         "HTTP/1.1 401 Unauthorized\r\nconnection: close\r\n\r\n",
         "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n",
         "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n<html>docs</html>",
+        "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{\"message\":\"openapi\"}",
+        "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nsee the openapi: page",
         "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nopenapi: [3.0.3",
         "",
     ] {

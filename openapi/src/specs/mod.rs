@@ -1,6 +1,7 @@
 use crate::client::Mode;
 use clap::{Args, ValueEnum};
 use eyre::{Context, Result, bail};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 mod apis_guru;
@@ -77,6 +78,69 @@ pub struct SpecHit {
     pub source_kind: &'static str,
     /// Optional API version string from upstream metadata.
     pub version: Option<String>,
+}
+
+/// The version keys an OpenAPI document has at its top level.
+#[derive(Deserialize)]
+struct Version {
+    openapi: Option<serde_yaml::Value>,
+    swagger: Option<serde_yaml::Value>,
+}
+
+impl SpecHit {
+    /// Reads `body` as a candidate spec: `None` when it is some other document,
+    /// an error when it looks like a spec but does not parse or name a 2.x or
+    /// 3.x version. The rest of the document is not checked.
+    fn parse(
+        body: String,
+        source_url: &str,
+        source_kind: &'static str,
+        version: Option<String>,
+    ) -> Result<Option<Self>> {
+        let start = body.trim_start();
+        if start.starts_with(['<', '[']) {
+            return Ok(None);
+        }
+        let format = detect_format(&body);
+        let parsed = match format {
+            SpecFormat::Json => serde_json::from_str::<Version>(&body).map_err(eyre::Report::from),
+            SpecFormat::Yaml => serde_yaml::from_str::<Version>(&body).map_err(eyre::Report::from),
+        };
+        let declared = match parsed {
+            Ok(keys) => keys.openapi.or(keys.swagger),
+            Err(e) if has_version_key(&body) => {
+                return Err(e.wrap_err(format!("{source_url} is a malformed OpenAPI document")));
+            }
+            Err(_) => None,
+        };
+        let supported = match declared {
+            None => return Ok(None),
+            Some(serde_yaml::Value::String(v)) => v.starts_with("2.") || v.starts_with("3."),
+            Some(serde_yaml::Value::Number(v)) => matches!(v.as_f64(), Some(2.0..4.0)),
+            Some(_) => false,
+        };
+        if !supported {
+            bail!("{source_url} names no OpenAPI 2.x or 3.x version");
+        }
+        Ok(Some(Self {
+            body,
+            format,
+            source_url: source_url.to_string(),
+            source_kind,
+            version,
+        }))
+    }
+}
+
+/// Whether text that does not parse has an `openapi` or `swagger` key.
+fn has_version_key(body: &str) -> bool {
+    let packed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    ["openapi", "swagger"].iter().any(|key| {
+        packed.contains(&format!("\"{key}\":"))
+            || body
+                .lines()
+                .any(|line| line.starts_with(&format!("{key}:")))
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -205,11 +269,7 @@ fn search(name: &str, sources: &[(&'static str, Find)], github_skipped: bool) ->
 
 fn normalise_to_yaml(hit: &SpecHit) -> Result<String> {
     match hit.format {
-        SpecFormat::Yaml => {
-            serde_yaml::from_str::<serde_yaml::Value>(&hit.body)
-                .context("upstream YAML spec is invalid")?;
-            Ok(hit.body.clone())
-        }
+        SpecFormat::Yaml => Ok(hit.body.clone()),
         SpecFormat::Json => {
             let value: serde_json::Value =
                 serde_json::from_str(&hit.body).context("upstream JSON spec is invalid")?;
@@ -330,6 +390,42 @@ mod tests {
             version: None,
         }))
     };
+
+    fn parse(body: &str) -> Result<Option<SpecHit>> {
+        SpecHit::parse(body.into(), "http://spec.test", "well-known", None)
+    }
+
+    #[test]
+    fn a_candidate_names_a_version_at_its_top_level() {
+        for body in [
+            "openapi: 3.0.3\npaths: {}",
+            "swagger: 2.0",
+            r#"{"components":{},"openapi":"3.1.0"}"#,
+            r#"{"swagger":"2.0"}"#,
+        ] {
+            assert!(parse(body).unwrap().is_some(), "{body}");
+        }
+        for body in [
+            "",
+            "openapi",
+            "just: a config",
+            "see the openapi: docs: here",
+            r#"{"message":"openapi"}"#,
+            r#"{"links":{"openapi":"/spec.json"}}"#,
+            r#"["3.0.3"]"#,
+            r#"<script>x = {"openapi": "3.0.3"}</script>"#,
+        ] {
+            assert!(parse(body).unwrap().is_none(), "{body}");
+        }
+        for body in [
+            "openapi: [3.0.3",
+            "openapi: [3.0.3]",
+            "openapi: latest",
+            r#"{"openapi": "3.0.3", "paths": {"#,
+        ] {
+            assert!(parse(body).is_err(), "{body}");
+        }
+    }
 
     #[test]
     fn not_found_needs_an_answer_from_every_source() {

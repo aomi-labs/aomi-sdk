@@ -1,8 +1,10 @@
 use dns_lookup::{LookupErrorKind, getaddrinfo};
-use eyre::{Result, bail};
+use eyre::{Result, bail, eyre};
 use reqwest::StatusCode;
 
-use super::{SpecHit, detect_format, fetch_text, http_client};
+use super::{SpecHit, fetch_text, http_client};
+
+const SOURCE: &str = "well-known";
 
 /// Standard paths a lot of modern APIs publish their OpenAPI spec at.
 /// We append each to a small set of host guesses derived from the package name.
@@ -20,7 +22,7 @@ const PATHS: &[&str] = &[
 
 /// Probes the well-known paths of each host guessed from the package name.
 /// `Ok(None)` means every host either does not exist or serves no spec there;
-/// a host that could not answer is an error, since it may have one.
+/// a host that could not answer, or has a malformed spec, is an error.
 pub fn find(name: &str) -> Result<Option<SpecHit>> {
     let origins: Vec<String> = host_guesses(name)
         .iter()
@@ -31,11 +33,8 @@ pub fn find(name: &str) -> Result<Option<SpecHit>> {
 
 /// Loads the spec the caller named; anything but a spec is an error.
 pub fn fetch(url: &str) -> Result<SpecHit> {
-    let body = fetch_text(url)?;
-    if !looks_like_spec(&body) {
-        bail!("{url} is not an OpenAPI document");
-    }
-    Ok(hit(url, body))
+    SpecHit::parse(fetch_text(url)?, url, SOURCE, None)?
+        .ok_or_else(|| eyre!("{url} is not an OpenAPI document"))
 }
 
 fn probe(origins: &[String]) -> Result<Option<SpecHit>> {
@@ -50,8 +49,10 @@ fn probe(origins: &[String]) -> Result<Option<SpecHit>> {
             });
             match reply {
                 Ok((status, body)) if status.is_success() => {
-                    if looks_like_spec(&body) {
-                        return Ok(Some(hit(&url, body)));
+                    match SpecHit::parse(body, &url, SOURCE, None) {
+                        Ok(Some(hit)) => return Ok(Some(hit)),
+                        Ok(None) => {}
+                        Err(e) => unanswered.push(format!("{e:#}")),
                     }
                 }
                 Ok((StatusCode::NOT_FOUND | StatusCode::GONE, _)) => {}
@@ -85,16 +86,6 @@ fn is_unregistered(origin: &str) -> bool {
     )
 }
 
-fn hit(url: &str, body: String) -> SpecHit {
-    SpecHit {
-        format: detect_format(&body),
-        body,
-        source_url: url.to_string(),
-        source_kind: "well-known",
-        version: None,
-    }
-}
-
 fn host_guesses(name: &str) -> Vec<String> {
     let p = name.to_lowercase();
     vec![
@@ -105,16 +96,6 @@ fn host_guesses(name: &str) -> Vec<String> {
         format!("api.{p}.io"),
         format!("{p}.io"),
     ]
-}
-
-fn looks_like_spec(body: &str) -> bool {
-    // Some specs put the `openapi` key after big `components`/`paths` blocks,
-    // so scan the whole body rather than just the first window.
-    let lower = body.to_lowercase();
-    lower.contains("\"openapi\"")
-        || lower.contains("openapi:")
-        || lower.contains("\"swagger\"")
-        || lower.contains("swagger:")
 }
 
 #[cfg(test)]
@@ -140,6 +121,7 @@ mod tests {
     const MISSING: &str = "HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n";
     const PAGE: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n<html>welcome</html>";
     const SPEC: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nopenapi: 3.0.3";
+    const MALFORMED: &str = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nopenapi: [3.0.3";
     const DENIED: &str = "HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n";
     const DOWN: &str = "HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n";
     const TRUNCATED: &str = "HTTP/1.1 200 OK\r\ncontent-length: 99\r\n\r\nopenapi";
@@ -151,7 +133,7 @@ mod tests {
 
     #[test]
     fn a_host_that_cannot_answer_is_an_error() {
-        for reply in [DENIED, DOWN, TRUNCATED] {
+        for reply in [DENIED, DOWN, TRUNCATED, MALFORMED] {
             assert!(probe(&[origin(reply), origin(MISSING)]).is_err(), "{reply}");
         }
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
@@ -160,7 +142,9 @@ mod tests {
 
     #[test]
     fn a_later_host_with_a_spec_wins_over_an_earlier_failure() {
-        let hit = probe(&[origin(DOWN), origin(SPEC)]).unwrap().unwrap();
-        assert_eq!(hit.body, "openapi: 3.0.3");
+        for reply in [DOWN, MALFORMED] {
+            let hit = probe(&[origin(reply), origin(SPEC)]).unwrap().unwrap();
+            assert_eq!(hit.body, "openapi: 3.0.3");
+        }
     }
 }

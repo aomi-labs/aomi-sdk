@@ -1,8 +1,8 @@
-use eyre::{Context, Result};
+use eyre::{Context, Result, eyre};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-use super::{SpecFormat, SpecHit, fetch_text};
+use super::{SpecHit, fetch_text};
 
 const LIST_URL: &str = "https://api.apis.guru/v2/list.json";
 
@@ -46,20 +46,14 @@ pub fn find(name: &str) -> Result<Option<SpecHit>> {
     };
     let v = &entry.versions[ver_key];
 
-    let (url, format) = match (&v.swagger_yaml_url, &v.swagger_url) {
-        (Some(yaml), _) => (yaml.clone(), SpecFormat::Yaml),
-        (None, Some(json)) => (json.clone(), SpecFormat::Json),
-        (None, None) => return Ok(None),
+    let Some(url) = v.swagger_yaml_url.as_ref().or(v.swagger_url.as_ref()) else {
+        return Ok(None);
     };
 
-    let body = fetch_text(&url).context("apis-guru spec fetch failed")?;
-    Ok(Some(SpecHit {
-        body,
-        format,
-        source_url: url,
-        source_kind: "apis-guru",
-        version: Some(ver_key.clone()),
-    }))
+    let body = fetch_text(url).context("apis-guru spec fetch failed")?;
+    let hit = SpecHit::parse(body, url, "apis-guru", Some(ver_key.clone()))?
+        .ok_or_else(|| eyre!("{url} is not an OpenAPI document"))?;
+    Ok(Some(hit))
 }
 
 fn matches(api_id: &str, needle: &str) -> bool {

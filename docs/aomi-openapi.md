@@ -68,8 +68,9 @@ The exit code of `gen-specs` and `new` says how the lookup ended:
 | `1` | error | a source could not answer, or a later step failed |
 
 A guessed host that does not exist, a 404 or 410, and a page that is not a spec count as an
-answer. A timeout, a refused connection, a DNS failure, a 401, 403, 429 or 5xx do not. A
-`--from-url` that yields no spec is always an error. Without `GITHUB_TOKEN` the GitHub search
+answer. A timeout, a refused connection, a DNS failure, a 401, 403, 429 or 5xx, a malformed
+spec, an incomplete GitHub search and a GitHub match nobody picked do not. The search goes on
+to the next source after any of these. A `--from-url` that yields no spec is always an error. Without `GITHUB_TOKEN` the GitHub search
 is skipped, so `3` is not proof that the API publishes no spec: the message names what was
 searched.
 
