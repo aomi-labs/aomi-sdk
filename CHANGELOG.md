@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Package manifests and guest contract lookups recognize Plasma mainnet (`plasma`, chain ID 9745).
+- `aomi-openapi gen-specs` and `new` exit with `3` when no searched source has a spec, and with
+  `1` when a source could not answer. Before, both exited with `1` and a failed well-known
+  lookup or `--from-url` was reported as "no spec found".
 
 Contract `aomi:package@2.1.0` adds optional, typed range and perpetual quotes to
 portfolio reads. Existing 2.0 readers work unchanged. The sandbox reports whether

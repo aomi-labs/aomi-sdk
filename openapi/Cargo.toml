@@ -15,6 +15,7 @@ path = "src/main.rs"
 aomi-progenitor-impl = { path = "../progenitor-impl", version = "0.14" }
 chrono = { workspace = true, features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
+dns-lookup = "4"
 eyre = { workspace = true }
 indexmap = "2"
 inquire = "0.7"

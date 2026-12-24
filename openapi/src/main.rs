@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use eyre::Result;
+use std::process::ExitCode;
 
 mod client;
 mod new;
@@ -42,8 +43,24 @@ enum Cmd {
     TightenSpec(tighten::TightenSpecArgs),
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+/// `gen-specs` and `new` exit with this when no searched source has a spec.
+/// Every other failure exits with 1, or with 2 for bad arguments.
+const EXIT_SPEC_NOT_FOUND: u8 = 3;
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            match e.is::<specs::NotFound>() {
+                true => ExitCode::from(EXIT_SPEC_NOT_FOUND),
+                false => ExitCode::FAILURE,
+            }
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
     if let Some(root) = cli.root {
         specs::set_root(root);
     }
