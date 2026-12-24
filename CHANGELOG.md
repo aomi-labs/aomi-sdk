@@ -9,6 +9,9 @@
 - `aomi build doctor` warns about unfinished package and skill descriptions
   and skill Markdown without failing an otherwise valid project.
 
+- Feature `evm` keeps `syn-solidity` below 1.8, which does not build with the
+  pinned alloy 1.5.7. New packages without a lockfile compile again.
+
 - Package manifests and guest contract lookups recognize Plasma mainnet (`plasma`, chain ID 9745).
 - `aomi-openapi gen-specs` and `new` exit with `3` when no searched source has a spec, and with
   `1` when a source could not answer. Before, both exited with `1` and a failed well-known

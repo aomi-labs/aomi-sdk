@@ -24,6 +24,7 @@ evm = [
     "dep:alloy-sol-type-parser",
     "dep:alloy-sol-types",
     "dep:alloy-transport",
+    "dep:syn-solidity",
     "dep:tower",
 ]
 # `svm`: decode unsigned Solana transactions and resolve their lookup tables.
@@ -48,7 +49,9 @@ wstd = "=0.6.8"
 
 # `evm` feature. The core crates (primitives, sol-*) are pinned to exactly 1.5.7 and the
 # provider crates to exactly 1.7.3: newer sol-macro and sol-type-parser releases do not build
-# against primitives 1.5.7, so these versions move together.
+# against primitives 1.5.7, so these versions move together. sol-macro 1.5.7 accepts any
+# syn-solidity 1.x but only builds below 1.8, which moved to syn 3; without this bound a
+# package with no lockfile resolves 1.8 and fails to compile.
 alloy-json-rpc = { version = "=1.7.3", default-features = false, optional = true }
 alloy-primitives = { version = "=1.5.7", default-features = false, optional = true }
 alloy-provider = { version = "=1.7.3", default-features = false, optional = true }
@@ -60,6 +63,7 @@ alloy-sol-macro-input = { version = "=1.5.7", optional = true }
 alloy-sol-type-parser = { version = "=1.5.7", default-features = false, optional = true }
 alloy-sol-types = { version = "=1.5.7", default-features = false, optional = true }
 alloy-transport = { version = "=1.7.3", default-features = false, optional = true }
+syn-solidity = { version = ">=1.5.7, <1.8", default-features = false, optional = true }
 tower = { version = "0.5", default-features = false, optional = true }
 
 # Solana features.

@@ -751,6 +751,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "sha2",
+ "syn-solidity",
  "tempfile",
  "tower",
  "wit-bindgen 0.63.0",
