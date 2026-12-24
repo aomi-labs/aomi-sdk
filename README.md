@@ -5,7 +5,7 @@
 
 The guest SDK for Aomi packages, the rules and runtime that judge them, and
 the `aomi-openapi` CLI. A package is a
-`wasm32-wasip2` component that implements the `aomi:package@1.2.0` world; the
+`wasm32-wasip2` component that implements the `aomi:package@2.1.0` world; the
 Aomi runtime loads it, calls its tools and enforces the capabilities its
 `aomi.yaml` declares. Start with [`sdk/README.md`](./sdk/README.md).
 
@@ -28,12 +28,11 @@ The runtime and loader are not in this repository.
 The `aomi` CLI (npm) runs the loop; the [aomi-package guide](https://github.com/aomi-labs/product-mono/tree/main/.agents/skills/aomi-package) walks a coding agent through it.
 
 ```bash
-npm install -g @aomi-labs/cli@2.0.1   # or @next; npm's `latest` is still 0.2.0, which has no `aomi build`
+npm install -g @aomi-labs/cli
 rustup target add wasm32-wasip2       # Rust packages; aomi-sdk 8 needs Rust 1.98
 ```
 
-aomi-sdk 8 is not on crates.io yet (the newest there is 7.0.0), so a package
-outside this repository pins a git revision of it; see
+Keep the SDK revision written by `aomi build tool add`. See
 [`sdk/README.md`](./sdk/README.md#a-package).
 
 ```bash

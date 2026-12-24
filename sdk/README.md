@@ -16,17 +16,14 @@ A package crate is a `cdylib` with an `aomi.yaml` beside its `Cargo.toml`:
 crate-type = ["cdylib"]
 
 [dependencies]
-aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "6bbd16f855dca1c257696fed220833951246138d" }
+aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "3f0b8e7e96875a307834d8c6262609c30377d669" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ```
 
-aomi-sdk 8 is not on crates.io yet (the newest there is 7.0.0), so `aomi-sdk = "8"` does not
-resolve: pin a git revision. This one is the revision Aomi's runtime and its own packages
-(`aomi-labs/packages`) use; `aomi build tool add` writes the revision its `aomi-build-core` was
-built from. Add `features = ["evm"]` for typed EVM calls and position readers or `["svm"]` for Solana.
-Once 8.x is on crates.io, `aomi-sdk = "8"` works.
+For new projects, keep the git revision written by `aomi build tool add`.
+Add `features = ["evm"]` for typed EVM calls and position readers or `["svm"]` for Solana.
 
 ```rust
 use aomi_sdk::{Ctx, Outcome, Result, Tool, http};
@@ -84,30 +81,15 @@ with `aomi build migrate`. See the two examples:
 
 ## Names and tokens
 
-The model words every title a person sees. `aomi.toml` names the package's contracts and tokens
-(`sdk/wit/CONTRACT.md` §17; `engine = "^1.1"`), which the host shows beside them:
-
-```toml
-[onchain.pool]
-name = "Aave pool"
-address = { base = "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
-write = ["supply"]
-
-[onchain.ausdc]
-address = { base = "0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB" }
-interface = "abi/atoken.json"   # shared with other aTokens
-token = { symbol = "aUSDC", name = "Aave USDC", decimals = 6, tags = ["usd-stable"] }
-```
+Declare contracts and token metadata in `aomi.yaml`. The [EVM lending
+example](../examples/evm-lend/packages/evm-lend/aomi.yaml) restricts supply
+and withdrawal calls to the connected wallet.
 
 ## Trace summaries
 
-With feature `trace` (`aomi:package@1.2.0`, `wit/CONTRACT.md` §18), a tool may describe its call
-for the person's trace. It needs `engine = "^1.2"` in `aomi.toml`: the feature alone makes the
-component import 1.2.0, which 1.1 hosts refuse. Without the feature nothing changes.
-
-```toml
-aomi-sdk = { version = "8", features = ["trace"] }
-```
+Enable the `trace` feature on the generated `aomi-sdk` dependency to describe
+a tool call in the person's trace. Keep the generated `engine` range in
+`aomi.yaml`.
 
 ```rust
 use aomi_sdk::{Outcome, Trace, trace::{Market, State, TokenRef}};
@@ -242,7 +224,7 @@ With feature `testing` in the package's dev-dependencies, a case is one line:
 
 ```toml
 [dev-dependencies]
-aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "6bbd16f855dca1c257696fed220833951246138d", features = ["testing"] }
+aomi-sdk = { git = "https://github.com/aomi-labs/aomi-sdk", rev = "3f0b8e7e96875a307834d8c6262609c30377d669", features = ["testing"] }
 ```
 
 ```rust
