@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-progenitor-client"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "aomi-sdk",
  "percent-encoding",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-progenitor-impl"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "heck",
  "indexmap 2.14.2",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk"
-version = "8.2.1"
+version = "8.2.2"
 dependencies = [
  "alloy-json-rpc",
  "alloy-primitives",
@@ -751,6 +751,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "sha2",
+ "syn-solidity",
  "tempfile",
  "tower",
  "wit-bindgen 0.63.0",
@@ -759,7 +760,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk-macros"
-version = "8.1.1"
+version = "8.1.2"
 dependencies = [
  "alloy-json-abi",
  "proc-macro2",

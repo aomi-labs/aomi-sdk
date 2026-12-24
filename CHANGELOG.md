@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- SDK 8.2.2, macros 8.1.2 and progenitor crates 0.14.2 recognize Base Sepolia
+  (`base-sepolia`, 84532) in the guest SDK and package manifests.
+- New agents require sign-in and charge the person chatting for model use.
+  Existing agents keep their configured billing and audience.
+- `aomi build doctor` warns about unfinished package and skill descriptions
+  and skill Markdown without failing an otherwise valid project.
+
+- Feature `evm` keeps `syn-solidity` below 1.8, which does not build with the
+  pinned alloy 1.5.7. New packages without a lockfile compile again.
+
 - Package manifests and guest contract lookups recognize Plasma mainnet (`plasma`, chain ID 9745).
 - `aomi-openapi gen-specs` and `new` exit with `3` when no searched source has a spec, and with
   `1` when a source could not answer. Before, both exited with `1` and a failed well-known

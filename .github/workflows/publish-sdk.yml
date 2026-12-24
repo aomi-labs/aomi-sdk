@@ -25,6 +25,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Publish SDK crates and their workspace dependencies
-        run: cargo publish --locked -p aomi-idl -p aomi-sandbox -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-openapi
+        run: cargo publish --locked -p aomi-idl -p aomi-sandbox -p aomi-sdk-macros -p aomi-progenitor-impl -p aomi-sdk -p aomi-progenitor-client -p aomi-openapi -p aomi-spec
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
