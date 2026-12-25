@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `aomi.yaml` takes `modules` (export name to `.ts` file) and `imports`
+  (`publisher/package@range`). Modules ship in the release bundle, with or
+  without a component. `Bundle::modules` reads them and
+  `Metadata::module_pins` stores the exact releases publication resolved.
 - SDK 8.2.2, macros 8.1.2 and progenitor crates 0.14.2 recognize Base Sepolia
   (`base-sepolia`, 84532) in the guest SDK and package manifests.
 - New agents require sign-in and charge the person chatting for model use.

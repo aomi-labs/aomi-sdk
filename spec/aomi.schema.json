@@ -219,6 +219,22 @@
           },
           "type": "object"
         },
+        "imports": {
+          "default": [],
+          "description": "Packages whose modules these modules import: `publisher/package@range`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "TypeScript modules other code imports as `publisher/package/name`:\nname to `.ts` path. Modules here import each other as `./name`.",
+          "type": "object"
+        },
         "package": {
           "$ref": "#/definitions/Package"
         },
