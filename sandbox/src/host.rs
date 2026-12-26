@@ -8,7 +8,7 @@ use sha2::Sha256;
 
 use crate::bindings::aomi::package::types::{ChainFamily, HostError};
 use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace, venue};
-use crate::sandbox::{Call, CallState};
+use crate::sandbox::{Call, CallState, Entry};
 use crate::{
     Chain, Error, ErrorCode, ReadReply, SecretEncoding, SecretOwner, SimRequest, SimResult, View,
 };
@@ -484,7 +484,10 @@ impl log::Host for CallState {
 
 impl crate::bindings::aomi::package::managed_wallet::Host for CallState {
     async fn request(&mut self, command: String) -> Result<String, HostError> {
-        let result = if self.call.config.wallet.is_none() || command.len() > 128 * 1024 {
+        let result = if self.call.entry != Entry::Service
+            || self.call.config.wallet.is_none()
+            || command.len() > 128 * 1024
+        {
             Err(Error::new(
                 ErrorCode::SignNotDeclared,
                 "service request denied",
@@ -504,6 +507,11 @@ impl crate::bindings::aomi::package::managed_wallet::Host for CallState {
     ) -> Result<Option<crate::Binding>, HostError> {
         let result = if self.call.config.wallet.is_none() {
             Err(Error::new(ErrorCode::SignNotDeclared, "no wallet declared"))
+        } else if !matches!(self.call.entry, Entry::Tool | Entry::Service) {
+            Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "a reader has no managed wallet",
+            ))
         } else {
             self.call
                 .services

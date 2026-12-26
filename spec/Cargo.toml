@@ -23,7 +23,7 @@ release = [
 ]
 
 [dependencies]
-aomi-sandbox = { path = "../sandbox", version = "8.0.0", default-features = false }
+aomi-sandbox = { path = "../sandbox", version = "8.3.0", default-features = false }
 alloy-dyn-abi = { version = "=1.5.7", features = ["eip712"] }
 alloy-json-abi = "=1.5.7"
 alloy-primitives = { version = "=1.5.7", default-features = false, features = ["serde"] }

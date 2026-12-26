@@ -157,6 +157,7 @@ fn quotes_belong_to_one_matching_position() {
 /// The part of a call that outlives a host function: HTTP futures run on their
 /// own tasks and reach it through an `Arc`.
 pub(crate) struct Call {
+    pub entry: Entry,
     pub config: Arc<PackageConfig>,
     /// The pacer's key for this package (see [`PackageModule::new`]).
     pub pace_key: String,
@@ -177,6 +178,16 @@ pub(crate) struct Call {
     pub block: Option<u64>,
     /// A reader call of a package that lists what its readers may send.
     pub reader: Option<ReaderHttp>,
+}
+
+/// The export a call runs. Only a tool or the service can see a managed
+/// wallet, and only the service can send requests through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Describe,
+    Tool,
+    Reader,
+    Service,
 }
 
 /// What one reader call may send over HTTP.
@@ -390,6 +401,7 @@ impl Sandbox {
             ));
         }
         let call = self.scope(
+            Entry::Tool,
             &module.pace_key,
             &module.config,
             &module.digest,
@@ -414,6 +426,7 @@ impl Sandbox {
         let config = module.config.for_service(portfolio)?;
         let pace_key = format!("service:{}", module.pace_key);
         let call = self.scope(
+            Entry::Service,
             &pace_key,
             &Arc::new(config),
             &module.digest,
@@ -464,8 +477,10 @@ impl Sandbox {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scope(
         &self,
+        entry: Entry,
         pace_key: &str,
         config: &Arc<PackageConfig>,
         digest: &str,
@@ -474,6 +489,7 @@ impl Sandbox {
         services: Arc<dyn HostServices>,
     ) -> Call {
         Call {
+            entry,
             config: config.clone(),
             pace_key: pace_key.to_owned(),
             digest: digest.to_owned(),
@@ -624,6 +640,7 @@ impl Sandbox {
             block,
             reader,
             ..self.scope(
+                Entry::Reader,
                 &module.pace_key,
                 &module.config,
                 &module.digest,
@@ -729,6 +746,7 @@ impl PackageModule {
             continuation: None,
         };
         let call = Arc::new(sandbox.scope(
+            Entry::Describe,
             &pace_key,
             &config,
             &digest,

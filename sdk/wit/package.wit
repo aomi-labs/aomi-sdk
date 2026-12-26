@@ -577,7 +577,8 @@ interface managed-wallet {
     /// Host-allocated monotonic value scoped to this generation.
     sequence: u64,
   }
-  /// Owner, publisher, release and tool are determined by the host.
+  /// Owner, publisher, release and tool are determined by the host. Refused in
+  /// `describe` and in every `reader` export.
   resolve: func(reason: purpose, network: string, account: option<string>, options: string) -> result<option<binding>, host-error>;
   /// Available only to the independently invoked, approved service handler.
   /// The host checks phase and destination and injects sealed credentials.

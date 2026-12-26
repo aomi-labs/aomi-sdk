@@ -410,6 +410,66 @@ mod tests {
         let lying = (hash(&approved), widened.json());
         assert!(Envelope::bound((&lying.0, &lying.1), Some(&wide), None).is_err());
     }
+
+    /// The two additions of contract 2.3 in one envelope: neither approval
+    /// covers a change to the other.
+    #[test]
+    fn a_wallet_and_reader_grants_are_approved_together() {
+        let grant = |path: &str| -> HttpGrant {
+            serde_json::from_value(json!({
+                "host": "api.venue.test", "method": "GET", "path": path,
+            }))
+            .unwrap()
+        };
+        let with = |wallet: bool, release: &str, paths: &[&str]| {
+            let mut envelope = Envelope::new(["api.venue.test".to_owned()], [], [], [], None, None);
+            if wallet {
+                envelope.wallet = Some(aomi_sandbox::WalletPolicy {
+                    agent: true,
+                    default: aomi_sandbox::InitialWalletMode::Ask,
+                    ask_only: true,
+                    make_on: vec!["connect".into()],
+                    hosts: vec![],
+                    portfolio: false,
+                    note: "Enable access".into(),
+                });
+                envelope.service_release = Some(release.into());
+            }
+            if paths.is_empty() {
+                return envelope;
+            }
+            let grants = paths.iter().map(|path| grant(path)).collect();
+            envelope.with_readers(&BTreeMap::from([("accounts".to_owned(), grants)]))
+        };
+        let verified = |release: &Envelope, approved: &Envelope| {
+            let hash = |e: &Envelope| format!("sha256:{}", e.hash());
+            Envelope::verified(
+                (&hash(release), &release.json()),
+                (Some(&hash(approved)), Some(&approved.json())),
+            )
+        };
+        let approved = with(true, "one", &["/a", "/b"]);
+        assert!(verified(&approved, &approved));
+        // Fewer grants under the same reviewed release are narrower.
+        assert!(verified(&with(true, "one", &["/a"]), &approved));
+        // Reads alone need no wallet approval, whatever the release.
+        assert!(verified(&with(false, "", &["/a"]), &approved));
+        for wider in [
+            with(true, "one", &["/a", "/c"]),
+            with(true, "one", &[]),
+            with(true, "two", &["/a", "/b"]),
+        ] {
+            assert!(!verified(&wider, &approved));
+        }
+        let reads = with(false, "", &["/a", "/b"]);
+        assert!(!verified(&approved, &reads), "a wallet needs approval");
+        // Neither field appears in an envelope that does not use it.
+        let plain = with(false, "", &[]).json();
+        for key in ["wallet", "service_release", "readers"] {
+            assert!(plain.get(key).is_none(), "{key}");
+        }
+    }
+
     #[test]
     fn managed_approval_cannot_move_to_another_component() {
         let mut a = Envelope::new([], [], [], [], None, None);

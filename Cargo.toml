@@ -24,6 +24,7 @@ members = [
     "sandbox/tests/guests/abuse",
     "sandbox/tests/guests/svm-reader",
     "sandbox/tests/guests/venue-reader",
+    "sandbox/tests/guests/wallet",
     "spec",
     "build-core",
     "openapi",

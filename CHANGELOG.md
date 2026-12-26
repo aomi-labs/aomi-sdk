@@ -8,7 +8,11 @@ binding and a private `@service` handler for managed packages. The verification
 envelope pins the exact release for wallet policies and the approved HTTP
 requests for readers. Keys always start in Ask. Packages can name Arbitrum
 Sepolia as `arbitrum-sepolia`. Existing 2.0, 2.1 and 2.2 guests remain
-supported.
+supported. SDK and sandbox 8.3.0, macros 8.2.0.
+
+- The sandbox refuses the managed wallet in every reader call and in
+  `describe`, and its request import outside the `@service` handler, whatever
+  the host implements.
 
 - `aomi.yaml` `permissions.readers` lists the exact HTTP requests each position
   reader may send: host, method, path, allowed query and body values, and the

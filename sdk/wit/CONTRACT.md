@@ -363,7 +363,7 @@ redacted:
 | `http_host_not_allowed`, `http_not_granted`, `http_redirect_refused`, `http_limit`, `http_paced` | §6 |
 | `chain_not_allowed`, `chain_method_not_allowed`, `view_unsupported`, `chain_read_limit`, `chain_read_failed` | §5 |
 | `secret_missing`, `secret_not_revealable`, `continue_in_dm` | §6 |
-| `prepared_not_declared`, `prepared_field_forbidden`, `evidence_invalid`, `sign_not_declared` | §3 |
+| `prepared_not_declared`, `prepared_field_forbidden`, `evidence_invalid`, `sign_not_declared` | §3; `managed-wallet` without a `wallet`, or where it is refused (§16, 2.3.0) |
 | `continuation_invalid` | §4 |
 | `package_off` | the package is not on in this chat |
 | `package_unavailable` | the release could not be loaded this call; try again later |
@@ -493,15 +493,16 @@ Nothing listed for 1.0.0.
 
 - **2.3.0** (26 Dec 2026) combines the 2.2.0 `venue` / `permissions.readers` additions and the
   optional `managed-wallet` / `@service` additions into one served minor (§2a, §6, §15). Existing
-  2.0, 2.1 and 2.2 imports remain served unchanged.
-- **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
-- **2.2.0** adds the optional managed-wallet import. A package with a declared
+  2.0, 2.1 and 2.2 imports remain served unchanged. A package with a declared
   wallet may ask for the public binding of the selected owner. The host checks
   the package identity, tool, network, account and purpose on every call.
   Only an explicit connect can reserve a key. Lookup cannot create one.
   The binding holds a generation, monotonic sequence and opaque public attributes.
   The host invokes the reserved `@service` entry independently of model tools.
-  Only that isolated call has a request channel. The wallet envelope covers
+  Only that isolated call has a request channel: `managed-wallet.request` from a
+  tool, a reader or `describe` is `sign_not_declared`. A reader has no managed
+  wallet at all: `managed-wallet.resolve` there is `sign_not_declared` for every
+  purpose, lookup included, and the host's wallet code is not asked. The wallet envelope covers
   the exact release digest. Changed code requires fresh operator approval.
   Signing still requires a validated sign outcome and a matching generation.
   A missing declaration returns sign_not_declared. Hosts without a binding
@@ -512,6 +513,7 @@ Nothing listed for 1.0.0.
   from Ask-only to optional Instant requires fresh approval. Packages without
   a wallet keep their previous envelope hash. The native fixture host returns
   no binding on a declared lookup and records refusals even if caught.
+- **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
 - **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`
   (`confirm`, `discover`, `read`), `manifest.readers`, `read-context`, nine position kinds, legs and tick

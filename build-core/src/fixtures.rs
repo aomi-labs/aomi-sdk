@@ -457,6 +457,23 @@ impl HostServices for Services {
         reply.map(read_reply).map_err(read_failed)
     }
 
+    /// A fixture has no managed key: a lookup finds none, as in the native mock.
+    async fn managed_wallet(
+        &self,
+        reason: aomi_sandbox::Purpose,
+        _: &str,
+        _: Option<String>,
+        _: String,
+    ) -> Result<Option<aomi_sandbox::Binding>, Error> {
+        match reason {
+            aomi_sandbox::Purpose::Lookup => Ok(None),
+            _ => Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "managed wallet unavailable",
+            )),
+        }
+    }
+
     async fn simulate(&self, request: &SimRequest) -> Result<SimResult, Error> {
         let call = |call: &WitSimCall| fixture::SimCall {
             to: call.to.clone(),
