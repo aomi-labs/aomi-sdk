@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::{Bytes, BytesMut};
-use http::header::{HeaderName, HeaderValue, RETRY_AFTER};
+use http::header::{ACCEPT, CONTENT_TYPE, HOST, HeaderName, HeaderValue, RETRY_AFTER};
 use http::uri::{PathAndQuery, Scheme};
 use http::{Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
@@ -19,6 +19,7 @@ use wasmtime_wasi_http::io::TokioIo;
 use wasmtime_wasi_http::{Error as HttpError, RequestOptions, WasiBody, WasiHttpHooks};
 
 use crate::config::Pace;
+use crate::grant::{Asked, BODY_CAP, HttpGrant};
 use crate::sandbox::Call;
 use crate::{Error, ErrorCode};
 
@@ -37,6 +38,11 @@ pub struct HttpRecord {
     pub body_sha256: [u8; 32],
     /// `None` when the body was above 1 MiB.
     pub body: Option<Bytes>,
+    /// When the whole reply had arrived, on the host's clock.
+    pub received_at: SystemTime,
+    /// When the venue says it computed the reply, in Unix milliseconds, where
+    /// the reader's grant says to look.
+    pub venue_time_ms: Option<u64>,
 }
 
 /// Every HTTP record of one call, numbered from 0.
@@ -45,10 +51,20 @@ pub(crate) struct HttpLedger {
     pub records: Vec<HttpRecord>,
     /// Body bytes of every reply, charged chunk by chunk as they arrive.
     pub reply_bytes: usize,
+    /// A listed host that could not be reached, or broke off its reply.
+    pub unanswered: bool,
 }
 
 impl HttpLedger {
-    fn push(&mut self, host: &str, method: String, path: String, status: u16, body: &Bytes) -> u32 {
+    fn push(
+        &mut self,
+        host: &str,
+        method: String,
+        path: String,
+        status: u16,
+        body: &Bytes,
+        venue_time_ms: Option<u64>,
+    ) -> u32 {
         let seq = self.records.len() as u32;
         self.records.push(HttpRecord {
             seq,
@@ -58,6 +74,8 @@ impl HttpLedger {
             status,
             body_sha256: Sha256::digest(body).into(),
             body: (body.len() <= RECORD_BODY_CAP).then(|| body.clone()),
+            received_at: SystemTime::now(),
+            venue_time_ms,
         });
         seq
     }
@@ -230,6 +248,13 @@ impl WasiHttpHooks for Egress {
 }
 
 impl Call {
+    /// Notes a host that did not answer. A refusal of ours is not one.
+    fn answered<T>(&self, result: Result<T, HttpError>) -> Result<T, HttpError> {
+        let ours = matches!(&result, Err(HttpError::InternalError(_)));
+        self.ledger.lock().unwrap().unanswered |= result.is_err() && !ours;
+        result
+    }
+
     fn refuse_http(&self, error: Error) -> HttpError {
         HttpError::InternalError(Some(self.refuse(error).to_string()))
     }
@@ -245,18 +270,23 @@ impl Call {
             .path_and_query()
             .map_or("/", PathAndQuery::as_str)
             .to_owned();
+        let grant = self.granted(&host, &mut request).await?;
         self.pace(&host, &path)
             .await
             .map_err(|error| self.refuse_http(error))?;
-        let target = self.target(&host).await?;
+        let target = self.answered(self.target(&host).await)?;
         request.headers_mut().remove(RECORD_HEADER);
         self.inject(&host, &mut request).await?;
-        let (mut parts, body) = self.exchange(target, &host, request).await?;
-        let seq =
-            self.ledger
-                .lock()
-                .unwrap()
-                .push(&host, method, path, parts.status.as_u16(), &body);
+        let (mut parts, body) = self.answered(self.exchange(target, &host, request).await)?;
+        let venue_time = grant.and_then(|grant| grant.venue_time(&body));
+        let seq = self.ledger.lock().unwrap().push(
+            &host,
+            method,
+            path,
+            parts.status.as_u16(),
+            &body,
+            venue_time,
+        );
         if parts.status.is_redirection() {
             return Err(self.refuse_http(Error::new(
                 ErrorCode::HttpRedirectRefused,
@@ -279,6 +309,68 @@ impl Call {
             .map_err(|never| match never {})
             .boxed_unsync();
         Ok(Response::from_parts(parts, body))
+    }
+
+    /// Holds a reader's request to its grants and returns the one that covers
+    /// it. The request is rebuilt from what was checked, with none of the
+    /// package's own headers.
+    async fn granted(
+        &self,
+        host: &str,
+        request: &mut Request<WasiBody>,
+    ) -> Result<Option<HttpGrant>, HttpError> {
+        let Some(scope) = &self.reader else {
+            return Ok(None);
+        };
+        let empty = http_body_util::Empty::new()
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        let mut sent = std::mem::replace(request.body_mut(), empty);
+        let mut body = BytesMut::new();
+        while let Some(frame) = sent.frame().await {
+            if let Ok(data) = frame?.into_data() {
+                body.extend_from_slice(&data);
+                if body.len() > BODY_CAP {
+                    return Err(self.refuse_http(Error::new(
+                        ErrorCode::HttpLimit,
+                        format!("a reader's request body is above {BODY_CAP} bytes"),
+                    )));
+                }
+            }
+        }
+        let body = body.freeze();
+        let asked = Asked {
+            host,
+            method: request.method().as_str(),
+            path: request.uri().path(),
+            query: request.uri().query(),
+            body: &body,
+        };
+        let holder = scope.holder.as_ref();
+        let Some(grant) = scope.grants.iter().find(|g| g.covers(&asked, holder)) else {
+            return Err(self.refuse_http(Error::new(
+                ErrorCode::HttpNotGranted,
+                format!(
+                    "reader {} may not send this {} {host}{}",
+                    scope.name, asked.method, asked.path
+                ),
+            )));
+        };
+        let grant = grant.clone();
+        let json = HeaderValue::from_static("application/json");
+        let authority =
+            HeaderValue::from_str(host).map_err(|_| HttpError::HttpRequestUriInvalid)?;
+        let headers = request.headers_mut();
+        headers.clear();
+        headers.insert(HOST, authority);
+        headers.insert(ACCEPT, json.clone());
+        if !body.is_empty() {
+            headers.insert(CONTENT_TYPE, json);
+        }
+        *request.body_mut() = http_body_util::Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        Ok(Some(grant))
     }
 
     async fn pace(&self, host: &str, path: &str) -> Result<(), Error> {

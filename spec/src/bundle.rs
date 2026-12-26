@@ -526,6 +526,7 @@ impl Bundle {
             guards,
             contracts,
         )
+        .with_readers(&config.readers)
     }
 
     /// The envelope a release row of this bundle stores: binding `guards`,
@@ -1273,7 +1274,7 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^3.0: this host serves aomi:package 2.1.0"
+                "engine ^3.0: this host serves aomi:package 2.2.0"
             )
         );
     }

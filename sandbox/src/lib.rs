@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@2.1.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@2.2.0`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].
@@ -9,6 +9,7 @@
 mod capabilities;
 mod config;
 mod error;
+mod grant;
 #[cfg(feature = "runtime")]
 mod host;
 #[cfg(feature = "runtime")]
@@ -26,6 +27,7 @@ pub use config::{
     ToolConfig, permission_sections,
 };
 pub use error::{Error, ErrorCode};
+pub use grant::{AsOf, FieldRule, GrantField, GrantMethod, HttpGrant};
 
 /// The `aomi:package` major this host runs: `contract` in the manifest a
 /// component's `describe()` returns.
@@ -36,13 +38,13 @@ pub const WORLD: u32 = 2;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["2.1.0"];
+pub const SERVED: &[&str] = &["2.2.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;
 pub use limits::Limits;
 #[cfg(feature = "runtime")]
-pub use sandbox::{CallOutput, PackageModule, ReadError, ReadOutput, Sandbox};
+pub use sandbox::{CallOutput, PackageModule, ReadError, ReadOutput, Sandbox, VenueFacts};
 
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::chain::{ReadReply, View};
@@ -54,6 +56,10 @@ pub use bindings::aomi::package::simulation::{SimRequest, SimResult};
 pub use bindings::aomi::package::types::{
     CallContext, Chain, Item, Leg, LegRole, Manifest, NftId, Outcome, Position, PositionKind,
     ReadContext, TickRange, ToolError,
+};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::venue::{
+    Account as VenueAccount, Holding as VenueHolding, Instrument, Side,
 };
 
 /// Host bindings for the `%package` world.

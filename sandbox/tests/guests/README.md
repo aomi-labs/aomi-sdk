@@ -31,6 +31,14 @@ cargo build -p sandbox-svm-reader-guest --target wasm32-wasip2 --release
 # copy target/wasm32-wasip2/release/sandbox_svm_reader_guest.wasm to sandbox/tests/fixtures/svm_reader.wasm
 ```
 
+`venue-reader/` (package `sandbox-venue-reader-guest`) reads an off-chain venue: each item is a
+request the test picks, so it can try what its grants refuse. It reports venue holdings and equity.
+
+```sh
+cargo build -p sandbox-venue-reader-guest --target wasm32-wasip2 --release
+# copy target/wasm32-wasip2/release/sandbox_venue_reader_guest.wasm to sandbox/tests/fixtures/venue_reader.wasm
+```
+
 `../fixtures/hello_reader.wasm` and `keyed_header.wasm` (with their `*.aomi.toml`) are the
 aomi-sdk examples `sdk/examples/hello-reader` and `keyed-header` as of the reader door with `discover` (contract 2.0).
 Rebuild: `cargo build -p <example> --target wasm32-wasip2 --release`, then copy `<example>.wasm` and the example's `aomi.toml`.

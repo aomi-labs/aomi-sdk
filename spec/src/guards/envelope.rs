@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::vocabulary::{wildcard_family, word};
 
-pub use aomi_sandbox::{Family, SecretEncoding, SecretOwner, SignatureKind};
+pub use aomi_sandbox::{Family, HttpGrant, SecretEncoding, SecretOwner, SignatureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -34,6 +34,10 @@ pub struct Envelope {
     /// that derives neither, so it hashes as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derived: Option<String>,
+    /// `permissions.readers`: the HTTP each reader may send, by reader. Left
+    /// out of the JSON for a release without it, so it hashes as it always has.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub readers: BTreeMap<String, Vec<HttpGrant>>,
 }
 
 /// The verification boundary of a release with `[contracts]` (D6): what the
@@ -137,6 +141,18 @@ impl Envelope {
                 ..contracts
             }),
             derived: None,
+            readers: BTreeMap::new(),
+        }
+    }
+
+    /// This envelope with what each reader may send.
+    pub fn with_readers(self, readers: &BTreeMap<String, Vec<HttpGrant>>) -> Self {
+        let readers = readers
+            .iter()
+            .map(|(name, g)| (name.clone(), set(g.clone())));
+        Self {
+            readers: readers.collect(),
+            ..self
         }
     }
 
@@ -216,7 +232,8 @@ impl Envelope {
     /// signature kind is approved; each slot has an approved slot of the same
     /// name, owner and use whose hosts cover its own; each signature's domains
     /// and primary types are within an approved one of its kind; the guards
-    /// file, the `[contracts]` boundary and the derived hash are the same.
+    /// file, the `[contracts]` boundary and the derived hash are the same, and
+    /// each reader's requests are approved ones.
     pub fn within(&self, approved: &Self) -> bool {
         let subset = |ours: &[String], theirs: &[String]| ours.iter().all(|x| theirs.contains(x));
         let slots = self.secrets.iter().all(|slot| {
@@ -234,7 +251,14 @@ impl Envelope {
                     && subset(&signature.primary_types, &a.primary_types)
             })
         });
+        // Readers without a list are not run for an agent's own code, so a
+        // first list widens the release.
+        let readers = self.readers.iter().all(|(name, grants)| {
+            (approved.readers.get(name)).is_some_and(|a| grants.iter().all(|g| a.contains(g)))
+        });
         subset(&self.hosts, &approved.hosts)
+            && readers
+            && (approved.readers.is_empty() || !self.readers.is_empty())
             && slots
             && self
                 .transactions
@@ -302,6 +326,27 @@ mod tests {
                 verified
             );
         }
+    }
+
+    /// What readers may send is approved with the release: a new request or a
+    /// first list is wider, a release without a list hashes as before.
+    #[test]
+    fn new_reader_requests_need_fresh_approval() {
+        let base = || Envelope::new(["h".to_owned()], [], [], [], None, None);
+        let grant = |path: &str| {
+            serde_json::from_value::<HttpGrant>(json!({"host": "h", "method": "GET", "path": path}))
+                .unwrap()
+        };
+        let with = |grants: Vec<HttpGrant>| {
+            base().with_readers(&BTreeMap::from([("accounts".to_owned(), grants)]))
+        };
+        assert!(base().json().get("readers").is_none());
+        let approved = with(vec![grant("/a"), grant("/b")]);
+        assert_eq!(approved.hash(), with(vec![grant("/b"), grant("/a")]).hash());
+        assert!(with(vec![grant("/a")]).within(&approved));
+        assert!(!with(vec![grant("/c")]).within(&approved));
+        assert!(!approved.within(&base()));
+        assert!(!base().within(&approved));
     }
 
     /// The same source with wider compiled rules is a new derived hash, so

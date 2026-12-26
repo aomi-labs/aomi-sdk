@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.1.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.1.0`, including 2.0 imports (§15).
+Current version: **`aomi:package@2.2.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.2.0`, including 2.0 and 2.1 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.1.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.2.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -114,6 +114,14 @@ with nonempty keys up to 128 and 256 bytes respectively and at most 1024 quotes 
 Only unambiguous positions returned by the same successful call can receive a quote. Positions
 without quotes keep their existing interpretation.
 
+During `reader.read`, `venue.hold` and `venue.report` optionally supply what a trading venue
+says about the wallet's account there: holdings by the venue's own instrument (venue, symbol,
+settlement) and account equity in the account's currency. They are separate from `position`,
+whose contracts and assets are on-chain identities; a reader of an off-chain venue may return
+no positions at all. Amounts are exact decimal strings. The host keeps at most 1024 facts of
+a successful call and refuses (`false`) an empty or long name, an amount that is not a plain
+decimal, and a second report of the same (venue, account, currency).
+
 **The batch rule.** Every `evm-read` counts against the call's chain reads (32 by default,
 128 at most). A reader reads in rounds and sends each round as one batch: the SDK's
 `portfolio::Batch` encodes it as one Multicall3 `aggregate3` `eth_call` (Multicall3 at
@@ -206,6 +214,31 @@ required person slot in a `public` chat fails the call with `continue_in_dm`.
 to an unlisted host fails with `http_host_not_allowed` before any connection. Resolved addresses
 must be public. Redirects are refused with `http_redirect_refused`; the 3xx reply is still
 recorded.
+
+**Reader requests.** `permissions.readers` lists, by reader, the exact requests it may send:
+
+```yaml
+permissions:
+  http: [api.venue.xyz]
+  readers:
+    account:
+      - host: api.venue.xyz
+        method: POST            # or GET
+        path: /info             # segments may be {account} or {any}
+        query: {}               # field: account | any | [allowed values]
+        body: { type: [accountState], user: account }
+        as_of: { ms: /time }    # or { s: … }: where the reply says its own time
+    onchain: []                 # no HTTP
+```
+
+With a list, a reader left out sends no HTTP. Every query and top-level body field of a request
+must be named; `account` is required and must be the wallet the host reads for (an EVM address
+compares without case, a Solana one exactly), a list is required and must hold the value, `any`
+is optional. A repeated field, another method, a body above 64 KiB or a request in `confirm`
+that needs the account is refused (`http_not_granted`, or `http_limit` for the size). A POST lists the allowed
+values of at least one body field. The package's own headers are dropped. A package with `http`
+and no `readers` keeps its readers for the host's own portfolio; an agent's own code cannot
+run them. The list is part of the capability envelope.
 
 **Pacing** (`[[network.pace]]`): `host`, `rate = "<n>/<duration>"`, `burst`, `weights`
 (path-prefix cost), `max_wait` (default 4 s, at most 10 s), `skip_with` (no pacing when that
@@ -327,7 +360,7 @@ redacted:
 |---|---|
 | `package_timeout`, `package_memory`, `package_trap` | limits, trap or `exit` |
 | `result_too_large`, `attachment_invalid` | caps, bad image |
-| `http_host_not_allowed`, `http_redirect_refused`, `http_limit`, `http_paced` | §6 |
+| `http_host_not_allowed`, `http_not_granted`, `http_redirect_refused`, `http_limit`, `http_paced` | §6 |
 | `chain_not_allowed`, `chain_method_not_allowed`, `view_unsupported`, `chain_read_limit`, `chain_read_failed` | §5 |
 | `secret_missing`, `secret_not_revealable`, `continue_in_dm` | §6 |
 | `prepared_not_declared`, `prepared_field_forbidden`, `evidence_invalid`, `sign_not_declared` | §3 |
@@ -429,7 +462,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.1.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.2.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -458,6 +491,7 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
 - **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`
   (`confirm`, `discover`, `read`), `manifest.readers`, `read-context`, nine position kinds, legs and tick

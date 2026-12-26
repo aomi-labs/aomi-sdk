@@ -7,6 +7,8 @@
 //! keys only `aomi.yaml` has (`tokens`, `portfolio`, `uses`, `parts`, claim
 //! rules) come back as [`Extras`].
 
+use std::collections::BTreeMap;
+
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -284,6 +286,12 @@ pub struct Permissions {
     #[serde(default)]
     #[schemars(with = "Option<aomi_sandbox::LimitsConfig>")]
     pub limits: Option<Value>,
+    /// The HTTP requests each position reader may send, by reader name. When
+    /// given, list every reader that uses HTTP: one left out sends none. A
+    /// package with `http` needs it for an agent's own code to run its readers.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<String, Vec<aomi_sandbox::HttpGrant>>")]
+    pub readers: Option<Value>,
     /// Families it may prepare transactions for: `evm`, `svm`.
     #[serde(default)]
     pub transactions: Vec<String>,
