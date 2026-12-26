@@ -9,6 +9,8 @@
 mod capabilities;
 mod config;
 mod error;
+// Only the runtime matches requests; the rules alone are parsed everywhere.
+#[cfg_attr(not(feature = "runtime"), allow(dead_code))]
 mod grant;
 #[cfg(feature = "runtime")]
 mod host;
