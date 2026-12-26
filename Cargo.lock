@@ -4453,6 +4453,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox-venue-reader-guest"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "saphyr-parser"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

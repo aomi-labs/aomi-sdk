@@ -9,6 +9,7 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::grant::HttpGrant;
 use crate::{Error, ErrorCode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -50,6 +51,11 @@ pub struct PackageConfig {
     pub network: Network,
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// The HTTP requests each reader may send, by reader name. Empty: readers
+    /// reach every listed host, and the host does not run them for an agent's
+    /// own code when the package has hosts.
+    #[serde(default)]
+    pub readers: BTreeMap<String, Vec<HttpGrant>>,
     #[serde(default)]
     pub limits: LimitsConfig,
     /// `[tools.<name>]`, by the tool's short name.
@@ -196,7 +202,7 @@ pub struct LimitsConfig {
 
 /// `aomi.yaml` `permissions` as the sections [`PackageConfig`] reads:
 /// `http` (a host name or `{ host, rate, … }`) to `network.hosts` and
-/// `network.pace`, `secrets`, `limits`, and `transactions` / `signatures`
+/// `network.pace`, `secrets`, `limits`, `readers`, and `transactions` / `signatures`
 /// to `capabilities`.
 pub fn permission_sections(
     permissions: &serde_json::Value,
@@ -237,6 +243,9 @@ pub fn permission_sections(
     }
     if let Some(limits) = permissions.get("limits").filter(|l| !l.is_null()) {
         out.insert("limits".into(), limits.clone());
+    }
+    if let Some(readers) = permissions.get("readers").filter(|r| !r.is_null()) {
+        out.insert("readers".into(), readers.clone());
     }
     let mut capabilities = Map::new();
     for key in ["transactions", "signatures"] {
@@ -286,6 +295,19 @@ impl PackageConfig {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
             {
                 return fail(format!("network host {host:?} is not an exact host name"));
+            }
+        }
+        for (reader, grants) in &self.readers {
+            for grant in grants {
+                if !self.allows(&grant.host) {
+                    return fail(format!(
+                        "reader {reader} lists host {} that is not in [network] hosts",
+                        grant.host
+                    ));
+                }
+                if let Some(problem) = grant.problem() {
+                    return fail(format!("reader {reader}: {problem}"));
+                }
             }
         }
         for slot in &self.secrets {
@@ -349,6 +371,12 @@ impl PackageConfig {
 
     pub fn allows(&self, host: &str) -> bool {
         self.network.hosts.iter().any(|h| h == host)
+    }
+
+    /// Whether each reader's HTTP is known: the package has no host, or it
+    /// lists what its readers may send.
+    pub fn scoped_readers(&self) -> bool {
+        self.network.hosts.is_empty() || !self.readers.is_empty()
     }
 
     pub fn slot(&self, name: &str) -> Option<&SecretSlot> {

@@ -37,6 +37,44 @@ use crate::{Result, err};
 
 use crate::bindings::aomi::package::quotes::Quote;
 pub use crate::bindings::aomi::package::quotes::{PerpQuote, RangeState};
+/// What a venue says in its own terms, reported beside the positions a read
+/// returns: `Holding::report` and `Account::report`.
+pub mod venue {
+    use crate::{Result, err};
+
+    pub use crate::bindings::aomi::package::venue::{Account, Holding, Instrument, Side};
+
+    fn refused(accepted: bool, what: &str) -> Result<()> {
+        if accepted {
+            return Ok(());
+        }
+        Err(err("invalid_venue_fact", format!("{what} refused")))
+    }
+
+    impl Holding {
+        /// Reports one holding. Amounts are exact decimal strings, as the
+        /// venue gives them. On native builds nothing checks or keeps it.
+        pub fn report(self) -> Result<()> {
+            #[cfg(target_arch = "wasm32")]
+            let accepted = crate::bindings::aomi::package::venue::hold(&self);
+            #[cfg(not(target_arch = "wasm32"))]
+            let accepted = true;
+            refused(accepted, "holding")
+        }
+    }
+
+    impl Account {
+        /// Reports one account's equity, once per venue, account and currency.
+        /// On native builds nothing checks or keeps it.
+        pub fn report(self) -> Result<()> {
+            #[cfg(target_arch = "wasm32")]
+            let accepted = crate::bindings::aomi::package::venue::report(&self);
+            #[cfg(not(target_arch = "wasm32"))]
+            let accepted = true;
+            refused(accepted, "account")
+        }
+    }
+}
 pub use crate::bindings::aomi::package::types::{
     Item, Leg, LegRole, NftId, Position, PositionKind, TickRange,
 };

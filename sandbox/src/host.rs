@@ -7,7 +7,7 @@ use serde_json::Value;
 use sha2::Sha256;
 
 use crate::bindings::aomi::package::types::{ChainFamily, HostError};
-use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace, venue};
 use crate::sandbox::{Call, CallState};
 use crate::{
     Chain, Error, ErrorCode, ReadReply, SecretEncoding, SecretOwner, SimRequest, SimResult, View,
@@ -38,6 +38,89 @@ impl crate::bindings::aomi::package::quotes::Host for CallState {
         };
         slot.insert(value);
         true
+    }
+}
+
+const VENUE_FACTS: usize = 1024;
+
+/// A venue's own name for something: short, printable and trimmed.
+fn name(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 128 && text == text.trim() && !text.contains(char::is_control)
+}
+
+/// An exact decimal: digits, at most one point between digits, and a sign
+/// where one is allowed.
+fn decimal(text: &str, signed: bool) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let text = match text.strip_prefix('-') {
+        Some(rest) if signed => rest,
+        Some(_) => return false,
+        None => text,
+    };
+    text.len() <= 96
+        && match text.split_once('.') {
+            Some((whole, frac)) => digits(whole) && digits(frac),
+            None => digits(text),
+        }
+}
+
+impl venue::Host for CallState {
+    async fn hold(&mut self, value: venue::Holding) -> bool {
+        let Some(facts) = &mut self.venue else {
+            return false;
+        };
+        let i = &value.instrument;
+        let unsigned = [
+            &value.entry,
+            &value.mark,
+            &value.liquidation,
+            &value.leverage,
+            &value.margin,
+        ];
+        let sound = facts.len() < VENUE_FACTS
+            && [&i.venue, &i.symbol, &i.settlement, &value.account]
+                .into_iter()
+                .all(|text| name(text))
+            && decimal(&value.size, false)
+            && (unsigned.into_iter().flatten()).all(|text| decimal(text, false))
+            && value.unrealized_pnl.iter().all(|text| decimal(text, true));
+        if sound {
+            facts.holdings.push(value);
+        }
+        sound
+    }
+
+    async fn report(&mut self, value: venue::Account) -> bool {
+        let Some(facts) = &mut self.venue else {
+            return false;
+        };
+        let sound = facts.len() < VENUE_FACTS
+            && [&value.venue, &value.account, &value.currency]
+                .into_iter()
+                .all(|text| name(text))
+            && decimal(&value.equity, true)
+            && value.available.iter().all(|text| decimal(text, true))
+            && value.margin_used.iter().all(|text| decimal(text, false))
+            && !(facts.accounts.iter()).any(|a| {
+                a.venue == value.venue && a.account == value.account && a.currency == value.currency
+            });
+        if sound {
+            facts.accounts.push(value);
+        }
+        sound
+    }
+}
+
+#[test]
+fn a_decimal_is_exact() {
+    for ok in ["0", "12.50", "0.000000000000000001", "0012"] {
+        assert!(decimal(ok, false), "{ok}");
+    }
+    assert!(decimal("-1.5", true));
+    for bad in [
+        "", "-1", "+1", "1e5", ".5", "5.", "1.2.3", "NaN", " 1", "1,000", "0x1",
+    ] {
+        assert!(!decimal(bad, false), "{bad}");
     }
 }
 

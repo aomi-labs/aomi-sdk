@@ -219,6 +219,22 @@
           },
           "type": "object"
         },
+        "imports": {
+          "default": [],
+          "description": "Packages whose modules these modules import: `publisher/package@range`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modules": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "TypeScript modules other code imports as `publisher/package/name`:\nname to `.ts` path. Modules here import each other as `./name`.",
+          "type": "object"
+        },
         "package": {
           "$ref": "#/definitions/Package"
         },
@@ -268,6 +284,35 @@
         "package"
       ],
       "type": "object"
+    },
+    "AsOf": {
+      "description": "A JSON pointer to a Unix time in milliseconds or seconds.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ms": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "s": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "s"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Audience": {
       "oneOf": [
@@ -530,6 +575,32 @@
       ],
       "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, or a list of\nthese, any one of which will do."
     },
+    "FieldRule": {
+      "enum": [
+        "account",
+        "any"
+      ],
+      "type": "string"
+    },
+    "GrantField": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/FieldRule"
+        },
+        {
+          "items": true,
+          "type": "array"
+        }
+      ],
+      "description": "`account`: required, the account the host reads for. `any`: optional, any\nvalue. A list: required, one of these."
+    },
+    "GrantMethod": {
+      "enum": [
+        "GET",
+        "POST"
+      ],
+      "type": "string"
+    },
     "Host": {
       "anyOf": [
         {
@@ -539,6 +610,51 @@
           "$ref": "#/definitions/PacedHost"
         }
       ]
+    },
+    "HttpGrant": {
+      "additionalProperties": false,
+      "description": "One request a reader may send. Every query and body field of the request\nmust be named, once; a repeated field is refused.",
+      "properties": {
+        "as_of": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AsOf"
+            }
+          ],
+          "description": "Where the reply says when the venue computed it."
+        },
+        "body": {
+          "additionalProperties": {
+            "$ref": "#/definitions/GrantField"
+          },
+          "description": "Top-level fields of a POST's JSON body by name; at least one lists its\nallowed values, which names the operation.",
+          "type": "object"
+        },
+        "host": {
+          "description": "One of `permissions.http`.",
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/definitions/GrantMethod"
+        },
+        "path": {
+          "description": "The exact path. A segment may be `{account}`, the account the host\nreads for, or `{any}`, one identifier.",
+          "type": "string"
+        },
+        "query": {
+          "additionalProperties": {
+            "$ref": "#/definitions/GrantField"
+          },
+          "description": "Query fields by name.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "host",
+        "method",
+        "path"
+      ],
+      "type": "object"
     },
     "LimitsConfig": {
       "description": "`[limits]` as written; [`crate::Limits::new`] clamps it.",
@@ -807,6 +923,17 @@
             }
           ],
           "default": null
+        },
+        "readers": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/definitions/HttpGrant"
+            },
+            "type": "array"
+          },
+          "default": null,
+          "description": "The HTTP requests each position reader may send, by reader name. When\ngiven, list every reader that uses HTTP: one left out sends none. A\npackage with `http` needs it for an agent's own code to run its readers.",
+          "type": "object"
         },
         "secrets": {
           "default": [],

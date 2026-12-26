@@ -5,7 +5,7 @@
 
 The guest SDK for Aomi packages, the rules and runtime that judge them, and
 the `aomi-openapi` CLI. A package is a
-`wasm32-wasip2` component that implements the `aomi:package@2.1.0` world; the
+`wasm32-wasip2` component that implements the `aomi:package@2.2.0` world; the
 Aomi runtime loads it, calls its tools and enforces the capabilities its
 `aomi.yaml` declares. Start with [`sdk/README.md`](./sdk/README.md).
 

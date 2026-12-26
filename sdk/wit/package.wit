@@ -1,7 +1,7 @@
 // aomi:package — the frozen contract between a sandboxed package and the Aomi backend.
 // Contract version 2. Design: CONTRACT.md in this folder. Every host check named below
 // fails the call with one named error line (CONTRACT.md §9) unless it says otherwise.
-package aomi:%package@2.1.0;
+package aomi:%package@2.2.0;
 
 interface types {
   /// A JSON document as UTF-8 text. The host parses it and refuses invalid JSON.
@@ -515,6 +515,49 @@ interface quotes {
   set: func(contract: string, id: string, value: quote) -> bool;
 }
 
+/// What a trading venue says about the wallet's account there, in the venue's
+/// own terms: its symbols and account currency, not contracts or tokens.
+/// Only during reader.read, and only from a call that succeeds. Every amount
+/// is an exact decimal string ("-12.50"), as the venue reports it.
+interface venue {
+  record instrument {
+    /// The venue ("hyperliquid").
+    venue: string,
+    /// Its own symbol ("BTC", "ETH-PERP").
+    symbol: string,
+    /// What profit and loss settle in ("USDC").
+    settlement: string,
+  }
+  enum side { long, short }
+  record holding {
+    instrument: instrument,
+    /// The venue's id of the account that holds it, as in `account`.
+    account: string,
+    side: side,
+    /// In the instrument's own units, not negative.
+    size: string,
+    entry: option<string>,
+    mark: option<string>,
+    unrealized-pnl: option<string>,
+    liquidation: option<string>,
+    leverage: option<string>,
+    margin: option<string>,
+  }
+  record account {
+    venue: string,
+    /// The venue's id of the account.
+    account: string,
+    currency: string,
+    equity: string,
+    available: option<string>,
+    margin-used: option<string>,
+  }
+  /// At most 1024 facts a call. False when the fact is refused: an empty or
+  /// long name, an amount that is not a decimal, or a repeated account.
+  hold: func(value: holding) -> bool;
+  report: func(value: account) -> bool;
+}
+
 interface continuation {
   use types.{host-error};
 
@@ -590,6 +633,7 @@ world %package {
   import simulation;
   import log;
   import quotes;
+  import venue;
   import continuation;
   import trace;
 
