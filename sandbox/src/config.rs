@@ -348,6 +348,7 @@ impl PackageConfig {
             .ok_or_else(|| Error::new(ErrorCode::SignNotDeclared, "undeclared service"))?;
         let mut service = self.clone();
         service.secrets.clear();
+        service.readers.clear();
         if portfolio {
             service
                 .network

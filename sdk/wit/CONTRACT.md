@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.2.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.2.0`, including 2.0 and 2.1 imports (§15).
+Current version: **`aomi:package@2.3.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.3.0`, including 2.0, 2.1 and 2.2 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.2.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.3.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -462,7 +462,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.2.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.3.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -491,6 +491,9 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.3.0** (26 Dec 2026) combines the 2.2.0 `venue` / `permissions.readers` additions and the
+  optional `managed-wallet` / `@service` additions into one served minor (§2a, §6, §15). Existing
+  2.0, 2.1 and 2.2 imports remain served unchanged.
 - **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
 - **2.2.0** adds the optional managed-wallet import. A package with a declared
   wallet may ask for the public binding of the selected owner. The host checks
