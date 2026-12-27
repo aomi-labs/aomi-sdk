@@ -7,10 +7,10 @@ mod common;
 use std::sync::Arc;
 
 use aomi_sandbox::{
-    Chain, Error, ErrorCode, HostServices, Item, PackageConfig, PackageModule, ReadContext,
-    ReadError, ReadOutput, ReadReply, Sandbox, SecretOwner, Side, SimRequest, SimResult, View,
+    Chain, Error, ErrorCode, Item, PackageConfig, PackageModule, ReadContext, ReadError,
+    ReadOutput, Sandbox, Side,
 };
-use common::{Seen, mock, reply};
+use common::{Secrets, Seen, mock, reply};
 use serde_json::{Value, json};
 
 const VENUE: &[u8] = include_bytes!("fixtures/venue_reader.wasm");
@@ -28,24 +28,6 @@ const GRANTS: &str = "
 ";
 const STATE: &str = r#"{"time": 1766000000123, "equity": "-12.500000000000000001", "available": "0",
     "positions": [{"symbol": "BTC", "size": "-0.015", "entry": "98000.5", "pnl": "-3.25"}]}"#;
-
-struct Nothing;
-
-#[async_trait::async_trait]
-impl HostServices for Nothing {
-    async fn secret(&self, _: &str, _: &str, _: SecretOwner, _: Option<&str>) -> Option<String> {
-        None
-    }
-    async fn evm_read(&self, _: u64, _: &View, _: &str, _: &Value) -> Result<ReadReply, Error> {
-        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
-    }
-    async fn svm_read(&self, _: &str, _: &str, _: &Value) -> Result<ReadReply, Error> {
-        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
-    }
-    async fn simulate(&self, _: &SimRequest) -> Result<SimResult, Error> {
-        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
-    }
-}
 
 struct Venue {
     sandbox: Sandbox,
@@ -90,7 +72,7 @@ impl Venue {
                 items,
                 WALLET,
                 Self::at(),
-                Arc::new(Nothing),
+                Arc::new(Secrets(None)),
             )
             .await
     }
@@ -118,7 +100,7 @@ async fn a_granted_read_returns_typed_facts_and_its_reply() {
             "accounts",
             WALLET,
             Venue::at(),
-            Arc::new(Nothing),
+            Arc::new(Secrets(None)),
         )
         .await
         .result
@@ -189,7 +171,7 @@ async fn a_request_outside_the_grants_is_never_sent() {
             "accounts",
             "0x1",
             Venue::at(),
-            Arc::new(Nothing),
+            Arc::new(Secrets(None)),
         )
         .await;
     assert_eq!(code(&confirmed), ErrorCode::HttpNotGranted);

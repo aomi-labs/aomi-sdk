@@ -1,9 +1,13 @@
-//! The local plain-HTTP upstream the integration tests share.
+//! The local plain-HTTP upstream and host services the integration tests share.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use aomi_sandbox::{
+    Error, ErrorCode, HostServices, ReadReply, SecretOwner, SimRequest, SimResult, View,
+};
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// What the mock saw: path and lower-case headers per request.
@@ -69,4 +73,27 @@ pub fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
     .into_bytes();
     reply.extend_from_slice(body);
     reply
+}
+
+/// Host services that hold one secret, or none, and serve no chain reads.
+#[allow(dead_code)]
+pub struct Secrets(pub Option<&'static str>);
+
+#[async_trait::async_trait]
+impl HostServices for Secrets {
+    async fn secret(&self, _: &str, _: &str, _: SecretOwner, _: Option<&str>) -> Option<String> {
+        self.0.map(str::to_owned)
+    }
+
+    async fn evm_read(&self, _: u64, _: &View, _: &str, _: &Value) -> Result<ReadReply, Error> {
+        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
+    }
+
+    async fn svm_read(&self, _: &str, _: &str, _: &Value) -> Result<ReadReply, Error> {
+        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
+    }
+
+    async fn simulate(&self, _: &SimRequest) -> Result<SimResult, Error> {
+        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
+    }
 }

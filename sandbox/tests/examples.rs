@@ -5,10 +5,9 @@ mod common;
 use std::sync::Arc;
 
 use aomi_sandbox::{
-    CallContext, CallOutput, Chain, Error, ErrorCode, HostServices, Outcome, PackageConfig,
-    PackageModule, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult, View,
+    CallContext, CallOutput, Chain, Outcome, PackageConfig, PackageModule, Sandbox,
 };
-use common::{Seen, mock, reply};
+use common::{Secrets, Seen, mock, reply};
 use serde_json::{Value, json};
 
 const HELLO_READER: &[u8] = include_bytes!("fixtures/hello_reader.wasm");
@@ -20,27 +19,6 @@ const LLAMA_REPLY: &str = r#"{"coins":{"coingecko:ethereum":{"decimals":18,"symb
 const JUPITER_REPLY: &str =
     r#"{"So11111111111111111111111111111111111111112":{"usdPrice":150.25}}"#;
 const MINT: &str = "So11111111111111111111111111111111111111112";
-
-struct Secrets(Option<&'static str>);
-
-#[async_trait::async_trait]
-impl HostServices for Secrets {
-    async fn secret(&self, _: &str, _: &str, _: SecretOwner, _: Option<&str>) -> Option<String> {
-        self.0.map(str::to_owned)
-    }
-
-    async fn evm_read(&self, _: u64, _: &View, _: &str, _: &Value) -> Result<ReadReply, Error> {
-        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
-    }
-
-    async fn svm_read(&self, _: &str, _: &str, _: &Value) -> Result<ReadReply, Error> {
-        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
-    }
-
-    async fn simulate(&self, _: &SimRequest) -> Result<SimResult, Error> {
-        Err(Error::new(ErrorCode::ChainReadFailed, "unused"))
-    }
-}
 
 /// A sandbox whose `host` reaches a mock answering `body`, and the package loaded.
 async fn load(
