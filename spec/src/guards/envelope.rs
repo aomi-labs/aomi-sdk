@@ -241,7 +241,8 @@ impl Envelope {
     /// signature kind is approved; each slot has an approved slot of the same
     /// name, owner and use whose hosts cover its own; each signature's domains
     /// and primary types are within an approved one of its kind; the guards
-    /// file, the `[contracts]` boundary and the derived hash are the same, and
+    /// file, the `[contracts]` boundary, the derived hash and any wallet with
+    /// its service release (whose digest covers the policy) are the same, and
     /// each reader's requests are approved ones.
     pub fn within(&self, approved: &Self) -> bool {
         let subset = |ours: &[String], theirs: &[String]| ours.iter().all(|x| theirs.contains(x));
@@ -265,18 +266,10 @@ impl Envelope {
         let readers = self.readers.iter().all(|(name, grants)| {
             (approved.readers.get(name)).is_some_and(|a| grants.iter().all(|g| a.contains(g)))
         });
-        let wallet = self.wallet.as_ref().is_none_or(|policy| {
-            approved.wallet.as_ref().is_some_and(|prior| {
-                self.service_release.is_some()
-                    && self.service_release == approved.service_release
-                    && policy.agent == prior.agent
-                    && policy.default == prior.default
-                    && policy.make_on == prior.make_on
-                    && policy.hosts.iter().all(|host| prior.hosts.contains(host))
-                    && (!policy.portfolio || prior.portfolio)
-                    && (policy.ask_only || !prior.ask_only)
-            })
-        });
+        let wallet = self.wallet.is_none()
+            || (self.service_release.is_some()
+                && self.service_release == approved.service_release
+                && self.wallet == approved.wallet);
         subset(&self.hosts, &approved.hosts)
             && readers
             && (approved.readers.is_empty() || !self.readers.is_empty())
@@ -454,10 +447,13 @@ mod tests {
         assert!(verified(&with(true, "one", &["/a"]), &approved));
         // Reads alone need no wallet approval, whatever the release.
         assert!(verified(&with(false, "", &["/a"]), &approved));
+        let mut hosts = with(true, "one", &["/a", "/b"]);
+        (hosts.wallet.as_mut().unwrap().hosts).push("quotes.example".into());
         for wider in [
             with(true, "one", &["/a", "/c"]),
             with(true, "one", &[]),
             with(true, "two", &["/a", "/b"]),
+            hosts,
         ] {
             assert!(!verified(&wider, &approved));
         }
@@ -468,37 +464,5 @@ mod tests {
         for key in ["wallet", "service_release", "readers"] {
             assert!(plain.get(key).is_none(), "{key}");
         }
-    }
-
-    #[test]
-    fn managed_approval_cannot_move_to_another_component() {
-        let mut a = Envelope::new([], [], [], [], None, None);
-        a.wallet = Some(aomi_sandbox::WalletPolicy {
-            agent: true,
-            default: aomi_sandbox::InitialWalletMode::Ask,
-            ask_only: false,
-            make_on: vec!["enable".into()],
-            hosts: vec!["service.example".into()],
-            portfolio: false,
-            note: "Enable access".into(),
-        });
-        a.service_release = Some("one".into());
-        let hash = format!("sha256:{}", a.hash());
-        let mut b = a.clone();
-        b.wallet
-            .as_mut()
-            .unwrap()
-            .hosts
-            .push("quotes.example".into());
-        assert!(!Envelope::verified(
-            (&format!("sha256:{}", b.hash()), &b.json()),
-            (Some(&hash), Some(&a.json()))
-        ));
-        let mut b = a.clone();
-        b.service_release = Some("two".into());
-        assert!(!Envelope::verified(
-            (&format!("sha256:{}", b.hash()), &b.json()),
-            (Some(&hash), Some(&a.json()))
-        ));
     }
 }
