@@ -10,6 +10,11 @@ requests for readers. Keys always start in Ask. Packages can name Arbitrum
 Sepolia as `arbitrum-sepolia`. Existing 2.0, 2.1 and 2.2 guests remain
 supported. SDK and sandbox 8.3.0, macros 8.2.0.
 
+- `aomi_actions::Refusal` types a service's refusal by the code of its error
+  reply: `service_rejected` for a complete answer that breaks a rule, anything
+  else unavailable. A native `testing::ChainHost` can answer a managed
+  service's requests (`service_request`).
+
 - The sandbox refuses the managed wallet in every reader call and in
   `describe`, and its request import outside the `@service` handler, whatever
   the host implements.

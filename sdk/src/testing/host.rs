@@ -97,7 +97,8 @@ pub(crate) fn evm_read(
 }
 
 /// A native chain for running readers and tools outside the sandbox (a
-/// backend's own tests, a harness): answers `evm-read`.
+/// backend's own tests, a harness): answers `evm-read`, and a managed
+/// service's `managed-wallet.request` when it implements that.
 /// Every other host import panics under it.
 pub trait ChainHost {
     fn evm_read(
@@ -107,6 +108,9 @@ pub trait ChainHost {
         method: &str,
         params: &str,
     ) -> Result<ReadReply, HostError>;
+    fn service_request(&self, _command: &str) -> Result<String, HostError> {
+        panic!("service request under a ChainHost")
+    }
 }
 
 struct Chain(Rc<dyn ChainHost>);
@@ -151,8 +155,8 @@ impl Host for Chain {
     ) -> Result<Option<crate::Binding>, HostError> {
         panic!("managed wallet under a ChainHost")
     }
-    fn service_request(&self, _: &str) -> Result<String, HostError> {
-        panic!("service request under a ChainHost")
+    fn service_request(&self, command: &str) -> Result<String, HostError> {
+        self.0.service_request(command)
     }
     fn signed_transaction(&self) -> Result<Option<String>, HostError> {
         Ok(None)

@@ -207,6 +207,39 @@ pub struct Effect {
     pub estimated: bool,
 }
 
+/// Why a service refused an operation, sent as the code of its error reply.
+/// Only a complete answer that breaks a rule is `Rejected`. A timeout, a
+/// custody failure, an unreadable reply and any other code are `Unavailable`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Rejected,
+    Unavailable,
+}
+
+impl Refusal {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Rejected => "service_rejected",
+            Self::Unavailable => "service_unavailable",
+        }
+    }
+    pub fn of(code: &str) -> Self {
+        if code == Self::Rejected.code() {
+            Self::Rejected
+        } else {
+            Self::Unavailable
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Receipt {
     pub update: Option<Update>,
@@ -278,4 +311,19 @@ pub enum Format {
 pub struct Grant {
     pub commit: String,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Refusal;
+
+    #[test]
+    fn only_the_rejected_code_is_a_rejection() {
+        for refusal in [Refusal::Rejected, Refusal::Unavailable] {
+            assert_eq!(Refusal::of(refusal.code()), refusal);
+        }
+        for code in ["service_refused", "package_timeout", "", "Service_Rejected"] {
+            assert_eq!(Refusal::of(code), Refusal::Unavailable);
+        }
+    }
 }
