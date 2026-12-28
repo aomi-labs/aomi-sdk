@@ -359,7 +359,7 @@
         },
         "guard": {
           "default": null,
-          "description": "A Rust guard of this package, by its `NAME`, for what the rules\ncannot say.",
+          "description": "A Rust guard of this package, by its `NAME`, for what the rules\ncannot say. It judges every EVM call to the contract, listed or not.",
           "type": [
             "string",
             "null"

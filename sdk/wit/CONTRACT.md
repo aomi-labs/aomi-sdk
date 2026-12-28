@@ -148,11 +148,15 @@ signing wallet, the person's other wallets, the host's time, and the `quote`: th
 HTTP request the transaction rests on (`prepared-tx.evidence`), with the unsigned Solana
 transactions for this wallet found in it.
 
+It runs on every EVM call to the contract, also of a function `functions` does not list. Such a
+function counts as checked only where the guard sets `says`; without it the call waits for the
+person. On Solana it runs only when the transaction has an instruction the contract lists.
+
 `report` holds `findings` (`block`: an agent does not make this call on its own; `warn`: it is
 told), `gaps` (what the guard could not make sure of: the call counts as partly covered),
-`says` (a few words for the person on what it made sure of) and `known` (Solana: the positions
-of other instructions whose recipient it knows). An error, or a guard that cannot run, means the
-call waits for the person.
+`says` (a few words for the person on what it made sure of; set it only when the whole call is
+right) and `known` (Solana: the positions of other instructions whose recipient it knows). An
+error, or a guard that cannot run, means the call waits for the person.
 
 **A guard is a pure function of `call`.** It runs on its own engine, apart from tools, with every
 import cut: HTTP, chain reads, secrets and clocks trap, the environment is empty and the hash

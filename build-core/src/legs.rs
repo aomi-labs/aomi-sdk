@@ -12,7 +12,7 @@
 //!   that does not decode canonically, a signer that is not the wallet);
 //! - `host`: nothing here decides it; the notes say what does, when.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use alloy_dyn_abi::{DynSolValue, JsonAbiExt, Specifier};
@@ -133,8 +133,9 @@ impl Legs<'_> {
     }
 
     /// What the package's own guard `name` says of `operation`, staged by
-    /// `tx`. A guard that cannot judge it here is the host's to run.
-    fn judge(&self, leg: &mut Leg, name: &str, operation: Operation, tx: &Value) {
+    /// `tx`, and whether it says what it made sure of. A guard that cannot
+    /// judge it here is the host's to run.
+    fn judge(&self, leg: &mut Leg, name: &str, operation: Operation, tx: &Value) -> bool {
         let wallet = match &operation {
             Operation::Evm(_) => self.evm_wallet,
             Operation::Svm(_) => self.svm_wallet,
@@ -142,7 +143,7 @@ impl Legs<'_> {
         let (Some(judges), Some(wallet)) = (self.judges, wallet) else {
             leg.host
                 .push(format!("guard {name} needs the wallet: the case has none"));
-            return;
+            return false;
         };
         let quote = (tx["evidence"].as_u64())
             .and_then(|seq| self.records.iter().find(|r| u64::from(r.seq) == seq))
@@ -173,10 +174,13 @@ impl Legs<'_> {
                     }
                 }
                 leg.host.extend(report.gaps);
+                report.says.is_some()
             }
-            Err(e) => leg
-                .host
-                .push(format!("guard {name} did not judge it here: {}", e.message)),
+            Err(e) => {
+                leg.host
+                    .push(format!("guard {name} did not judge it here: {}", e.message));
+                false
+            }
         }
     }
 
@@ -204,28 +208,33 @@ impl Legs<'_> {
         if selector == APPROVE {
             return spender(guards, chain_id, to, &data, value);
         }
-        let found = guards.writes.iter().find(|row| {
-            row.chain_id == chain_id
-                && row.target.eq_ignore_ascii_case(to)
-                && hex::decode(&row.selector).is_ok_and(|s| s == selector)
-        });
-        if let Some(row) = found {
-            let mut leg = self.write(row, &data, value);
-            if let (Some(guard), Some(value)) = (&row.verify, value) {
-                let call = EvmCall {
-                    chain_id,
-                    to: to.to_owned(),
-                    value: value.to_string(),
-                    data,
-                };
-                self.judge(&mut leg, guard, Operation::Evm(call), tx);
+        let rows = (guards.writes.iter())
+            .filter(|row| row.chain_id == chain_id && row.target.eq_ignore_ascii_case(to));
+        let row = (rows.clone())
+            .find(|row| hex::decode(&row.selector).is_ok_and(|listed| listed == selector));
+        let mut leg = row.map_or_else(Leg::default, |row| self.write(row, &data, value));
+        // A guard judges every call to its contract. A function no row lists
+        // is known only where a guard says what it made sure of.
+        let mut known = row.is_some();
+        if let Some(value) = value {
+            let call = EvmCall {
+                chain_id,
+                to: to.to_owned(),
+                value: value.to_string(),
+                data: data.clone(),
+            };
+            let names: BTreeSet<&str> = rows.filter_map(|row| row.verify.as_deref()).collect();
+            for name in names {
+                known |= self.judge(&mut leg, name, Operation::Evm(call.clone()), tx);
             }
-            return leg;
         }
-        Leg::host(format!(
-            "no [contracts] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows decide when staged",
-            hex::encode(selector)
-        ))
+        if !known {
+            leg.host.push(format!(
+                "no [contracts] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows decide when staged",
+                hex::encode(selector)
+            ));
+        }
+        leg
     }
 
     /// A package write's own checks (the host's `check_rows` and
@@ -661,7 +670,7 @@ mod tests {
         let mut guards = guards();
         guards.writes[0].verify = Some("recipient".into());
         guards.writes[0].checks = Some(Vec::new());
-        let result = |to: &str, evidence: Value| {
+        let result = |guards: &PackageGuards, to: &str, evidence: Value| {
             let data = json!({ "signature": "swap(address,uint256)", "args": [to, "5"] });
             let mut tx = evm(ROUTER, data, "0");
             tx["txs"][0]["evidence"] = evidence;
@@ -677,7 +686,7 @@ mod tests {
                 venue_time_ms: None,
             }];
             Legs {
-                guards: Some(&guards),
+                guards: Some(guards),
                 judges: Some(&judges),
                 records: &records,
                 evm_wallet: Some(WALLET),
@@ -688,9 +697,17 @@ mod tests {
             .remove(0)["result"]
                 .clone()
         };
-        assert_eq!(result(WALLET, json!(3)), "pass");
-        assert_eq!(result(WALLET, Value::Null), "host");
-        assert_eq!(result(TOKEN, json!(3)), "fail");
+        assert_eq!(result(&guards, WALLET, json!(3)), "pass");
+        assert_eq!(result(&guards, WALLET, Value::Null), "host");
+        assert_eq!(result(&guards, TOKEN, json!(3)), "fail");
+
+        // The guard answers for a function the contract does not list, where
+        // it says what it made sure of.
+        guards.writes[0].selector = "00000000".into();
+        assert_eq!(result(&guards, WALLET, json!(3)), "pass");
+        assert_eq!(result(&guards, TOKEN, json!(3)), "fail");
+        guards.writes[0].verify = Some("order".into());
+        assert_eq!(result(&guards, WALLET, json!(3)), "host");
     }
 
     #[test]

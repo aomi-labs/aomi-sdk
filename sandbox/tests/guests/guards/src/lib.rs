@@ -31,6 +31,25 @@ impl Guard for Recipient {
     }
 }
 
+/// Knows each Solana instruction the quote proposed, whoever it pays.
+pub struct Quoted;
+
+impl Guard for Quoted {
+    const NAME: &'static str = "quoted";
+
+    fn check(call: &Call, report: &mut Report) -> Result<()> {
+        let quoted = call.quote.iter().flat_map(|quote| &quote.transactions);
+        let quoted: Vec<_> = quoted.flatten().map(|ix| (&ix.program, &ix.data)).collect();
+        for (at, ix) in call.svm()?.instructions.iter().enumerate() {
+            match quoted.contains(&(&ix.program, &ix.data)) {
+                true => report.known.push(at as u32),
+                false => report.gap(format!("Instruction {at} is not in the quote")),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads a clock.
 pub struct Clock;
 
@@ -106,4 +125,4 @@ impl Guard for Lost {
     }
 }
 
-aomi_sdk::package!(Recipient, Clock, Spin, Grow, Order, Chatty, Lost);
+aomi_sdk::package!(Recipient, Quoted, Clock, Spin, Grow, Order, Chatty, Lost);

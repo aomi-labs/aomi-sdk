@@ -237,7 +237,7 @@ pub struct Calls {
     #[serde(default)]
     pub payable: Vec<String>,
     /// A Rust guard of this package, by its `NAME`, for what the rules
-    /// cannot say.
+    /// cannot say. It judges every EVM call to the contract, listed or not.
     #[serde(default)]
     pub guard: Option<String>,
     /// Function → the few words a person sees for it (`"Supply {asset}"`).

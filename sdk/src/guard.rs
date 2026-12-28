@@ -8,6 +8,10 @@
 //! of [`Call`]: no HTTP, chain reads, secrets or clock. What it needs from a
 //! venue is the reply the package's own tool got ([`Quote`]).
 //!
+//! On EVM it runs on every call to the contract, also of a function that
+//! `aomi.yaml` does not list. Such a function counts as checked only where
+//! the guard [`says`](Report::says) what it made sure of.
+//!
 //! ```rust,ignore
 //! pub struct Router;
 //! impl Guard for Router {
@@ -151,7 +155,9 @@ impl Report {
         self.gaps.push(message.into());
     }
 
-    /// What it made sure of, in a few words for the person.
+    /// What it made sure of, in a few words for the person. Only for a call
+    /// that is right as a whole: it makes a function the contract does not
+    /// list count as checked.
     pub fn says(&mut self, words: impl Into<String>) {
         self.says = Some(words.into());
     }
