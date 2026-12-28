@@ -720,6 +720,24 @@
       ],
       "type": "string"
     },
+    "OwnerDeposit": {
+      "additionalProperties": false,
+      "properties": {
+        "chain": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "chain"
+      ],
+      "type": "object"
+    },
     "PacedHost": {
       "additionalProperties": false,
       "properties": {
@@ -1470,6 +1488,17 @@
         },
         "default": {
           "$ref": "#/definitions/InitialWalletMode"
+        },
+        "deposit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OwnerDeposit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool whose batch the owner's own browser wallet signs in chat to\nfund the account, and its chain. Only a verified release gets it."
         },
         "hosts": {
           "description": "Exact subset of HTTP hosts available to the isolated service\nhandler. No service transport is available when omitted.",

@@ -425,6 +425,7 @@ mod tests {
                     hosts: vec![],
                     portfolio: false,
                     note: "Enable access".into(),
+                    deposit: None,
                 });
                 envelope.service_release = Some(release.into());
             }

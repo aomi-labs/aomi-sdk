@@ -82,6 +82,17 @@ pub struct WalletPolicy {
     pub hosts: Vec<String>,
     pub make_on: Vec<String>,
     pub note: String,
+    /// The tool whose batch the owner's own browser wallet signs in chat to
+    /// fund the account, and its chain. Only a verified release gets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deposit: Option<OwnerDeposit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDeposit {
+    pub tool: String,
+    pub chain: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -639,6 +650,7 @@ timeout_s = 45
             hosts: vec![],
             make_on: vec!["connect".into()],
             note: "Authorize a service account".into(),
+            deposit: None,
         });
         config.network.hosts.push("quotes.example".into());
         let empty = config.for_service(true).unwrap();
