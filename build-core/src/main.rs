@@ -28,7 +28,7 @@ use std::process::ExitCode;
 
 use aomi_sandbox::Sandbox;
 use aomi_spec::{
-    BuiltBy, Bundle, EvaluatorIds, PackageManifest, Release, ReleaseRejection, RootManifest,
+    BuiltBy, Bundle, LocalCatalogue, PackageManifest, Release, ReleaseRejection, RootManifest,
 };
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -204,9 +204,9 @@ impl Command {
                 registry,
             } => {
                 let bundle = if path.is_dir() {
-                    Bundle::pack(&path, wasm.as_deref(), &EvaluatorIds, &built_by())?
+                    Bundle::pack(&path, wasm.as_deref(), &LocalCatalogue, &built_by())?
                 } else {
-                    Bundle::from_tar(&read(&path)?, &EvaluatorIds)?
+                    Bundle::from_tar(&read(&path)?, &LocalCatalogue)?
                 };
                 let mut inputs = bundle
                     .manifest()
@@ -284,7 +284,7 @@ impl Command {
             Self::Tool(ToolCommand::Add { name, package }) => scaffold::tool_add(&package, &name),
             Self::Gen { package } => generate::run(&package),
             Self::Pack { folder, wasm, out } => {
-                let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
+                let bundle = Bundle::pack(&folder, wasm.as_deref(), &LocalCatalogue, &built_by())?;
                 std::fs::write(&out, bundle.bytes()).map_err(|e| Refusal::io(&out, e))?;
                 Ok(pipeline::packed(&bundle, &out))
             }
@@ -333,7 +333,7 @@ pub(crate) fn is_root(text: &str) -> bool {
 /// no `package.wasm` packs as if text-only, which checks every member but
 /// the component.
 fn pack_unbuilt(folder: &Path) -> Result<Bundle, ReleaseRejection> {
-    Bundle::pack(folder, None, &EvaluatorIds, &built_by())
+    Bundle::pack(folder, None, &LocalCatalogue, &built_by())
 }
 
 /// This binary, as the provenance of what it packs names it: its version
@@ -389,7 +389,7 @@ fn prepare(folder: &Path, json: &[u8]) -> Result<(), Refusal> {
 }
 
 fn token_registry(path: &Path) -> Result<aomi_spec::TokenRegistry, Refusal> {
-    let bundle = Bundle::from_tar(&read(path)?, &EvaluatorIds)?;
+    let bundle = Bundle::from_tar(&read(path)?, &LocalCatalogue)?;
     let invalid = || Refusal::new("manifest_invalid", "expected a nonempty tokens package");
     if bundle.manifest().config.package.name != "tokens" {
         return Err(invalid());

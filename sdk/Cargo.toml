@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Guest SDK for Aomi packages (aomi:package@2.2.0 WebAssembly components)"
+description = "Guest SDK for Aomi packages (aomi:package@2.3.0 WebAssembly components)"
 
 [features]
 default = []

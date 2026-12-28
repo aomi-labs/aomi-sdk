@@ -4446,6 +4446,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox-guards-guest"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+]
+
+[[package]]
 name = "sandbox-svm-reader-guest"
 version = "0.1.0"
 dependencies = [

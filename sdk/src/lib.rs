@@ -1,7 +1,7 @@
 //! # aomi-sdk
 //!
 //! The guest SDK for Aomi packages. A package is a WebAssembly component for
-//! the `aomi:package@2.2.0` world (contract version 2), built for
+//! the `aomi:package@2.3.0` world (contract version 2), built for
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
@@ -39,6 +39,7 @@ mod ctx;
 mod export;
 #[cfg(feature = "fixture")]
 pub mod fixture;
+pub mod guard;
 pub mod http;
 mod outcome;
 pub mod portfolio;
@@ -50,12 +51,12 @@ pub mod testing;
 mod tool;
 pub mod trace;
 
-/// The WIT bindings of `wit/` (aomi:package 2.2.0).
+/// The WIT bindings of `wit/` (aomi:package 2.3.0).
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
         path: "wit",
-        world: "%package",
+        world: "guarded-package",
         generate_all,
         pub_export_macro: true,
         default_bindings_module: "aomi_sdk::bindings",
@@ -173,10 +174,11 @@ pub mod __private {
     };
 }
 
-/// Exports the package: one flat list of its tools ([`Tool`]) and position
-/// readers ([`portfolio::Portfolio`]), told apart by the trait each
-/// implements. `describe` reports them; `call-tool`, `confirm`, `discover`
-/// and `read` dispatch by short name. It also brings in the contract types of
+/// Exports the package: one flat list of its tools ([`Tool`]), position
+/// readers ([`portfolio::Portfolio`]) and guards ([`guard::Guard`]), told
+/// apart by the trait each implements. `describe` reports the tools and
+/// readers, the guard interface its own names; every call dispatches by
+/// short name. It also brings in the contract types of
 /// `generated/descriptor.json` when the crate has one (what `contracts!()`
 /// does). Use it once per package crate. With an empty list (a text-only
 /// package) `describe` lists nothing and every call is unknown.
@@ -279,6 +281,31 @@ macro_rules! package {
                     )*
                     Err($crate::err("unknown_reader", format!("no reader named `{reader}`")))
                 })
+            }
+        }
+
+        impl $crate::bindings::exports::aomi::package::guard::Guest for AomiPackage {
+            fn names() -> Vec<String> {
+                let mut names = ::std::vec::Vec::new();
+                $(
+                    names.extend(
+                        <$item as $crate::__private::Export<_>>::guard().map(String::from),
+                    );
+                )*
+                names
+            }
+
+            fn check(
+                guard: String,
+                call: $crate::guard::Call,
+            ) -> $crate::Result<$crate::guard::Report> {
+                let _ = &call;
+                $(
+                    if let Some(r) = <$item as $crate::__private::Export<_>>::check(&guard, &call) {
+                        return r;
+                    }
+                )*
+                Err($crate::err("unknown_guard", format!("no guard named `{guard}`")))
             }
         }
 

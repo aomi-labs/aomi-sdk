@@ -236,7 +236,8 @@ pub struct Calls {
     /// Functions that take native value.
     #[serde(default)]
     pub payable: Vec<String>,
-    /// A built-in guard id.
+    /// A Rust guard of this package, by its `NAME`, for what the rules
+    /// cannot say.
     #[serde(default)]
     pub guard: Option<String>,
     /// Function → the few words a person sees for it (`"Supply {asset}"`).
@@ -599,12 +600,10 @@ fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras
     }
 
     for (label, calls) in &file.calls {
-        let at = |e: String| format!("calls.{label}.{e}");
         let entry = contracts
             .get_mut(label)
             .and_then(Value::as_object_mut)
             .ok_or_else(|| format!("calls.{label}: {label} is not a contracts label"))?;
-        let family = family_of(entry, &file.contracts[label]);
         let names: Vec<&String> = calls.functions.keys().collect();
         entry.insert("write".into(), json!(names));
         let checks: Map<String, Value> = (calls.functions.iter())
@@ -638,12 +637,7 @@ fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras
             );
         }
         if let Some(guard) = &calls.guard {
-            if guard.contains('/') {
-                return Err(at(format!(
-                    "guard: write the builtin id alone, not {guard}"
-                )));
-            }
-            entry.insert("verify".into(), json!(format!("builtin/{family}/{guard}")));
+            entry.insert("verify".into(), json!(guard));
         }
     }
 
@@ -811,22 +805,6 @@ impl From<&TokenDefinition> for TokenJson {
             tags: d.tags.clone(),
             alias: d.alias.clone(),
         }
-    }
-}
-
-/// `evm` or `svm` for a contract's calls: its first address's chain, else
-/// its interface key.
-fn family_of(entry: &Map<String, Value>, c: &ContractYaml) -> &'static str {
-    if let Some(chain) = (entry.get("address"))
-        .and_then(Value::as_object)
-        .and_then(|a| a.keys().next())
-        && let Some((_, family, _)) = crate::vocabulary::CHAINS.iter().find(|(n, ..)| n == chain)
-    {
-        return crate::vocabulary::word(*family);
-    }
-    match c.idl.is_some() || c.claim.as_ref().is_some_and(|c| c.account.is_some()) {
-        true => "svm",
-        false => "evm",
     }
 }
 

@@ -39,6 +39,14 @@ cargo build -p sandbox-venue-reader-guest --target wasm32-wasip2 --release
 # copy target/wasm32-wasip2/release/sandbox_venue_reader_guest.wasm to sandbox/tests/fixtures/venue_reader.wasm
 ```
 
+`guards/` (package `sandbox-guards-guest`) holds guards: one that checks a swap, and ones that try
+what a guard may not do.
+
+```sh
+cargo build -p sandbox-guards-guest --target wasm32-wasip2 --release
+# copy target/wasm32-wasip2/release/sandbox_guards_guest.wasm to sandbox/tests/fixtures/guards.wasm
+```
+
 `../fixtures/hello_reader.wasm` and `keyed_header.wasm` (with their `*.aomi.toml`) are the
 aomi-sdk examples `sdk/examples/hello-reader` and `keyed-header` as of the reader door with `discover` (contract 2.0).
 Rebuild: `cargo build -p <example> --target wasm32-wasip2 --release`, then copy `<example>.wasm` and the example's `aomi.toml`.

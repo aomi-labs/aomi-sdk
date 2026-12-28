@@ -1,11 +1,13 @@
-//! What `package!` lists: each entry is a [`Tool`] or a position reader
-//! ([`crate::portfolio::Portfolio`]), told apart by the trait it implements.
+//! What `package!` lists: each entry is a [`Tool`], a position reader
+//! ([`crate::portfolio::Portfolio`]) or a guard ([`crate::guard::Guard`]),
+//! told apart by the trait it implements.
 //!
-//! [`Export`] is implemented for every `Tool` with the marker [`IsTool`] and
-//! for every `Portfolio` with [`IsReader`]. `package!` names an entry as
-//! `<T as Export<_>>`, so the compiler picks the one impl whose bound `T`
-//! meets. A type that is both is ambiguous and does not compile; a type that
-//! is neither does not compile either:
+//! [`Export`] is implemented for every `Tool` with the marker [`IsTool`], for
+//! every `Portfolio` with [`IsReader`] and for every `Guard` with
+//! [`IsGuard`]. `package!` names an entry as `<T as Export<_>>`, so the
+//! compiler picks the one impl whose bound `T` meets. A type that is two of
+//! them is ambiguous and does not compile; a type that is none does not
+//! compile either:
 //!
 //! ```compile_fail
 //! // error[E0277]: the trait bound `Neither: Export<_>` is not satisfied
@@ -39,6 +41,7 @@
 use crate::bindings::aomi::package::types::{
     Item, Outcome as WitOutcome, Position, ReaderDef, ToolDef,
 };
+use crate::guard::{Call, Report};
 use crate::portfolio::ReadCtx;
 use crate::{Ctx, Result, Tool};
 
@@ -46,6 +49,8 @@ use crate::{Ctx, Result, Tool};
 pub struct IsTool;
 /// Marker for [`Export`] on a position reader.
 pub struct IsReader;
+/// Marker for [`Export`] on a guard.
+pub struct IsGuard;
 
 /// One entry of `package!`. Every entry point answers `None` when the call is
 /// not for this entry (another kind, or another name).
@@ -55,6 +60,14 @@ pub trait Export<Marker> {
     }
 
     fn reader() -> Option<ReaderDef> {
+        None
+    }
+
+    fn guard() -> Option<&'static str> {
+        None
+    }
+
+    fn check(_guard: &str, _call: &Call) -> Option<Result<Report>> {
         None
     }
 

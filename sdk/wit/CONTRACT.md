@@ -4,13 +4,14 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.2.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.2.0`, including 2.0 and 2.1 imports (§15).
+Current version: **`aomi:package@2.3.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.3.0`, including 2.0 to 2.2 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.2.0`. Exports: `describe()` (at publish and load only),
-   `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
+1. One world, `aomi:package@2.3.0`. Exports: `describe()` (at publish and load only),
+   `call-tool(name, args, ctx)`, the `reader` interface for position readers (§2a) and,
+   in `guarded-package`, the `guard` interface (§2b).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
    bag, no secret values.
@@ -130,6 +131,35 @@ one read whatever it carries; a revert fails only its own entry. A batch of one 
 `eth_call`. Inside a multicall `msg.sender` is Multicall3, so a view that depends on the caller
 is read alone. Measured on the spike's fixtures: every wallet read in at most 3 counted reads
 (an Ethereum Aave market alone is 71 unbatched).
+
+### 2b. Guards
+
+A guard is the package's own check of a call to its contracts, for what the rules in
+`aomi.yaml` cannot say. The world `guarded-package` is `package` plus the exported interface
+`guard`; `package!` always builds it. A component built before 2.3 has no guards and still
+loads. `calls.<label>.guard` names the guard of a contract, and packing and publishing refuse a
+name the component does not export.
+
+`guard.names() -> list<string>`: the guards, by the names `aomi.yaml` uses.
+
+`guard.check(guard, call) -> result<report, tool-error>`. `call` is all a guard sees: the EVM
+call or the whole Solana transaction (`at` marks the instructions that name the guard), the
+signing wallet, the person's other wallets, the host's time, and the `quote`: the reply of the
+HTTP request the transaction rests on (`prepared-tx.evidence`), with the unsigned Solana
+transactions for this wallet found in it.
+
+`report` holds `findings` (`block`: an agent does not make this call on its own; `warn`: it is
+told), `gaps` (what the guard could not make sure of: the call counts as partly covered),
+`says` (a few words for the person on what it made sure of) and `known` (Solana: the positions
+of other instructions whose recipient it knows). An error, or a guard that cannot run, means the
+call waits for the person.
+
+**A guard is a pure function of `call`.** It runs on its own engine, apart from tools, with every
+import cut: HTTP, chain reads, secrets and clocks trap, the environment is empty and the hash
+seed is fixed. It has 64 MiB of memory and about a tenth of a second of work (counted in
+instructions, so the same everywhere); a report has at most 64 findings, 64 gaps and 64 known
+positions, 300 characters a line and 80 for `says`. The host runs it when the transaction is
+prepared, so an agent can fix its mistake, and again right before signing.
 
 ## 3. Outcomes
 
@@ -417,8 +447,8 @@ impl Tool for Quote {
 aomi_sdk::package!(Quote);
 ```
 
-`aomi_sdk::package!` takes one flat list of tools and readers, told apart by the trait each
-implements (an entry that is both, or neither, does not compile); it also generates the
+`aomi_sdk::package!` takes one flat list of tools, readers and guards, told apart by the trait each
+implements (an entry that is two of them, or none, does not compile); it also generates the
 contract types of `generated/descriptor.json` (1.x's separate `contracts!()`), and marks the
 component with the SDK version, which packing records in `provenance.json`.
 
@@ -438,6 +468,23 @@ impl Portfolio for Vaults {
 }
 aomi_sdk::package!(Quote, Vaults);
 ```
+
+```rust
+use aomi_sdk::guard::{Call, Guard, Report};
+pub struct Router;                                   // `calls.router.guard: router`
+impl Guard for Router {
+    const NAME: &'static str = "router";
+    fn check(call: &Call, report: &mut Report) -> Result<()> {
+        let swap = call.evm()?.decode::<router::swapCall>()?;
+        report.wallet(call, swap.to, "The swap's recipient");
+        report.says("Paid to your wallet");
+        Ok(())
+    }
+}
+aomi_sdk::package!(Quote, Vaults, Router);
+```
+
+`GuardExt::report(&call)` runs one in a package's own tests.
 
 ## 11. Port check
 
@@ -462,7 +509,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.2.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.3.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -491,6 +538,7 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.3.0** (28 Dec 2026) adds the exported `guard` interface and the world `guarded-package` (§2b).
 - **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
 - **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`

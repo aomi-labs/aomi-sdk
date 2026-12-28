@@ -53,8 +53,8 @@ or chain state, when staged; `notes` say what). A failed case (or leg) adds
 `"error":{"code":"fixtures_failed","message":"1 of 3 cases failed: price"}` to the same object
 and exits 1; a case's `message` is the strict mismatch.
 
-Local checks use the public evaluator ids (`aomi_spec::guards::EvaluatorIds`): the checks that
-need Aomi's built-in guard rows run when the package is published.
+The package's own Rust guards run on each leg too: a block fails it, a gap leaves it to the host.
+Checks that need Aomi's built-in guard rows run when the package is published.
 
 ```sh
 AOMI_BUILD_CORE_REV=$(git rev-parse HEAD) cargo build -p aomi-build-core --release   # target/release/aomi-build-core

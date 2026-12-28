@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::contracts::{Contract, DESCRIPTOR, Descriptor};
+use crate::contracts::{Contract, DESCRIPTOR, Descriptor, RESERVED};
 use crate::guards::Catalogue;
 use crate::icon::check_icon;
 use crate::provenance::PROVENANCE;
@@ -297,13 +297,14 @@ impl PackageManifest {
         };
         let engine = parse_engine(&engine_text)?;
         let Card { package, contracts } = card.try_into().map_err(invalid)?;
-        if let Some(label) = contracts.keys().find(|l| !is_name(l) || *l == "wallet") {
+        if let Some(label) = contracts
+            .keys()
+            .find(|l| !is_name(l) || RESERVED.contains(&l.as_str()))
+        {
             return Err(self::invalid(format!(
-                "[contracts.{label}] the label must be [a-z0-9-] and not wallet"
+                "[contracts.{label}] the label must be [a-z0-9-] and not {}",
+                RESERVED.join(", ")
             )));
-        }
-        if contracts.contains_key("nonzero") {
-            return Err(self::invalid("[contracts.nonzero] nonzero is reserved"));
         }
         let mut json = serde_json::to_value(&value).map_err(|e| self::invalid(e.to_string()))?;
         // D19: without `chains`, a package's chains are its `[contracts]`
@@ -1432,7 +1433,7 @@ contracts:
                 crate::Bundle::pack(
                     dir.path(),
                     None,
-                    &crate::EvaluatorIds,
+                    &crate::LocalCatalogue,
                     &crate::BuiltBy::spec(),
                 )
                 .map(|_| ())
@@ -1501,7 +1502,7 @@ contracts:
                 crate::Bundle::pack(
                     dir.path(),
                     None,
-                    &crate::EvaluatorIds,
+                    &crate::LocalCatalogue,
                     &crate::BuiltBy::spec(),
                 )
                 .unwrap()
@@ -1603,7 +1604,7 @@ contracts:
                 crate::Bundle::pack(
                     dir.path(),
                     None,
-                    &crate::EvaluatorIds,
+                    &crate::LocalCatalogue,
                     &crate::BuiltBy::spec(),
                 )
                 .map(|_| ())

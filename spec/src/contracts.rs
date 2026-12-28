@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::guards::package::{Spender, TableAction, TokenStandard};
 use crate::guards::svm::SvmAction;
-use crate::guards::{ArgCheck, Catalogue, PackageGuards, SupportedAction};
+use crate::guards::{ArgCheck, Catalogue, PackageGuards, SupportedAction, Wanted};
 use alloy_dyn_abi::{DynSolType, DynSolValue, Specifier};
 use alloy_json_abi::{Function, JsonAbi, Param, StateMutability};
 use alloy_primitives::U256;
@@ -63,8 +63,7 @@ pub struct Contract {
     /// EVM-only checks that warn instead of refusing.
     #[serde(default)]
     pub warn: BTreeMap<String, BTreeMap<String, Expect>>,
-    /// A builtin evaluator for calls `check` cannot cover:
-    /// `builtin/evm/<protocol>` or `builtin/svm/<protocol>`.
+    /// The package's own Rust guard, by name, for what `check` cannot say.
     pub verify: Option<String>,
     /// The title a person sees for each write, a few words such as
     /// `"Supply {asset}"`. `{arg}` names a token-address argument and shows
@@ -271,8 +270,9 @@ impl Approvals {
 }
 
 /// What a checked argument must be: `"$wallet"`, `"$<label>"` (that
-/// contract on the same chain), `"$nonzero"`, an exact value, or a list of
-/// these, any one of which will do.
+/// contract on the same chain), `"$package"` (any contract of this package
+/// on it), `"$nonzero"`, an exact value, a limit, or a list of these, any
+/// one of which will do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Expect {
@@ -283,7 +283,65 @@ pub enum Expect {
     Any(Vec<Expect>),
     /// Solana: a token account whose owner is `$wallet` or `$<label>`.
     TokenOwner(TokenOwner),
+    Max(Max),
+    Within(Within),
+    SameAs(SameAs),
 }
+
+/// `{ max: 1000 }`: an EVM amount of at most this, in base units.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Max {
+    pub max: Amount,
+}
+
+/// A number, as text when it is larger than 64 bits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Amount {
+    Number(u64),
+    Text(String),
+}
+
+impl Amount {
+    fn read(&self) -> Result<U256, String> {
+        match self {
+            Self::Number(n) => Ok(U256::from(*n)),
+            Self::Text(text) => U256::from_str_radix(text, 10)
+                .map_err(|_| format!("max {text:?} is not a whole number")),
+        }
+    }
+}
+
+/// `{ within: 30m }`: an EVM deadline, in unix seconds, that has not passed
+/// and is at most this far ahead (`s`, `m`, `h` or `d`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Within {
+    pub within: String,
+}
+
+impl Within {
+    fn seconds(&self) -> Result<u64, String> {
+        let text = &self.within;
+        let units = [('s', 1), ('m', 60), ('h', 3_600), ('d', 86_400)];
+        (units.into_iter())
+            .find_map(|(unit, size)| Some((text.strip_suffix(unit)?, size)))
+            .and_then(|(n, size)| n.parse::<u64>().ok()?.checked_mul(size))
+            .filter(|seconds| *seconds > 0)
+            .ok_or_else(|| format!("within {text:?} is not a time such as 30m or 2h"))
+    }
+}
+
+/// `{ same_as: desc.srcToken }`: the value of another argument of the call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SameAs {
+    pub same_as: String,
+}
+
+/// Words a `$` reference uses, so no label may be one.
+pub(crate) const RESERVED: [&str; 3] = ["wallet", "nonzero", "package"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -309,7 +367,7 @@ pub struct Deployment {
     /// By chain name; EVM addresses lowercased.
     pub address: BTreeMap<String, String>,
     pub approval_spender: Approvals,
-    /// The builtin evaluator id, `evm/<protocol>` or `svm/<protocol>`.
+    /// The package's own Rust guard, by name.
     pub verify: Option<String>,
     /// EVM view and pure functions, by canonical signature.
     pub reads: Vec<String>,
@@ -455,7 +513,7 @@ impl Contract {
             .map(str::to_ascii_lowercase)
             .collect();
         match words.join("-").as_str() {
-            "" | "wallet" | "nonzero" => "contract".into(),
+            label if label.is_empty() || RESERVED.contains(&label) => "contract".into(),
             label => label.into(),
         }
     }
@@ -564,8 +622,8 @@ impl TokenRegistry {
 
 impl Descriptor {
     /// Resolves every contract against its interface file in `members`: the
-    /// labels, chains (inside `chains`), addresses, writes, checks and
-    /// `verify` are checked here, so a typo fails the build.
+    /// labels, chains (inside `chains`), addresses, writes and checks
+    /// are checked here, so a typo fails the build.
     pub(crate) fn compile(
         contracts: &BTreeMap<String, Contract>,
         chains: &[String],
@@ -703,11 +761,9 @@ enum Format {
 impl Descriptor {
     /// The guards these contracts compile to (D6): each write is a row, an
     /// EVM one on each chain the contract is deployed on and a Solana one on
-    /// each cluster, with its checks and native-value policy. A `verify`
-    /// contract's rows add to that builtin evaluator and apply only where
-    /// its row is the call's; a write the builtin does not check there
-    /// fails the build, listed. Solana checks are `$wallet` accounts and
-    /// `token_owner = "$wallet"` so far.
+    /// each cluster, with its checks, native-value policy and Rust guard.
+    /// Solana checks are `$wallet` accounts and `token_owner = "$wallet"` so
+    /// far.
     pub fn guards(
         &self,
         package: &str,
@@ -719,14 +775,13 @@ impl Descriptor {
             version: Some(PackageGuards::COMPILED),
             ..Default::default()
         };
-        let mut unmatched = Vec::new();
         for (label, d) in &self.contracts {
             let guard_id = format!("{package}/{label}");
             // Only an entry without writes has no interface.
             let path = d.interface.as_deref().unwrap_or_default();
-            let abi = match d.family {
+            let interface = match d.family {
                 Family::Evm if !path.is_empty() => Some(
-                    serde_json::from_slice::<JsonAbi>(&members[path])
+                    Interface::parse(Family::Evm, &members[path])
                         .map_err(|e| format!("{path}: {e}"))?,
                 ),
                 _ => None,
@@ -759,7 +814,7 @@ impl Descriptor {
                         write.name, check.name
                     )
                 };
-                let Some(abi) = &abi else {
+                let Some(interface @ Interface::Abi(abi)) = &interface else {
                     let (mut signers, mut owned) = (Vec::new(), Vec::new());
                     for check in &write.checks {
                         if !check.action.is_block() {
@@ -778,14 +833,7 @@ impl Descriptor {
                         }
                     }
                     let discriminator = &write.selector[2..];
-                    let data = hex::decode(discriminator).map_err(|e| e.to_string())?;
                     for (chain, program) in &d.address {
-                        if let Some(verify) = &d.verify
-                            && !catalogue.verifies_ix(verify, program, &data)
-                        {
-                            unmatched.push(format!("{label}.{} on {chain}", write.name));
-                            continue;
-                        }
                         let cluster = cluster(chain)
                             .ok_or_else(|| format!("[contracts.{label}] {chain} has no cluster"))?;
                         let rows = guards.instructions.entry(cluster.into()).or_default();
@@ -807,6 +855,7 @@ impl Descriptor {
                     }
                     continue;
                 };
+                let found = interface.find(&write.name)?;
                 let mut function = abi
                     .functions()
                     .find(|f| f.signature() == write.signature)
@@ -832,22 +881,42 @@ impl Descriptor {
                             Expect::Any(options) => options.as_slice(),
                             one => std::slice::from_ref(one),
                         };
-                        let expect = (options.iter())
-                            .map(|option| match option {
-                                Expect::Text(text)
-                                    if text == ArgCheck::WALLET || text == ArgCheck::NONZERO =>
-                                {
-                                    Ok(text.clone())
+                        let mut expect = Vec::new();
+                        for option in options {
+                            let wanted = match option {
+                                Expect::Text(text) => match text.strip_prefix('$') {
+                                    Some("wallet") => Wanted::Wallet,
+                                    Some("nonzero") => Wanted::Nonzero,
+                                    Some("package") => {
+                                        let own = (self.contracts.values())
+                                            .filter_map(|d| d.address.get(chain))
+                                            .filter(|address| *address != NATIVE);
+                                        expect.extend(own.cloned());
+                                        continue;
+                                    }
+                                    Some(label) => {
+                                        Wanted::Exact(self.contracts[label].address[chain].clone())
+                                    }
+                                    None => Wanted::Exact(text.clone()),
+                                },
+                                Expect::Integer(n) => Wanted::Exact(n.to_string()),
+                                Expect::Bool(b) => Wanted::Exact(b.to_string()),
+                                Expect::Max(Max { max }) => Wanted::Max(max.read()?),
+                                Expect::Within(within) => Wanted::Within(within.seconds()?),
+                                Expect::SameAs(SameAs { same_as }) => match found.slot(same_as) {
+                                    Some(Slot {
+                                        at: Position::Arg(arg),
+                                        path,
+                                        ..
+                                    }) => Wanted::Same(arg, path),
+                                    _ => return Err(unsupported(check)),
+                                },
+                                Expect::TokenOwner(_) | Expect::Any(_) => {
+                                    return Err(unsupported(check));
                                 }
-                                Expect::Text(text) => Ok(match text.strip_prefix('$') {
-                                    Some(label) => self.contracts[label].address[chain].clone(),
-                                    None => text.clone(),
-                                }),
-                                Expect::Integer(n) => Ok(n.to_string()),
-                                Expect::Bool(b) => Ok(b.to_string()),
-                                Expect::TokenOwner(_) | Expect::Any(_) => Err(unsupported(check)),
-                            })
-                            .collect::<Result<_, _>>()?;
+                            };
+                            expect.push(wanted.to_string());
+                        }
                         checks.push(ArgCheck {
                             arg,
                             path: check.path.clone(),
@@ -874,12 +943,6 @@ impl Descriptor {
                             write.name
                         ));
                     }
-                    if let Some(verify) = &d.verify
-                        && !catalogue.verifies(verify, chain_id, address, selector)
-                    {
-                        unmatched.push(format!("{label}.{} on {chain}", write.name));
-                        continue;
-                    }
                     guards.writes.push(SupportedAction {
                         protocol: package.to_owned(),
                         action: write.name.clone(),
@@ -891,18 +954,11 @@ impl Descriptor {
                         skill_id: package.to_owned(),
                         guard_id: guard_id.clone(),
                         function: Some(function.clone()),
-                        deployment_code_hash: None,
                         checks: Some(checks),
                         verify: d.verify.clone(),
                     });
                 }
             }
-        }
-        if !unmatched.is_empty() {
-            return Err(format!(
-                "verify does not check {}: declare them on a contract without verify, or remove them",
-                unmatched.join(", ")
-            ));
         }
         guards.validate(catalogue).map_err(|e| format!("{e:#}"))?;
         Ok(guards)
@@ -1240,7 +1296,7 @@ impl Deployment {
             }
             if !own_token || !contract.address_only() || contract.interface.is_some() {
                 return Err(format!(
-                    "a native coin ({NATIVE}) is a token definition only: no interface, write or verify"
+                    "a native coin ({NATIVE}) is a token definition only: no interface, write or guard"
                 ));
             }
         }
@@ -1267,21 +1323,13 @@ impl Deployment {
             };
             address.insert(chain.clone(), value);
         }
-        let verify = match &contract.verify {
-            None => None,
-            Some(verify) => {
-                let id = verify
-                    .strip_prefix("builtin/")
-                    .filter(|id| id.starts_with(&format!("{}/", word(family))))
-                    .ok_or_else(|| {
-                        format!("verify {verify:?} is not builtin/{}/<id>", word(family))
-                    })?;
-                if !crate::guards::is_evaluator(id).map_err(|e| e.to_string())? {
-                    return Err(format!("verify {verify:?} names no builtin evaluator"));
-                }
-                Some(id.to_owned())
-            }
-        };
+        if let Some(guard) = &contract.verify
+            && !is_guard_name(guard)
+        {
+            return Err(format!(
+                "guard {guard:?}: a guard's name is [a-z0-9_], at most 40 characters"
+            ));
+        }
         for (_, token) in contract.approval_spender.each() {
             let Some(token) = token else { continue };
             let entry = contracts
@@ -1346,7 +1394,7 @@ impl Deployment {
                     let slot = found.slot(arg).ok_or_else(|| {
                         format!("{key} {name}: {arg} is not one of its arguments")
                     })?;
-                    slot.accepts(expect, &contract.address, contracts)
+                    slot.accepts(expect, &contract.address, contracts, &found)
                         .map_err(|e| format!("{key} {name}.{arg}: {e}"))?;
                     if checks
                         .iter()
@@ -1412,7 +1460,7 @@ impl Deployment {
             family,
             address,
             approval_spender: contract.approval_spender.clone(),
-            verify,
+            verify: contract.verify.clone(),
             reads: reads.iter().map(|f| f.signature()).collect(),
             read_args: reads.iter().map(|f| args(&f.inputs)).collect(),
             writes,
@@ -1675,6 +1723,7 @@ impl Expect {
         };
         match self {
             Self::Text(text) if text == ArgCheck::NONZERO => "nonzero".to_owned(),
+            Self::Text(text) if text == PACKAGE => "a contract of this package".to_owned(),
             Self::Text(text) => named(text),
             Self::Any(options) => {
                 let words: Vec<_> = options.iter().map(Self::words).collect();
@@ -1685,6 +1734,12 @@ impl Expect {
             Self::TokenOwner(owner) => {
                 format!("a token account of {}", named(&owner.token_owner))
             }
+            Self::Max(Max { max }) => match max {
+                Amount::Number(n) => format!("at most {n}"),
+                Amount::Text(n) => format!("at most {n}"),
+            },
+            Self::Within(within) => format!("within {}", within.within),
+            Self::SameAs(same) => same.same_as.clone(),
         }
     }
 }
@@ -1932,20 +1987,22 @@ impl Found {
 impl Slot {
     /// `$wallet` and `$<label>` go where an address goes (`$wallet` also on
     /// an EVM `bytes32`); `$<label>` must be deployed on every chain this
-    /// contract is; `$nonzero` is for EVM values; an exact value must be one
-    /// of the type (of an array's items); `token_owner` is for Solana
-    /// accounts; a list is any of these but `token_owner`.
+    /// contract is; `$nonzero`, `max`, `within` and `same_as` are for EVM
+    /// values; an exact value must be one of the type (of an array's items);
+    /// `token_owner` is for Solana accounts; a list is any of these but
+    /// `token_owner`.
     fn accepts(
         &self,
         expect: &Expect,
         address: &BTreeMap<String, String>,
         contracts: &BTreeMap<String, Contract>,
+        call: &Found,
     ) -> Result<(), String> {
         let reference = |text: &str| -> Result<bool, String> {
             let Some(target) = text.strip_prefix('$') else {
                 return Ok(false);
             };
-            if target != "wallet" {
+            if ![ArgCheck::WALLET, PACKAGE].contains(&text) {
                 let contract = contracts
                     .get(target)
                     .ok_or_else(|| format!("{text} names no [contracts] label"))?;
@@ -1965,7 +2022,21 @@ impl Slot {
             }
             _ => None,
         };
+        let uint = |key: &str| match item {
+            Some(DynSolType::Uint(_)) => Ok(()),
+            _ => Err(format!("{key} needs an EVM uint argument")),
+        };
         let literal = match expect {
+            Expect::Max(Max { max }) => return max.read().and_then(|_| uint("max")),
+            Expect::Within(within) => return within.seconds().and_then(|_| uint("within")),
+            Expect::SameAs(SameAs { same_as }) => {
+                let other = (call.slot(same_as))
+                    .ok_or_else(|| format!("same_as {same_as} is not one of its arguments"))?;
+                return match (&other.kind, item) {
+                    (Kind::Evm(other), Some(item)) if other == item => Ok(()),
+                    _ => Err(format!("same_as {same_as} is not of the same EVM type")),
+                };
+            }
             Expect::Any(options) => {
                 if options.is_empty() {
                     return Err("an empty list allows nothing".into());
@@ -1974,7 +2045,7 @@ impl Slot {
                     if matches!(option, Expect::TokenOwner(_) | Expect::Any(_)) {
                         return Err("a list holds values, not token_owner or lists".into());
                     }
-                    self.accepts(option, address, contracts)?;
+                    self.accepts(option, address, contracts, call)?;
                 }
                 return Ok(());
             }
@@ -2017,6 +2088,14 @@ impl Slot {
             _ => Ok(()),
         }
     }
+}
+
+const PACKAGE: &str = "$package";
+
+/// Whether `name` can be a Rust guard's `NAME`.
+fn is_guard_name(name: &str) -> bool {
+    (1..=40).contains(&name.len())
+        && (name.bytes()).all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// Whether `value` is a whole address of `family`: `0x` and 40 hex digits,
@@ -2076,17 +2155,12 @@ fn checked_address(family: Family, value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guards::EvaluatorIds;
 
     struct SharedToken;
 
     impl Catalogue for SharedToken {
         fn load(&self) -> anyhow::Result<()> {
-            EvaluatorIds.load()
-        }
-
-        fn deployments(&self, id: &str, rows: &[SupportedAction]) -> anyhow::Result<()> {
-            EvaluatorIds.deployments(id, rows)
+            Ok(())
         }
 
         fn shared_transfer(&self, _: u64, _: &str, selector: &str) -> bool {
@@ -2095,14 +2169,6 @@ mod tests {
 
         fn has_row(&self, _: u64, _: &str, selector: &str) -> bool {
             selector == "095ea7b3"
-        }
-
-        fn verifies(&self, id: &str, chain: u64, target: &str, selector: &str) -> bool {
-            EvaluatorIds.verifies(id, chain, target, selector)
-        }
-
-        fn verifies_ix(&self, id: &str, program: &str, data: &[u8]) -> bool {
-            EvaluatorIds.verifies_ix(id, program, data)
         }
     }
 

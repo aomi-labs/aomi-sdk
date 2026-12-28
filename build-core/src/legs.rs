@@ -1,7 +1,8 @@
 //! The package's own guard rows over the transactions a fixture case
 //! stages: what the host's guard assessment checks of a package's
-//! `[contracts]` writes, approval spenders and instructions, where no
-//! built-in row or chain state is needed. Everything else is the host's
+//! `[contracts]` writes, approval spenders and instructions, and by the
+//! package's own Rust guards, where no built-in row or chain state is
+//! needed. Everything else is the host's
 //! (see `host_checks` in the report).
 //!
 //! Each leg (staged transaction) gets one result:
@@ -11,9 +12,16 @@
 //!   that does not decode canonically, a signer that is not the wallet);
 //! - `host`: nothing here decides it; the notes say what does, when.
 
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use alloy_dyn_abi::{DynSolValue, JsonAbiExt, Specifier};
 use alloy_json_abi::{Function, StateMutability};
 use alloy_primitives::{Address, U256};
+use aomi_sandbox::HttpRecord;
+use aomi_sandbox::guard::{
+    Account, Call, EvmCall, GuardModule, Instruction, Operation, Quote, Severity, SvmTransaction,
+};
 use aomi_spec::guards::package::{TableAction, TokenStandard};
 use aomi_spec::guards::svm::SvmAction;
 use aomi_spec::guards::{ArgCheck, PackageGuards, SupportedAction};
@@ -26,6 +34,10 @@ const APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
 pub struct Legs<'a> {
     /// The release's guards: `guards.json`, or what `[contracts]` compiles to.
     pub guards: Option<&'a PackageGuards>,
+    /// Its Rust guards.
+    pub judges: Option<&'a GuardModule>,
+    /// The HTTP replies of the call that staged them.
+    pub records: &'a [HttpRecord],
     /// The case's wallets: who `$wallet` is.
     pub evm_wallet: Option<&'a str>,
     pub svm_wallet: Option<&'a str>,
@@ -57,10 +69,6 @@ impl Leg {
         accounts: &[Value],
         wallet: Option<&str>,
     ) {
-        if let Some(verify) = &row.verify {
-            self.host.push(format!("instruction {index}: builtin {verify} determines whether its row applies when staged"));
-            return;
-        }
         self.rule.get_or_insert_with(|| row.guard_id.clone());
         let key = |at: usize| accounts.get(at).and_then(|a| a["pubkey"].as_str());
         let action = &row.action;
@@ -115,8 +123,8 @@ impl Legs<'_> {
                     (None, _) => Leg::host(
                         "the package declares no [contracts] rows: Aomi's built-in rows decide when staged",
                     ),
-                    (Some(guards), "evm-stage-tx") => self.evm(guards, &tx["args"]),
-                    (Some(guards), "svm-stage-ix") => self.svm(guards, &tx["args"]),
+                    (Some(guards), "evm-stage-tx") => self.evm(guards, tx),
+                    (Some(guards), "svm-stage-ix") => self.svm(guards, tx),
                     _ => Leg::host("a whole Solana transaction: decoded and checked when staged"),
                 };
                 leg.json(index, stage)
@@ -124,7 +132,56 @@ impl Legs<'_> {
             .collect()
     }
 
-    fn evm(&self, guards: &PackageGuards, args: &Value) -> Leg {
+    /// What the package's own guard `name` says of `operation`, staged by
+    /// `tx`. A guard that cannot judge it here is the host's to run.
+    fn judge(&self, leg: &mut Leg, name: &str, operation: Operation, tx: &Value) {
+        let wallet = match &operation {
+            Operation::Evm(_) => self.evm_wallet,
+            Operation::Svm(_) => self.svm_wallet,
+        };
+        let (Some(judges), Some(wallet)) = (self.judges, wallet) else {
+            leg.host
+                .push(format!("guard {name} needs the wallet: the case has none"));
+            return;
+        };
+        let quote = (tx["evidence"].as_u64())
+            .and_then(|seq| self.records.iter().find(|r| u64::from(r.seq) == seq))
+            .and_then(|record| {
+                Some(Quote {
+                    host: record.host.clone(),
+                    body: String::from_utf8(record.body.as_ref()?.to_vec()).ok()?,
+                    transactions: Vec::new(),
+                })
+            });
+        let call = Call {
+            operation,
+            wallet: wallet.to_owned(),
+            wallets: [self.evm_wallet, self.svm_wallet]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect(),
+            quote,
+            now: now(),
+        };
+        match judges.check(name, &call) {
+            Ok(report) => {
+                for finding in report.findings {
+                    match finding.severity {
+                        Severity::Block => leg.fails.push(finding.message),
+                        Severity::Warn => leg.warns.push(format!("warning: {}", finding.message)),
+                    }
+                }
+                leg.host.extend(report.gaps);
+            }
+            Err(e) => leg
+                .host
+                .push(format!("guard {name} did not judge it here: {}", e.message)),
+        }
+    }
+
+    fn evm(&self, guards: &PackageGuards, tx: &Value) -> Leg {
+        let args = &tx["args"];
         let chain_id = match &args["chain_id"] {
             Value::String(text) => text.parse().ok(),
             value => value.as_u64(),
@@ -153,10 +210,20 @@ impl Legs<'_> {
                 && hex::decode(&row.selector).is_ok_and(|s| s == selector)
         });
         if let Some(row) = found {
-            return self.write(row, &data, value);
+            let mut leg = self.write(row, &data, value);
+            if let (Some(guard), Some(value)) = (&row.verify, value) {
+                let call = EvmCall {
+                    chain_id,
+                    to: to.to_owned(),
+                    value: value.to_string(),
+                    data,
+                };
+                self.judge(&mut leg, guard, Operation::Evm(call), tx);
+            }
+            return leg;
         }
         Leg::host(format!(
-            "no [contracts] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows or evaluators decide when staged",
+            "no [contracts] write for 0x{} at {to} on chain {chain_id}: Aomi's built-in rows decide when staged",
             hex::encode(selector)
         ))
     }
@@ -168,10 +235,6 @@ impl Legs<'_> {
             rule: Some(row.guard_id.clone()),
             ..Leg::default()
         };
-        if let Some(verify) = &row.verify {
-            leg.host
-                .push(format!("builtin {verify} checks it too, when staged"));
-        }
         if data.len() < 4 + row.min_words * 32 {
             leg.fails.push(format!(
                 "{}: the calldata is shorter than its arguments",
@@ -203,11 +266,10 @@ impl Legs<'_> {
             return leg;
         };
         // `abi_encode_input` prefixes the selector, as the staged bytes do.
-        // TychoRouter calldata ends in an attribution tag the router never
-        // reads: the host binds the ABI words before it.
+        // A Rust guard answers for bytes after the arguments, such as a tag.
         let encoded = function.abi_encode_input(&values).ok();
-        let tycho = row.verify.as_deref() == Some("evm/tycho");
-        if !encoded.is_some_and(|abi| abi == data || (tycho && data.starts_with(&abi))) {
+        let tagged = row.verify.is_some();
+        if !encoded.is_some_and(|abi| abi == data || (tagged && data.starts_with(&abi))) {
             leg.fails.push(format!(
                 "{}: the calldata is not canonical ABI bytes",
                 row.action
@@ -237,7 +299,7 @@ impl Legs<'_> {
             }
             Err(_) => None,
         };
-        if check.holds(values, wallet) {
+        if check.holds(values, wallet, now()) {
             return;
         }
         let name = check.name(function);
@@ -252,7 +314,7 @@ impl Legs<'_> {
             "{} argument {} {name} is not {}",
             row.action,
             check.arg,
-            check.wanted()
+            check.wanted(function)
         );
         match check.action {
             TableAction::Block => leg.fails.push(note),
@@ -260,8 +322,8 @@ impl Legs<'_> {
         }
     }
 
-    fn svm(&self, guards: &PackageGuards, args: &Value) -> Leg {
-        let instructions = match &args["instructions"] {
+    fn svm(&self, guards: &PackageGuards, tx: &Value) -> Leg {
+        let instructions = match &tx["args"]["instructions"] {
             Value::String(text) => serde_json::from_str(text).unwrap_or(Value::Null),
             value => value.clone(),
         };
@@ -283,12 +345,27 @@ impl Legs<'_> {
             .get(cluster)
             .map_or(&[][..], Vec::as_slice);
         let mut leg = Leg::default();
+        let mut staged = Vec::new();
+        let mut judged: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
         for (i, ix) in instructions.iter().enumerate() {
             let program = ix["program_id"].as_str().unwrap_or_default();
             let data = ix["data_base64"]
                 .as_str()
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
                 .unwrap_or_default();
+            let accounts = ix["accounts"].as_array().map_or(&[][..], Vec::as_slice);
+            staged.push(Instruction {
+                program: program.to_owned(),
+                data: data.clone(),
+                accounts: (accounts.iter())
+                    .map(|account| Account {
+                        address: account["pubkey"].as_str().map(str::to_owned),
+                        owner: None,
+                        signer: account["is_signer"] == true,
+                        writable: account["is_writable"] == true,
+                    })
+                    .collect(),
+            });
             let mut matching = rows
                 .iter()
                 .filter(|row| row.matches(program, &data))
@@ -299,10 +376,21 @@ impl Legs<'_> {
                 ));
                 continue;
             }
-            let accounts = ix["accounts"].as_array().map_or(&[][..], Vec::as_slice);
             for row in matching {
                 leg.instruction(i, row, accounts, self.svm_wallet);
+                if let Some(guard) = &row.verify {
+                    let at = judged.entry(guard).or_default();
+                    at.extend(u32::try_from(i).ok().filter(|i| !at.contains(i)));
+                }
             }
+        }
+        for (guard, at) in judged {
+            let operation = Operation::Svm(SvmTransaction {
+                cluster: cluster.to_owned(),
+                instructions: staged.clone(),
+                at,
+            });
+            self.judge(&mut leg, guard, operation, tx);
         }
         leg
     }
@@ -342,23 +430,21 @@ fn spender(
     }
     // A catalogue deployment can supply a token standard or additional
     // checks. An explicit package write can constrain the same selector.
-    if guards
-        .evaluators
-        .iter()
-        .flat_map(|e| &e.deployments)
-        .chain(&guards.writes)
-        .any(|r| {
-            r.chain_id == chain_id
-                && r.target.eq_ignore_ascii_case(token_text)
-                && r.selector.eq_ignore_ascii_case("095ea7b3")
-        })
-    {
+    if guards.writes.iter().any(|r| {
+        r.chain_id == chain_id
+            && r.target.eq_ignore_ascii_case(token_text)
+            && r.selector.eq_ignore_ascii_case("095ea7b3")
+    }) {
         return Leg::host("a guard row also covers this approval when staged");
     }
     Leg {
         rule: Some("approval_spender".into()),
         ..Leg::default()
     }
+}
+
+fn now() -> u64 {
+    (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs())
 }
 
 /// The staging host reads an optional decimal or hexadecimal wei string.
@@ -496,7 +582,6 @@ mod tests {
             skill_id: "local/demo".into(),
             guard_id: "local/demo/router".into(),
             function: Some(function),
-            deployment_code_hash: None,
             checks: Some(checks),
             verify: None,
         };
@@ -550,6 +635,8 @@ mod tests {
     fn check_on(guards: &PackageGuards, cluster: Option<&str>, prepared: &Value) -> Value {
         let legs = Legs {
             guards: Some(guards),
+            judges: None,
+            records: &[],
             evm_wallet: Some(WALLET),
             svm_wallet: Some(SVM_WALLET),
             svm_cluster: cluster,
@@ -563,6 +650,47 @@ mod tests {
         let leg = check(&evm(ROUTER, data, "0"));
         assert_eq!(leg["result"], "pass", "{leg}");
         assert_eq!(leg["rule"], "local/demo/router");
+    }
+
+    /// The package's own guard judges the leg with the reply it rests on.
+    #[test]
+    fn a_named_guard_judges_the_leg() {
+        let wasm = include_bytes!("../../sandbox/tests/fixtures/guards.wasm");
+        let judges = aomi_sandbox::guard::Guards::new(None).unwrap();
+        let judges = judges.load(wasm).unwrap();
+        let mut guards = guards();
+        guards.writes[0].verify = Some("recipient".into());
+        guards.writes[0].checks = Some(Vec::new());
+        let result = |to: &str, evidence: Value| {
+            let data = json!({ "signature": "swap(address,uint256)", "args": [to, "5"] });
+            let mut tx = evm(ROUTER, data, "0");
+            tx["txs"][0]["evidence"] = evidence;
+            let records = [HttpRecord {
+                seq: 3,
+                host: "api.test".into(),
+                method: "GET".into(),
+                path: "/quote".into(),
+                status: 200,
+                body_sha256: [0; 32],
+                body: Some(br#"{"amount":"5"}"#.as_slice().into()),
+                received_at: SystemTime::now(),
+                venue_time_ms: None,
+            }];
+            Legs {
+                guards: Some(&guards),
+                judges: Some(&judges),
+                records: &records,
+                evm_wallet: Some(WALLET),
+                svm_wallet: None,
+                svm_cluster: None,
+            }
+            .check(&tx)
+            .remove(0)["result"]
+                .clone()
+        };
+        assert_eq!(result(WALLET, json!(3)), "pass");
+        assert_eq!(result(WALLET, Value::Null), "host");
+        assert_eq!(result(TOKEN, json!(3)), "fail");
     }
 
     #[test]
@@ -581,6 +709,8 @@ mod tests {
         let result = |guards: &PackageGuards, evm_wallet| {
             Legs {
                 guards: Some(guards),
+                judges: None,
+                records: &[],
                 evm_wallet,
                 svm_wallet: None,
                 svm_cluster: None,

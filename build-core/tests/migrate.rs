@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use aomi_spec::{BuiltBy, Bundle, EvaluatorIds, TokenEntry};
+use aomi_spec::{BuiltBy, Bundle, LocalCatalogue, TokenEntry};
 use serde_json::Value;
 
 const AAVE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../spec/tests/fixtures/aave");
@@ -179,7 +179,7 @@ fn migrate_converts_a_1x_package_with_an_identical_descriptor() {
         "{lib}"
     );
     // The converted package packs, its tokens kept beside the contracts.
-    let bundle = Bundle::pack(&copy, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(&copy, None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     assert_eq!(bundle.manifest().extras.tokens.len(), 2);
     assert_eq!(bundle.manifest().engine_text, "^2.0");
     // The 1.x token's symbol, name and decimals reach the descriptor the
@@ -253,7 +253,7 @@ fn migrate_never_widens_the_http_allowlist() {
     let out = tmp.path().join("out");
     let (migrated, ok) = core(&["migrate", &p(&dir), "--out", &p(&out)]);
     assert!(ok, "{migrated}");
-    let bundle = Bundle::pack(&out, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(&out, None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     assert_eq!(
         bundle.manifest().config.network.hosts,
         ["api.example.com", "paced.example.com"]

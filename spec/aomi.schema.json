@@ -203,6 +203,19 @@
       ],
       "type": "object"
     },
+    "Amount": {
+      "anyOf": [
+        {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A number, as text when it is larger than 64 bits."
+    },
     "AomiYaml": {
       "additionalProperties": false,
       "description": "The whole `aomi.yaml`.",
@@ -346,7 +359,7 @@
         },
         "guard": {
           "default": null,
-          "description": "A built-in guard id.",
+          "description": "A Rust guard of this package, by its `NAME`, for what the rules\ncannot say.",
           "type": [
             "string",
             "null"
@@ -571,9 +584,18 @@
             }
           ],
           "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
+        },
+        {
+          "$ref": "#/definitions/Max"
+        },
+        {
+          "$ref": "#/definitions/Within"
+        },
+        {
+          "$ref": "#/definitions/SameAs"
         }
       ],
-      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, or a list of\nthese, any one of which will do."
+      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$package\"` (any contract of this package\non it), `\"$nonzero\"`, an exact value, a limit, or a list of these, any\none of which will do."
     },
     "FieldRule": {
       "enum": [
@@ -692,6 +714,19 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Max": {
+      "additionalProperties": false,
+      "description": "`{ max: 1000 }`: an EVM amount of at most this, in base units.",
+      "properties": {
+        "max": {
+          "$ref": "#/definitions/Amount"
+        }
+      },
+      "required": [
+        "max"
+      ],
       "type": "object"
     },
     "ModelCost": {
@@ -1060,6 +1095,19 @@
     "RootPackage": {
       "description": "One `packages` entry: a package folder, relative to the root.",
       "type": "string"
+    },
+    "SameAs": {
+      "additionalProperties": false,
+      "description": "`{ same_as: desc.srcToken }`: the value of another argument of the call.",
+      "properties": {
+        "same_as": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "same_as"
+      ],
+      "type": "object"
     },
     "SecretEncoding": {
       "enum": [
@@ -1510,6 +1558,19 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Within": {
+      "additionalProperties": false,
+      "description": "`{ within: 30m }`: an EVM deadline, in unix seconds, that has not passed\nand is at most this far ahead (`s`, `m`, `h` or `d`).",
+      "properties": {
+        "within": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "within"
+      ],
       "type": "object"
     }
   },
