@@ -107,6 +107,30 @@ impl Quote {
     pub fn json(&self) -> Result<serde_json::Value> {
         Ok(serde_json::from_str(&self.body)?)
     }
+
+    /// Whether the venue quoted `tx`: the same calls, in the same order. The
+    /// host sets the compute limit and network fee, so those may differ.
+    /// `None` when no transaction was quoted or an address is unknown.
+    pub fn holds(&self, tx: &SvmTransaction) -> Option<bool> {
+        let tx = calls(&tx.instructions)?;
+        let quoted: Vec<_> = (self.transactions.iter())
+            .map(|ixs| calls(ixs))
+            .collect::<Option<_>>()?;
+        (!quoted.is_empty()).then(|| quoted.contains(&tx))
+    }
+}
+
+/// Each instruction's program, data and account addresses.
+type Calls<'a> = Vec<(&'a str, &'a [u8], Vec<&'a str>)>;
+
+fn calls(ixs: &[Instruction]) -> Option<Calls<'_>> {
+    ixs.iter()
+        .filter(|ix| ix.program != "ComputeBudget111111111111111111111111111111")
+        .map(|ix| {
+            let accounts = ix.accounts.iter().map(|a| a.address.as_deref());
+            Some((&*ix.program, &*ix.data, accounts.collect::<Option<_>>()?))
+        })
+        .collect()
 }
 
 impl EvmCall {

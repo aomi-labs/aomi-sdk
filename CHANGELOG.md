@@ -5,7 +5,8 @@
 - A package checks calls to its own contracts in Rust: implement `aomi_sdk::guard::Guard`, list
   it in `package!` and name it with `calls.<label>.guard`. Contract `aomi:package@2.3.0` adds the
   exported `guard` interface (CONTRACT.md §2b); existing components work unchanged. `aomi build
-  check` runs a package's guards over its fixtures.
+  check` runs a package's guards over its fixtures. `Quote::holds` says whether a venue quoted a
+  Solana transaction, whatever network fee the host set.
 - `aomi.yaml` call rules take `{ max: 1000 }`, `{ within: 30m }`, `{ same_as: arg }` and
   `$package` (any contract of this package on the chain). `package` is now a reserved label.
 - **Breaking:** `calls.<label>.guard` no longer names a guard built into Aomi, and `guards.json`
