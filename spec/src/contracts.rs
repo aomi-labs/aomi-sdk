@@ -272,8 +272,8 @@ impl Approvals {
 
 /// What a checked argument must be: `"$wallet"`, `"$<label>"` (that
 /// contract on the same chain), `"$nonzero"`, an exact value, a range
-/// `min..=max` on an integer, `0x` hex with `$wallet` in it on `bytes`, or
-/// a list of these, any one of which will do.
+/// `min..=max` on an integer, `0x` hex with `$wallet` or `$any(n)` (any
+/// `n` bytes) in it on `bytes`, or a list of these, any one of which will do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Expect {
