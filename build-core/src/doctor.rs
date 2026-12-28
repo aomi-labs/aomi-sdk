@@ -133,7 +133,38 @@ impl Doctor {
                 {
                     self.old_spellings(subject, &chains);
                 }
-                let name = &bundle.manifest().config.package.name;
+                let manifest = bundle.manifest();
+                if manifest.description.trim_start().starts_with("TODO:") {
+                    self.push(
+                        Level::Warn,
+                        subject,
+                        "Replace the TODO in package.description".into(),
+                    );
+                }
+                for skill in &manifest.skills {
+                    if skill.description.trim_start().starts_with("TODO:") {
+                        self.push(
+                            Level::Warn,
+                            subject,
+                            format!("Replace the TODO in the description of skill {}", skill.id),
+                        );
+                    }
+                    if bundle
+                        .member(&skill.path)
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .is_some_and(|text| {
+                            text.lines()
+                                .any(|line| line.trim_start().starts_with("TODO:"))
+                        })
+                    {
+                        self.push(
+                            Level::Warn,
+                            subject,
+                            format!("Replace the TODO in {}", skill.path),
+                        );
+                    }
+                }
+                let name = &manifest.config.package.name;
                 if folder.file_name().is_some_and(|f| f != name.as_str()) {
                     let message = format!("the folder is not named after the package {name}");
                     self.push(Level::Warn, subject, message);

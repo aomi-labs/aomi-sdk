@@ -7,6 +7,8 @@
 //! keys only `aomi.yaml` has (`tokens`, `portfolio`, `uses`, `parts`, claim
 //! rules) come back as [`Extras`].
 
+use std::collections::BTreeMap;
+
 use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -42,6 +44,13 @@ pub struct AomiYaml {
     pub portfolio: Option<Portfolio>,
     #[serde(default)]
     pub permissions: Option<Permissions>,
+    /// TypeScript modules other code imports as `publisher/package/name`:
+    /// name to `.ts` path. Modules here import each other as `./name`.
+    #[serde(default)]
+    pub modules: IndexMap<String, String>,
+    /// Packages whose modules these modules import: `publisher/package@range`.
+    #[serde(default)]
+    pub imports: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -277,6 +286,12 @@ pub struct Permissions {
     #[serde(default)]
     #[schemars(with = "Option<aomi_sandbox::LimitsConfig>")]
     pub limits: Option<Value>,
+    /// The HTTP requests each position reader may send, by reader name. When
+    /// given, list every reader that uses HTTP: one left out sends none. A
+    /// package with `http` needs it for an agent's own code to run its readers.
+    #[serde(default)]
+    #[schemars(with = "BTreeMap<String, Vec<aomi_sandbox::HttpGrant>>")]
+    pub readers: Option<Value>,
     /// Families it may prepare transactions for: `evm`, `svm`.
     #[serde(default)]
     pub transactions: Vec<String>,
@@ -328,6 +343,10 @@ pub struct Extras {
     pub tokens: IndexMap<String, Value>,
     /// Contract label → event → what it points at.
     pub watch: IndexMap<String, IndexMap<String, Watch>>,
+    /// Exported TypeScript modules: name to bundle path.
+    pub modules: IndexMap<String, String>,
+    /// Imported package to the version range requested at publish.
+    pub imports: IndexMap<String, String>,
 }
 
 /// Keys a 1.x author reaches for, and where they went.
@@ -443,6 +462,29 @@ fn merge<T>(
 
 fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras), String> {
     let mut extras = Extras::default();
+    for (name, path) in &file.modules {
+        if !crate::is_name(name) || !path.ends_with(".ts") || path.ends_with(".d.ts") {
+            return Err(format!("modules.{name}: expected a name and a .ts file"));
+        }
+    }
+    for text in &file.imports {
+        let (package, part, range) =
+            reader_reference(text, false).map_err(|e| format!("imports: {e}"))?;
+        if part.is_some() {
+            return Err(format!("imports: {text} names a part; import a package"));
+        }
+        if extras
+            .imports
+            .insert(package.into(), range.into())
+            .is_some()
+        {
+            return Err(format!("imports: {package} is listed twice"));
+        }
+    }
+    if file.modules.is_empty() && !file.imports.is_empty() {
+        return Err("imports: declare the modules that use them".into());
+    }
+    extras.modules = std::mem::take(&mut file.modules);
     if let Some(uses) = &file.uses {
         reader_reference(uses, true).map_err(|e| format!("uses: {e}"))?;
         if !file.contracts.values().any(|c| c.claim.is_some()) {

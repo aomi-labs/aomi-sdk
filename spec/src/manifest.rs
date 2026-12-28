@@ -29,6 +29,8 @@ pub(crate) const OLD_MANIFEST: &str = "aomi.toml";
 /// What a folder or bundle with only an `aomi.toml` is told.
 pub(crate) const MIGRATE: &str = "aomi.toml is the 1.x manifest; convert the project or package with `aomi-build-core migrate <dir>` (aomi build migrate)";
 pub(crate) const COMPONENT: &str = "package.wasm";
+/// The checker's cap on one TypeScript source.
+pub const MODULE_CAP: usize = 24 << 10;
 /// The names `[package] engine` had before versioning, each read in stored
 /// releases only as `engine = "^<N>.0"`: `world` (SDK 8 before versioning)
 /// and `contract` (before SDK 8).
@@ -189,6 +191,12 @@ impl PackageManifest {
         if !extras.uses.is_empty() {
             manifest.json["uses"] = json!(extras.uses);
         }
+        if !extras.modules.is_empty() {
+            manifest.json["modules"] = json!(extras.modules);
+        }
+        if !extras.imports.is_empty() {
+            manifest.json["imports"] = json!(extras.imports);
+        }
         manifest.extras = extras;
         Ok(manifest)
     }
@@ -200,6 +208,8 @@ impl PackageManifest {
         let mut rest = json.clone();
         let parts = rest.as_object_mut().and_then(|m| m.remove("parts"));
         let uses = rest.as_object_mut().and_then(|m| m.remove("uses"));
+        let modules = rest.as_object_mut().and_then(|m| m.remove("modules"));
+        let imports = rest.as_object_mut().and_then(|m| m.remove("imports"));
         let (tokens, portfolio) = match rest.as_object_mut() {
             Some(map) => (map.remove("tokens"), map.remove("portfolio")),
             None => (None, None),
@@ -229,6 +239,16 @@ impl PackageManifest {
             manifest.extras.uses =
                 serde_json::from_value(uses.clone()).map_err(|e| bad("uses", e))?;
             manifest.json["uses"] = uses;
+        }
+        if let Some(modules) = modules {
+            manifest.extras.modules =
+                serde_json::from_value(modules.clone()).map_err(|e| bad("modules", e))?;
+            manifest.json["modules"] = modules;
+        }
+        if let Some(imports) = imports {
+            manifest.extras.imports =
+                serde_json::from_value(imports.clone()).map_err(|e| bad("imports", e))?;
+            manifest.json["imports"] = imports;
         }
         Ok(manifest)
     }
@@ -384,11 +404,12 @@ impl PackageManifest {
         Ok(self.descriptor(&members)?.map(|d| d.bytes(&members)))
     }
 
-    /// The icon, skill, guards, contract and token icon paths.
+    /// The icon, skill, guards, module, contract and token icon paths.
     fn assets(&self) -> impl Iterator<Item = &str> {
         let mut paths: Vec<&str> = (self.icon.as_deref().into_iter())
             .chain(self.skills.iter().map(|skill| skill.path.as_str()))
             .chain(self.guards.as_deref())
+            .chain(self.extras.modules.values().map(String::as_str))
             .chain(self.contracts.values().filter_map(|c| c.icon.as_deref()))
             .chain(self.contracts.values().filter_map(|c| match &c.token {
                 Some(crate::contracts::TokenEntry::Own(t)) => t.icon.as_deref(),
@@ -458,7 +479,7 @@ impl PackageManifest {
             check_path(path).map_err(invalid)?;
             if [MANIFEST, COMPONENT, DESCRIPTOR, PROVENANCE].contains(&path) {
                 return Err(invalid(format!(
-                    "an icon, skill or guards file cannot be {path}"
+                    "an icon, skill, module or guards file cannot be {path}"
                 )));
             }
         }
@@ -509,6 +530,15 @@ impl PackageManifest {
         for skill in &self.skills {
             std::str::from_utf8(&members[&skill.path])
                 .map_err(|_| invalid(format!("skill {} is not UTF-8 text", skill.path)))?;
+        }
+        for (name, path) in &self.extras.modules {
+            let text = std::str::from_utf8(&members[path])
+                .map_err(|_| invalid(format!("module {name} is not UTF-8 text")))?;
+            if text.trim().is_empty() || text.len() > MODULE_CAP {
+                return Err(invalid(format!(
+                    "module {name} must be 1 to {MODULE_CAP} bytes"
+                )));
+            }
         }
         if let Some(path) = &self.guards {
             crate::guards::PackageGuards::parse(&members[path], catalogue)

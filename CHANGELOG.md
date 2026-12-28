@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- `aomi.yaml` `permissions.readers` lists the exact HTTP requests each position
+  reader may send: host, method, path, allowed query and body values, and the
+  account it reads for. The sandbox refuses any other request with
+  `http_not_granted`. The list is part of the capability envelope.
+- Contract `aomi:package@2.2.0` adds the optional `venue` import: a reader
+  reports a venue's own holdings and account equity as exact decimals
+  (`aomi_sdk::portfolio::venue`). Existing components work unchanged.
+- `aomi_sandbox::ReadOutput` returns the HTTP replies a read received (`http`,
+  which replaces `used_http`), each with its arrival time and the venue's own
+  time when the grant says where it is, whether a host did not answer
+  (`unanswered`), and the venue facts (`venue`).
+
+- `aomi.yaml` takes `modules` (export name to `.ts` file) and `imports`
+  (`publisher/package@range`). Modules ship in the release bundle, with or
+  without a component. `Bundle::modules` reads them and
+  `Metadata::module_pins` stores the exact releases publication resolved.
+- SDK 8.2.2, macros 8.1.2 and progenitor crates 0.14.2 recognize Base Sepolia
+  (`base-sepolia`, 84532) in the guest SDK and package manifests.
+- New agents require sign-in and charge the person chatting for model use.
+  Existing agents keep their configured billing and audience.
+- `aomi build doctor` warns about unfinished package and skill descriptions
+  and skill Markdown without failing an otherwise valid project.
+
+- Feature `evm` keeps `syn-solidity` below 1.8, which does not build with the
+  pinned alloy 1.5.7. New packages without a lockfile compile again.
+
 - Package manifests and guest contract lookups recognize Plasma mainnet (`plasma`, chain ID 9745).
 - `aomi-openapi gen-specs` and `new` exit with `3` when no searched source has a spec, and with
   `1` when a source could not answer. Before, both exited with `1` and a failed well-known

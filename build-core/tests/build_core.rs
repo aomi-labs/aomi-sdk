@@ -901,6 +901,50 @@ fn scaffold_never_overwrites_an_existing_file() {
 }
 
 #[test]
+fn doctor_warns_on_scaffold_copy_and_accepts_base_sepolia() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(
+        core(&[
+            "init",
+            path(root),
+            "--publisher",
+            "alice",
+            "--name",
+            "rates"
+        ])
+        .1
+    );
+    let package = root.join("packages/rates");
+    let report = findings(root);
+    assert_eq!(report["ok"], true, "{report}");
+    let warnings = report["findings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 3, "{report}");
+    for field in ["package.description", "skill rates", "skills/rates.md"] {
+        assert!(
+            warnings.iter().any(|f| f["level"] == "warn"
+                && f["subject"] == "packages/rates"
+                && f["message"].as_str().unwrap().contains(field)),
+            "{report}"
+        );
+    }
+    let file = package.join("aomi.yaml");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("TODO: ", "")
+        .replace("  engine:", "  chains: [base-sepolia]\n  engine:");
+    std::fs::write(file, text).unwrap();
+    std::fs::write(
+        package.join("skills/rates.md"),
+        "# Rates\n\nRead current rates.",
+    )
+    .unwrap();
+    assert_eq!(findings(&package), json!({"ok": true, "findings": []}));
+    assert_eq!(aomi_sdk::chain::evm_chain_name(84532), Some("base-sepolia"));
+    assert!(aomi_spec::CHAINS.contains(&("base-sepolia", aomi_sandbox::Family::Evm, Some(84532))));
+}
+
+#[test]
 fn new_package_and_agent_join_the_project() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
@@ -950,6 +994,8 @@ fn new_package_and_agent_join_the_project() {
         root.contains("packages: [alice/prices, alice/quotes]"),
         "{root}"
     );
+    assert!(root.contains("model_cost: person"), "{root}");
+    assert!(root.contains("audience: signed-in"), "{root}");
     assert_eq!(findings(dir)["ok"], true, "{}", findings(dir));
     let (again, ok) = core(&["new", "agent", "desk", "--root", path(dir)]);
     assert!(!ok && again["error"]["code"] == "agent_exists", "{again}");

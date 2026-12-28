@@ -382,12 +382,13 @@ mod tests {
 
     #[test]
     fn served_versions_are_the_hosts_majors_at_or_below_their_entry() {
-        // The 2.1 host also serves 2.0 imports.
+        // The 2.2 host also serves 2.0 and 2.1 imports.
         assert!(served(&Version::new(2, 0, 0)));
         assert!(!served(&Version::new(1, 0, 0)));
         assert!(!served(&Version::new(1, 1, 0)));
         assert!(served(&Version::new(2, 1, 0)));
-        assert!(!served(&Version::new(2, 2, 0)));
+        assert!(served(&Version::new(2, 2, 0)));
+        assert!(!served(&Version::new(2, 3, 0)));
         assert!(!served(&Version::new(3, 0, 0)));
         assert!(!served(&Version::parse("2.0.0-rc.1").unwrap()));
     }
@@ -413,7 +414,7 @@ mod tests {
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "engine ^1.0: this host serves aomi:package 2.1.0"
+            "engine ^1.0: this host serves aomi:package 2.2.0"
         );
         // Text-only: only the engine itself.
         assert_eq!(check("^2.0", &[]), Ok(()));
@@ -422,12 +423,12 @@ mod tests {
         assert_eq!(check(">1.0.0, <3", &[]), Ok(()));
         assert!(check("<2.0.0", &[]).is_err());
         // A component built against a newer minor than this host links.
-        let newer = [Interface::parse("aomi:package/chain@2.2.0").unwrap()];
+        let newer = [Interface::parse("aomi:package/chain@2.3.0").unwrap()];
         let refused = check("^2.0", &newer).unwrap_err();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         assert_eq!(
             refused.message,
-            "the component imports aomi:package/chain@2.2.0; this host serves aomi:package 2.1.0"
+            "the component imports aomi:package/chain@2.3.0; this host serves aomi:package 2.2.0"
         );
     }
 
@@ -439,7 +440,7 @@ mod tests {
         let refused = check_stored(Some("^1.0"), 2, &types).unwrap_err();
         assert_eq!(
             refused.message,
-            "engine ^1.0: this host serves aomi:package 2.1.0"
+            "engine ^1.0: this host serves aomi:package 2.2.0"
         );
         assert_eq!(
             check_stored(None, 1, &[]).unwrap_err().code,

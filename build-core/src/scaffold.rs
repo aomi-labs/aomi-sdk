@@ -123,8 +123,8 @@ pub fn new_agent(root: &Path, name: &str) -> Result<Value, Refusal> {
         ("display_name".into(), s(name)),
         ("voice".into(), s(&voice)),
         ("packages".into(), Node::Seq(packages)),
-        ("model_cost".into(), s("builder")),
-        ("audience".into(), s("public")),
+        ("model_cost".into(), s("person")),
+        ("audience".into(), s("signed-in")),
     ]);
     list(&mut doc, "agents")?.push(entry);
     let updated = root_text(&doc);

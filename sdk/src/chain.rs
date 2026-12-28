@@ -27,6 +27,7 @@ pub const EVM_CHAINS: &[(&str, u64)] = &[
     ("optimism", 10),
     ("polygon", 137),
     ("base", 8453),
+    ("base-sepolia", 84532),
     ("megaeth", 4326),
     ("robinhood", 4663),
     ("robinhood-testnet", 46630),

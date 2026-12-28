@@ -16,8 +16,9 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::bindings::aomi::package::types::{Item, Outcome, Position, ReadContext, SignRequest};
-use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace};
+use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace, venue};
 use crate::bindings::{Package, PackagePre};
+use crate::grant::{Holder, HttpGrant};
 use crate::http::{Egress, HttpLedger, Pacer, Resolver};
 use crate::{
     CallContext, Error, ErrorCode, HostServices, HttpRecord, Limits, Manifest, PackageConfig,
@@ -77,6 +78,24 @@ pub struct CallState {
     pub(crate) simulations: u32,
     pub(crate) log_lines: u32,
     pub(crate) quotes: Option<Quotes>,
+    pub(crate) venue: Option<VenueFacts>,
+}
+
+/// What a read reported in a venue's own terms, in the order it was reported.
+#[derive(Clone, Debug, Default)]
+pub struct VenueFacts {
+    pub holdings: Vec<crate::VenueHolding>,
+    pub accounts: Vec<crate::VenueAccount>,
+}
+
+impl VenueFacts {
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn len(&self) -> usize {
+        self.holdings.len() + self.accounts.len()
+    }
 }
 
 type Quotes = HashMap<(String, String), crate::Quote>;
@@ -156,6 +175,16 @@ pub(crate) struct Call {
     pub reads: std::sync::atomic::AtomicU32,
     /// A reader call's pinned block: every EVM read is served there.
     pub block: Option<u64>,
+    /// A reader call of a package that lists what its readers may send.
+    pub reader: Option<ReaderHttp>,
+}
+
+/// What one reader call may send over HTTP.
+pub(crate) struct ReaderHttp {
+    pub name: String,
+    pub grants: Vec<HttpGrant>,
+    /// The account the call reads for; `confirm` reads for none.
+    pub holder: Option<Holder>,
 }
 
 /// A reader call's result and the chain reads it was counted, also when
@@ -164,14 +193,19 @@ pub(crate) struct Call {
 pub struct ReadOutput<T> {
     pub result: Result<T, ReadError>,
     pub chain_reads: u32,
-    /// Whether this call received data over HTTP, independent of discovery.
-    pub used_http: bool,
+    /// Every HTTP reply this call received, also when it failed.
+    pub http: Vec<HttpRecord>,
+    /// A listed host could not be reached, or broke off its reply.
+    pub unanswered: bool,
     /// Only returned by `read`, keyed by (contract, position id).
     pub quotes: Quotes,
+    /// Only returned by `read`.
+    pub venue: VenueFacts,
 }
 
 impl<T> ReadOutput<T> {
     fn finish(call: &Call, result: Result<Result<T, ToolError>, Error>) -> Self {
+        let mut ledger = call.ledger.lock().unwrap();
         Self {
             result: match result {
                 Ok(Ok(value)) => Ok(value),
@@ -179,8 +213,10 @@ impl<T> ReadOutput<T> {
                 Err(error) => Err(ReadError::Host(error)),
             },
             chain_reads: call.reads.load(Ordering::Relaxed),
-            used_http: !call.ledger.lock().unwrap().records.is_empty(),
+            http: std::mem::take(&mut ledger.records),
+            unanswered: ledger.unanswered,
             quotes: Quotes::new(),
+            venue: VenueFacts::default(),
         }
     }
 }
@@ -279,6 +315,7 @@ impl Sandbox {
         chain::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        venue::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
@@ -407,6 +444,7 @@ impl Sandbox {
             redactions: Default::default(),
             reads: Default::default(),
             block: None,
+            reader: None,
         }
     }
 
@@ -420,7 +458,7 @@ impl Sandbox {
         ctx: ReadContext,
         services: Arc<dyn HostServices>,
     ) -> ReadOutput<bool> {
-        let call = self.reader_scope(module, &ctx, services);
+        let call = self.reader_scope(module, reader, None, &ctx, services);
         let result = self
             .run(
                 &module.pre,
@@ -447,7 +485,7 @@ impl Sandbox {
         ctx: ReadContext,
         services: Arc<dyn HostServices>,
     ) -> ReadOutput<Vec<Item>> {
-        let call = self.reader_scope(module, &ctx, services);
+        let call = self.reader_scope(module, reader, Some(wallet), &ctx, services);
         let result = self
             .run(
                 &module.pre,
@@ -474,31 +512,37 @@ impl Sandbox {
         ctx: ReadContext,
         services: Arc<dyn HostServices>,
     ) -> ReadOutput<Vec<Position>> {
-        let call = self.reader_scope(module, &ctx, services);
+        let call = self.reader_scope(module, reader, Some(wallet), &ctx, services);
         let result = self
             .run(
                 &module.pre,
                 call.clone(),
                 async |package: &Package, store: &mut Store<CallState>| {
                     store.data_mut().quotes = Some(Quotes::new());
+                    store.data_mut().venue = Some(VenueFacts::default());
                     let result = package
                         .aomi_package_reader()
                         .call_read(&mut *store, reader, items, wallet, &ctx)
                         .await?;
-                    Ok(result
-                        .map(|rows| (rows, store.data_mut().quotes.take().unwrap_or_default())))
+                    let state = store.data_mut();
+                    let quotes = state.quotes.take().unwrap_or_default();
+                    let venue = state.venue.take().unwrap_or_default();
+                    Ok(result.map(|rows| (rows, quotes, venue)))
                 },
             )
             .await;
         let mut quotes = Quotes::new();
+        let mut venue = VenueFacts::default();
         let result = result.map(|r| {
-            r.map(|(rows, reported)| {
+            r.map(|(rows, reported, facts)| {
                 quotes = matching_quotes(&rows, reported);
+                venue = facts;
                 rows
             })
         });
         ReadOutput {
             quotes,
+            venue,
             ..ReadOutput::finish(&call, result)
         }
     }
@@ -506,10 +550,21 @@ impl Sandbox {
     fn reader_scope(
         &self,
         module: &PackageModule,
+        reader: &str,
+        holder: Option<&str>,
         ctx: &ReadContext,
         services: Arc<dyn HostServices>,
     ) -> Arc<Call> {
         let block = ctx.block;
+        let grants = &module.config.readers;
+        let reader = (!grants.is_empty()).then(|| ReaderHttp {
+            name: reader.to_owned(),
+            grants: grants.get(reader).cloned().unwrap_or_default(),
+            holder: holder.map(|address| Holder {
+                address: address.to_owned(),
+                evm: matches!(ctx.chain, crate::Chain::Evm(_)),
+            }),
+        });
         let ctx = CallContext {
             call_id: "read".into(),
             thread_id: String::new(),
@@ -522,6 +577,7 @@ impl Sandbox {
         };
         Arc::new(Call {
             block,
+            reader,
             ..self.scope(
                 &module.pace_key,
                 &module.config,
@@ -645,6 +701,14 @@ impl PackageModule {
             )
             .await?;
         manifest.check(&config.package.name)?;
+        if let Some(name) =
+            (config.readers.keys()).find(|name| !manifest.readers.iter().any(|r| r.name == **name))
+        {
+            return Err(Error::new(
+                ErrorCode::ContractMismatch,
+                format!("permissions.readers lists {name}, which the package does not export"),
+            ));
+        }
         Ok(Self {
             digest,
             pace_key,
@@ -696,6 +760,7 @@ impl CallState {
             simulations: 0,
             log_lines: 0,
             quotes: None,
+            venue: None,
         }
     }
 
