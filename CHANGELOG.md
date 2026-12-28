@@ -10,6 +10,13 @@ requests for readers. Keys always start in Ask. Packages can name Arbitrum
 Sepolia as `arbitrum-sepolia`. Existing 2.0, 2.1 and 2.2 guests remain
 supported. SDK and sandbox 8.3.0, macros 8.2.0.
 
+- A write check can expect a range on an integer argument,
+  `amount: 1200000..=10000000000000` (both ends included, exact at 256 bits),
+  and exact bytes with the signer inside on a `bytes` argument,
+  `hookData: 0x…$wallet…`: the whole value, length included, with the
+  signer's 20 bytes at each `$wallet`. A malformed form fails the build and
+  the row check; a host built before refuses both as invalid values.
+
 - `aomi_actions::Refusal` types a service's refusal by the code of its error
   reply: `service_rejected` for a complete answer that breaks a rule, anything
   else unavailable. A native `testing::ChainHost` can answer a managed

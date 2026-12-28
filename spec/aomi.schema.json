@@ -585,7 +585,7 @@
           "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
         }
       ],
-      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, or a list of\nthese, any one of which will do."
+      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, a range\n`min..=max` on an integer, `0x` hex with `$wallet` in it on `bytes`, or\na list of these, any one of which will do."
     },
     "FieldRule": {
       "enum": [
