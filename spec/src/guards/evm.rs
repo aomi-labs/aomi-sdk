@@ -3,6 +3,7 @@ use alloy_dyn_abi::{DynSolType, DynSolValue, Specifier};
 use alloy_json_abi::{Function, Param};
 use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 use super::package::TableAction;
 
@@ -34,8 +35,10 @@ pub struct SupportedAction {
 
 /// One argument a write checks. `expect` lists what it may be, and the
 /// check holds when the value is any one of them: `"$wallet"` (the signer;
-/// on a `bytes32` the signer left-padded), `"$nonzero"`, or an exact value
-/// of the checked type. `path` walks into tuple fields by position. An
+/// on a `bytes32` the signer left-padded), `"$nonzero"`, an exact value
+/// of the checked type, on an integer `"<min>..=<max>"` (both included),
+/// or on `bytes` `"0x<hex>$wallet<hex>"`: exactly those bytes with the
+/// signer's 20 at each `$wallet`. `path` walks into tuple fields by position. An
 /// array, at the argument or along the path, means every item. A broken
 /// `Block` check refuses the call; a broken `Warn` check warns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,10 +111,41 @@ impl ArgCheck {
                 _ => false,
             }),
             Self::NONZERO => is_nonzero(leaf),
-            exact => leaf
-                .as_type()
-                .and_then(|ty| ty.coerce_str(exact).ok())
-                .is_some_and(|value| value == *leaf),
+            exact => (leaf.as_type())
+                .and_then(|ty| Self::form(&ty, exact).ok())
+                .is_some_and(|form| match form {
+                    Form::Range(min, max) => {
+                        order(&min, leaf).is_some_and(Ordering::is_le)
+                            && order(leaf, &max).is_some_and(Ordering::is_le)
+                    }
+                    Form::Layout(parts) => wallet.is_some_and(|wallet| {
+                        *leaf == DynSolValue::Bytes(parts.join(wallet.as_slice()))
+                    }),
+                    Form::Value(value) => value == *leaf,
+                }),
+        })
+    }
+
+    /// What an exact `text` is on `ty`: `min..=max` on an integer, `0x`
+    /// hex with `$wallet` in it on `bytes`, else a value of `ty`.
+    pub(crate) fn form(ty: &DynSolType, text: &str) -> anyhow::Result<Form> {
+        let integer = matches!(ty, DynSolType::Uint(_) | DynSolType::Int(_));
+        let range = text.split_once("..=").filter(|_| integer);
+        let layout = (text.strip_prefix("0x"))
+            .filter(|hex| *ty == DynSolType::Bytes && hex.contains(Self::WALLET));
+        Ok(match (range, layout) {
+            (Some((min, max)), _) => {
+                let (min, max) = (ty.coerce_str(min)?, ty.coerce_str(max)?);
+                anyhow::ensure!(
+                    order(&min, &max).is_some_and(Ordering::is_le),
+                    "the range is empty"
+                );
+                Form::Range(min, max)
+            }
+            (_, Some(hex)) => {
+                Form::Layout((hex.split(Self::WALLET).map(hex::decode)).collect::<Result<_, _>>()?)
+            }
+            _ => Form::Value(ty.coerce_str(text)?),
         })
     }
 
@@ -157,11 +191,27 @@ impl ArgCheck {
                 ),
                 exact => {
                     anyhow::ensure!(!exact.starts_with('$'), "guard_check_reference_unknown");
-                    anyhow::ensure!(item.coerce_str(exact).is_ok(), "guard_check_value_invalid");
+                    anyhow::ensure!(Self::form(item, exact).is_ok(), "guard_check_value_invalid");
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// An exact text read against its type ([`ArgCheck::form`]).
+pub(crate) enum Form {
+    Range(DynSolValue, DynSolValue),
+    /// The bytes between the `$wallet`s.
+    Layout(Vec<Vec<u8>>),
+    Value(DynSolValue),
+}
+
+fn order(a: &DynSolValue, b: &DynSolValue) -> Option<Ordering> {
+    match (a, b) {
+        (DynSolValue::Uint(a, _), DynSolValue::Uint(b, _)) => Some(a.cmp(b)),
+        (DynSolValue::Int(a, _), DynSolValue::Int(b, _)) => Some(a.cmp(b)),
+        _ => None,
     }
 }
 
@@ -321,6 +371,95 @@ mod tests {
         let other = DynSolValue::FixedBytes(Address::ZERO.into_word(), 32);
         assert!(!check.holds(&[other], Some(wallet)));
         assert!(!check.holds(&[], Some(wallet)), "a missing argument fails");
+    }
+
+    fn on(signature: &str, expect: &str) -> (ArgCheck, Function) {
+        let check = ArgCheck {
+            arg: 0,
+            path: Vec::new(),
+            expect: vec![expect.into()],
+            action: TableAction::Block,
+        };
+        (check, Function::parse(signature).unwrap())
+    }
+
+    #[test]
+    fn a_range_includes_both_ends_at_full_width() {
+        use alloy_primitives::{I256, U256};
+        let (check, function) = on("f(uint256)", "1200000..=10000000000000");
+        check.check(Some(&function)).unwrap();
+        let holds = |n: U256| check.holds(&[DynSolValue::Uint(n, 256)], None);
+        for (n, ok) in [
+            (1_200_000u64, true),
+            (10_000_000_000_000, true),
+            (1_199_999, false),
+            (10_000_000_000_001, false),
+        ] {
+            assert_eq!(holds(U256::from(n)), ok, "{n}");
+        }
+        // In range in its low 64 bits only.
+        assert!(!holds((U256::from(1) << 64) + U256::from(1_200_000)));
+
+        let (check, function) = on("f(int256)", "-5..=5");
+        check.check(Some(&function)).unwrap();
+        let holds =
+            |n: i64| check.holds(&[DynSolValue::Int(I256::try_from(n).unwrap(), 256)], None);
+        assert!(holds(-5) && holds(5) && !holds(-6) && !holds(6));
+    }
+
+    #[test]
+    fn a_layout_is_exactly_its_bytes_with_the_wallet() {
+        let (check, function) = on(
+            "f(bytes)",
+            "0x636374702d666f7277617264000000000000000000000000000000000000001$wallet00000000",
+        );
+        assert!(check.check(Some(&function)).is_err(), "odd hex");
+        let (check, function) = on(
+            "f(bytes)",
+            "0x636374702d666f72776172640000000000000000000000000000000000000018$wallet00000000",
+        );
+        check.check(Some(&function)).unwrap();
+        let wallet = Address::repeat_byte(0x22);
+        let mut good =
+            hex::decode("636374702d666f72776172640000000000000000000000000000000000000018")
+                .unwrap();
+        good.extend_from_slice(wallet.as_slice());
+        good.extend_from_slice(&[0; 4]);
+        assert_eq!(good.len(), 56);
+        let holds =
+            |bytes: &[u8], wallet| check.holds(&[DynSolValue::Bytes(bytes.to_vec())], wallet);
+        assert!(holds(&good, Some(wallet)));
+        assert!(!holds(&good, Some(Address::repeat_byte(0x33))));
+        assert!(!holds(&good, None));
+        assert!(!holds(&good[..55], Some(wallet)));
+        assert!(!holds(&[&good[..], &[0]].concat(), Some(wallet)));
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 1;
+            assert!(!holds(&bad, Some(wallet)), "byte {at}");
+        }
+    }
+
+    #[test]
+    fn malformed_ranges_and_layouts_are_refused() {
+        for (signature, expect) in [
+            ("f(uint256)", "2..=1"),
+            ("f(uint256)", "-1..=1"),
+            ("f(uint256)", "1..=x"),
+            ("f(uint8)", "0..=256"),
+            ("f(bytes)", "1..=2"),
+            ("f(bytes)", "0xzz$wallet"),
+            ("f(bytes)", "0x00$wallet$other"),
+            ("f(bytes32)", "0x00$wallet"),
+        ] {
+            let (check, function) = on(signature, expect);
+            let refused = check.check(Some(&function)).map(|()| "accepted".to_owned());
+            assert_eq!(
+                refused.map_err(|e| e.to_string()),
+                Err("guard_check_value_invalid".to_owned()),
+                "{signature} {expect}"
+            );
+        }
     }
 
     #[test]

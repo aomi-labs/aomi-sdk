@@ -157,6 +157,7 @@ fn quotes_belong_to_one_matching_position() {
 /// The part of a call that outlives a host function: HTTP futures run on their
 /// own tasks and reach it through an `Arc`.
 pub(crate) struct Call {
+    pub entry: Entry,
     pub config: Arc<PackageConfig>,
     /// The pacer's key for this package (see [`PackageModule::new`]).
     pub pace_key: String,
@@ -177,6 +178,16 @@ pub(crate) struct Call {
     pub block: Option<u64>,
     /// A reader call of a package that lists what its readers may send.
     pub reader: Option<ReaderHttp>,
+}
+
+/// The export a call runs. Only a tool or the service can see a managed
+/// wallet, and only the service can send requests through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Describe,
+    Tool,
+    Reader,
+    Service,
 }
 
 /// What one reader call may send over HTTP.
@@ -317,6 +328,10 @@ impl Sandbox {
         crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         venue::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::managed_wallet::add_to_linker::<_, HasSelf<_>>(
+            &mut l,
+            |s| s,
+        )?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)
@@ -364,6 +379,12 @@ impl Sandbox {
         ctx: CallContext,
         services: Arc<dyn HostServices>,
     ) -> Result<CallOutput, Error> {
+        if tool == "@service" {
+            return Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "reserved entry point",
+            ));
+        }
         if ctx.public
             && let Some(slot) = module
                 .config
@@ -379,14 +400,51 @@ impl Sandbox {
                 ),
             ));
         }
-        let call = Arc::new(self.scope(
+        let call = self.scope(
+            Entry::Tool,
             &module.pace_key,
             &module.config,
             &module.digest,
             module.limits,
             ctx,
             services,
-        ));
+        );
+        self.invoke(module, call, tool, args).await
+    }
+
+    /// The caller verifies the exact release and limits the request import
+    /// to the current operation. No secrets or ordinary HTTP for signing.
+    /// Public portfolio reads have their own HTTP budget and no credentials.
+    pub async fn service(
+        &self,
+        module: &PackageModule,
+        args: &str,
+        ctx: CallContext,
+        services: Arc<dyn HostServices>,
+        portfolio: bool,
+    ) -> Result<CallOutput, Error> {
+        let config = module.config.for_service(portfolio)?;
+        let pace_key = format!("service:{}", module.pace_key);
+        let call = self.scope(
+            Entry::Service,
+            &pace_key,
+            &Arc::new(config),
+            &module.digest,
+            module.limits,
+            ctx,
+            services,
+        );
+        self.invoke(module, call, "@service", args).await
+    }
+
+    async fn invoke(
+        &self,
+        module: &PackageModule,
+        call: Call,
+        tool: &str,
+        args: &str,
+    ) -> Result<CallOutput, Error> {
+        let call = Arc::new(call);
         let ctx = &call.ctx;
         let result = self
             .run(
@@ -419,8 +477,10 @@ impl Sandbox {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scope(
         &self,
+        entry: Entry,
         pace_key: &str,
         config: &Arc<PackageConfig>,
         digest: &str,
@@ -429,6 +489,7 @@ impl Sandbox {
         services: Arc<dyn HostServices>,
     ) -> Call {
         Call {
+            entry,
             config: config.clone(),
             pace_key: pace_key.to_owned(),
             digest: digest.to_owned(),
@@ -579,6 +640,7 @@ impl Sandbox {
             block,
             reader,
             ..self.scope(
+                Entry::Reader,
                 &module.pace_key,
                 &module.config,
                 &module.digest,
@@ -684,6 +746,7 @@ impl PackageModule {
             continuation: None,
         };
         let call = Arc::new(sandbox.scope(
+            Entry::Describe,
             &pace_key,
             &config,
             &digest,

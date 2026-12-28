@@ -1,7 +1,7 @@
 // aomi:package — the frozen contract between a sandboxed package and the Aomi backend.
 // Contract version 2. Design: CONTRACT.md in this folder. Every host check named below
 // fails the call with one named error line (CONTRACT.md §9) unless it says otherwise.
-package aomi:%package@2.2.0;
+package aomi:%package@2.3.0;
 
 interface types {
   /// A JSON document as UTF-8 text. The host parses it and refuses invalid JSON.
@@ -558,6 +558,33 @@ interface venue {
   report: func(value: account) -> bool;
 }
 
+/// Only the host chooses a signer. A package can see its public identity.
+interface managed-wallet {
+  use types.{host-error};
+  enum purpose { lookup, reserve, prepare, disconnect }
+  enum binding-status { pending, restricted, active, disabled }
+  record binding {
+    /// Opaque generation. Include this in the signed continuation state.
+    id: string,
+    address: string,
+    public-key: string,
+    /// Public identifier as the external service reports it.
+    identifier: string,
+    /// Public service-specific facts. No credential material.
+    attributes: string,
+    expires-at-ms: u64,
+    status: binding-status,
+    /// Host-allocated monotonic value scoped to this generation.
+    sequence: u64,
+  }
+  /// Owner, publisher, release and tool are determined by the host. Refused in
+  /// `describe` and in every `reader` export.
+  resolve: func(reason: purpose, network: string, account: option<string>, options: string) -> result<option<binding>, host-error>;
+  /// Available only to the independently invoked, approved service handler.
+  /// The host checks phase and destination and injects sealed credentials.
+  request: func(command: string) -> result<string, host-error>;
+}
+
 interface continuation {
   use types.{host-error};
 
@@ -635,6 +662,7 @@ world %package {
   import quotes;
   import venue;
   import continuation;
+  import managed-wallet;
   import trace;
 
   use types.{manifest, call-context, outcome, tool-error};

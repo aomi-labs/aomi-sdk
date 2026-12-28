@@ -42,6 +42,27 @@ use crate::bindings::aomi::package::types::{
 use crate::portfolio::ReadCtx;
 use crate::{Ctx, Result, Tool};
 
+/// A service handler is deliberately absent from the model's tool list.
+/// The host invokes it on an isolated instance of the reviewed component.
+pub trait Service {
+    async fn handle(input: &str) -> Result<serde_json::Value>;
+}
+
+pub struct IsService;
+
+impl<T: Service> Export<IsService> for T {
+    async fn call_tool(name: &str, args: &str, _: &Ctx) -> Option<Result<WitOutcome>> {
+        if name != "@service" {
+            return None;
+        }
+        Some(
+            T::handle(args)
+                .await
+                .and_then(|v| crate::Outcome::data(v).wit()),
+        )
+    }
+}
+
 /// Marker for [`Export`] on a [`Tool`].
 pub struct IsTool;
 /// Marker for [`Export`] on a position reader.

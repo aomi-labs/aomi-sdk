@@ -1397,6 +1397,10 @@ calls:
             "an empty list allows nothing",
         ),
         (
+            toml.replace("mode: [1, 2]", "mode: 3..=2"),
+            r#""3..=2" is not a uint8: the range is empty"#,
+        ),
+        (
             toml.replace("desc.minReturnAmount", "desc"),
             "$nonzero needs a scalar",
         ),

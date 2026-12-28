@@ -24,6 +24,7 @@ pub const EVM_CHAINS: &[(&str, u64)] = &[
     ("ethereum", 1),
     ("sepolia", 11155111),
     ("arbitrum", 42161),
+    ("arbitrum-sepolia", 421614),
     ("optimism", 10),
     ("polygon", 137),
     ("base", 8453),

@@ -271,8 +271,9 @@ impl Approvals {
 }
 
 /// What a checked argument must be: `"$wallet"`, `"$<label>"` (that
-/// contract on the same chain), `"$nonzero"`, an exact value, or a list of
-/// these, any one of which will do.
+/// contract on the same chain), `"$nonzero"`, an exact value, a range
+/// `min..=max` on an integer, `0x` hex with `$wallet` in it on `bytes`, or
+/// a list of these, any one of which will do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Expect {
@@ -2007,8 +2008,7 @@ impl Slot {
             Expect::Bool(b) => b.to_string(),
         };
         match (&self.kind, item) {
-            (_, Some(ty)) => ty
-                .coerce_str(&literal)
+            (_, Some(ty)) => ArgCheck::form(ty, &literal)
                 .map(drop)
                 .map_err(|e| format!("{literal:?} is not a {ty}: {e}")),
             (Kind::Account | Kind::Svm { pubkey: true }, _) => {

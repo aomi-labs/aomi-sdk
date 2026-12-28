@@ -64,6 +64,7 @@
               "ethereum",
               "sepolia",
               "arbitrum",
+              "arbitrum-sepolia",
               "optimism",
               "polygon",
               "base",
@@ -278,6 +279,17 @@
             "string",
             "null"
           ]
+        },
+        "wallet": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/WalletPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -573,7 +585,7 @@
           "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
         }
       ],
-      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, or a list of\nthese, any one of which will do."
+      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, a range\n`min..=max` on an integer, `0x` hex with `$wallet` in it on `bytes`, or\na list of these, any one of which will do."
     },
     "FieldRule": {
       "enum": [
@@ -656,6 +668,12 @@
       ],
       "type": "object"
     },
+    "InitialWalletMode": {
+      "enum": [
+        "ask"
+      ],
+      "type": "string"
+    },
     "LimitsConfig": {
       "description": "`[limits]` as written; [`crate::Limits::new`] clamps it.",
       "properties": {
@@ -701,6 +719,24 @@
         "person"
       ],
       "type": "string"
+    },
+    "OwnerDeposit": {
+      "additionalProperties": false,
+      "properties": {
+        "chain": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "chain"
+      ],
+      "type": "object"
     },
     "PacedHost": {
       "additionalProperties": false,
@@ -762,6 +798,7 @@
               "ethereum",
               "sepolia",
               "arbitrum",
+              "arbitrum-sepolia",
               "optimism",
               "polygon",
               "base",
@@ -1438,6 +1475,60 @@
         "instant"
       ],
       "type": "string"
+    },
+    "WalletPolicy": {
+      "additionalProperties": false,
+      "description": "Request to reserve a managed wallet on explicit connection. New keys\nalways start in Ask. Only the account holder can enable Instant.",
+      "properties": {
+        "agent": {
+          "type": "boolean"
+        },
+        "ask_only": {
+          "type": "boolean"
+        },
+        "default": {
+          "$ref": "#/definitions/InitialWalletMode"
+        },
+        "deposit": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OwnerDeposit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool whose batch the owner's own browser wallet signs in chat to\nfund the account, and its chain. Only a verified release gets it."
+        },
+        "hosts": {
+          "description": "Exact subset of HTTP hosts available to the isolated service\nhandler. No service transport is available when omitted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "make_on": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "note": {
+          "type": "string"
+        },
+        "portfolio": {
+          "description": "This package can discover service accounts for a connected owner.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "agent",
+        "default",
+        "ask_only",
+        "make_on",
+        "note"
+      ],
+      "type": "object"
     },
     "WalletRules": {
       "additionalProperties": false,

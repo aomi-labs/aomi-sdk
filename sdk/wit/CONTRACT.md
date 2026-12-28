@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.2.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.2.0`, including 2.0 and 2.1 imports (§15).
+Current version: **`aomi:package@2.3.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.3.0`, including 2.0, 2.1 and 2.2 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.2.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.3.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -363,7 +363,7 @@ redacted:
 | `http_host_not_allowed`, `http_not_granted`, `http_redirect_refused`, `http_limit`, `http_paced` | §6 |
 | `chain_not_allowed`, `chain_method_not_allowed`, `view_unsupported`, `chain_read_limit`, `chain_read_failed` | §5 |
 | `secret_missing`, `secret_not_revealable`, `continue_in_dm` | §6 |
-| `prepared_not_declared`, `prepared_field_forbidden`, `evidence_invalid`, `sign_not_declared` | §3 |
+| `prepared_not_declared`, `prepared_field_forbidden`, `evidence_invalid`, `sign_not_declared` | §3; `managed-wallet` without a `wallet`, or where it is refused (§16, 2.3.0) |
 | `continuation_invalid` | §4 |
 | `package_off` | the package is not on in this chat |
 | `package_unavailable` | the release could not be loaded this call; try again later |
@@ -462,7 +462,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.2.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.3.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -491,6 +491,28 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.3.0** (26 Dec 2026) combines the 2.2.0 `venue` / `permissions.readers` additions and the
+  optional `managed-wallet` / `@service` additions into one served minor (§2a, §6, §15). Existing
+  2.0, 2.1 and 2.2 imports remain served unchanged. A package with a declared
+  wallet may ask for the public binding of the selected owner. The host checks
+  the package identity, tool, network, account and purpose on every call.
+  Only an explicit connect can reserve a key. Lookup cannot create one.
+  The binding holds a generation, monotonic sequence and opaque public attributes.
+  The host invokes the reserved `@service` entry independently of model tools.
+  Only that isolated call has a request channel: `managed-wallet.request` from a
+  tool, a reader or `describe` is `sign_not_declared`. A reader has no managed
+  wallet at all: `managed-wallet.resolve` there is `sign_not_declared` for every
+  purpose, lookup included, and the host's wallet code is not asked. The wallet envelope covers
+  the exact release digest. Changed code requires fresh operator approval.
+  Signing still requires a validated sign outcome and a matching generation.
+  A missing declaration returns sign_not_declared. Hosts without a binding
+  may answer lookup with none. Hosts without a provider must refuse writes.
+  Disabled covers local disconnect while a remote revocation is pending.
+  A retired binding is absent on subsequent lookups.
+  The verification envelope binds wallet access. Adding a wallet or moving
+  from Ask-only to optional Instant requires fresh approval. Packages without
+  a wallet keep their previous envelope hash. The native fixture host returns
+  no binding on a declared lookup and records refusals even if caught.
 - **2.2.0** (26 Dec 2026) adds the optional `venue` import and `permissions.readers` (§2a, §6).
 - **2.1.0** (20 Dec 2026) adds the optional typed quotes import (§2a).
 - **2.0.0** (10 Dec 2026, one cut, §15): the read-only door (§2a): exported interface `reader`

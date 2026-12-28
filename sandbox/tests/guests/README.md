@@ -39,6 +39,17 @@ cargo build -p sandbox-venue-reader-guest --target wasm32-wasip2 --release
 # copy target/wasm32-wasip2/release/sandbox_venue_reader_guest.wasm to sandbox/tests/fixtures/venue_reader.wasm
 ```
 
+The committed `venue_reader.wasm` is a contract 2.2 build and also proves that a 2.2 component
+still loads. Keep a 2.2 build when you rebuild it for a newer contract.
+
+`wallet/` (package `sandbox-wallet-guest`) declares a managed wallet and tries its imports from a
+tool, a reader and the service handler (contract 2.3).
+
+```sh
+cargo build -p sandbox-wallet-guest --target wasm32-wasip2 --release
+# copy target/wasm32-wasip2/release/sandbox_wallet_guest.wasm to sandbox/tests/fixtures/wallet.wasm
+```
+
 `../fixtures/hello_reader.wasm` and `keyed_header.wasm` (with their `*.aomi.toml`) are the
 aomi-sdk examples `sdk/examples/hello-reader` and `keyed-header` as of the reader door with `discover` (contract 2.0).
 Rebuild: `cargo build -p <example> --target wasm32-wasip2 --release`, then copy `<example>.wasm` and the example's `aomi.toml`.

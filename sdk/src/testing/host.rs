@@ -39,6 +39,14 @@ pub(crate) trait Host {
     fn reveal(&self, slot: &str) -> Result<String, HostError>;
     fn http(&self, request: Outbound) -> Result<Response, Error>;
     fn log(&self, level: Level, message: &str);
+    fn managed_wallet(
+        &self,
+        reason: crate::Purpose,
+        network: &str,
+        account: Option<String>,
+        options: String,
+    ) -> Result<Option<crate::Binding>, HostError>;
+    fn service_request(&self, command: &str) -> Result<String, HostError>;
     fn signed_transaction(&self) -> Result<Option<String>, HostError>;
     fn trace(&self, summary: &crate::bindings::aomi::package::trace::Summary);
 }
@@ -89,7 +97,8 @@ pub(crate) fn evm_read(
 }
 
 /// A native chain for running readers and tools outside the sandbox (a
-/// backend's own tests, a harness): answers `evm-read`.
+/// backend's own tests, a harness): answers `evm-read`, and a managed
+/// service's `managed-wallet.request` when it implements that.
 /// Every other host import panics under it.
 pub trait ChainHost {
     fn evm_read(
@@ -99,6 +108,9 @@ pub trait ChainHost {
         method: &str,
         params: &str,
     ) -> Result<ReadReply, HostError>;
+    fn service_request(&self, _command: &str) -> Result<String, HostError> {
+        panic!("service request under a ChainHost")
+    }
 }
 
 struct Chain(Rc<dyn ChainHost>);
@@ -133,6 +145,18 @@ impl Host for Chain {
     }
     fn log(&self, level: Level, message: &str) {
         eprintln!("[{level:?}] {message}");
+    }
+    fn managed_wallet(
+        &self,
+        _: crate::Purpose,
+        _: &str,
+        _: Option<String>,
+        _: String,
+    ) -> Result<Option<crate::Binding>, HostError> {
+        panic!("managed wallet under a ChainHost")
+    }
+    fn service_request(&self, command: &str) -> Result<String, HostError> {
+        self.0.service_request(command)
     }
     fn signed_transaction(&self) -> Result<Option<String>, HostError> {
         Ok(None)
@@ -178,6 +202,24 @@ pub(crate) fn log(level: Level, message: &str) {
         Some(host) => host.log(level, message),
         None => eprintln!("[{level:?}] {message}"),
     }
+}
+
+pub(crate) fn managed_wallet(
+    reason: crate::Purpose,
+    network: &str,
+    account: Option<&str>,
+    options: &str,
+) -> Result<Option<crate::Binding>, HostError> {
+    installed("managed-wallet.resolve").managed_wallet(
+        reason,
+        network,
+        account.map(str::to_owned),
+        options.into(),
+    )
+}
+
+pub(crate) fn service_request(command: &str) -> Result<String, HostError> {
+    installed("managed-wallet.request").service_request(command)
 }
 
 pub(crate) fn signed_transaction() -> Result<Option<String>, HostError> {

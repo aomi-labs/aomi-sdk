@@ -590,6 +590,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "aomi-actions"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aomi-build-core"
 version = "8.0.0"
 dependencies = [
@@ -695,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sandbox"
-version = "8.2.0"
+version = "8.3.0"
 dependencies = [
  "aomi-sandbox",
  "async-trait",
@@ -727,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk"
-version = "8.2.2"
+version = "8.3.0"
 dependencies = [
  "alloy-json-rpc",
  "alloy-primitives",
@@ -760,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk-macros"
-version = "8.1.2"
+version = "8.2.0"
 dependencies = [
  "alloy-json-abi",
  "proc-macro2",
@@ -4461,6 +4469,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sandbox-wallet-guest"
+version = "0.1.0"
+dependencies = [
+ "aomi-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "saphyr-parser"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6186,7 +6202,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
