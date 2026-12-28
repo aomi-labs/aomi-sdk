@@ -1,10 +1,12 @@
 //! A Solana-only reader for the sandbox tests, built with aomi-sdk's `svm`
 //! feature alone: it confirms stake accounts by prefix, discovers one stake
 //! account per wallet (as a `claim: api` reader's API would), and reads each
-//! account as a staked position of the wallet.
+//! account as a staked position of the wallet. An account named `Perp<size>`
+//! is a perp of that size.
 
 use aomi_sdk::Result;
-use aomi_sdk::portfolio::{Account, Contract, Portfolio, Position, ReadCtx, Staked, Wallet};
+use aomi_sdk::portfolio::venue::{Holding, Instrument, Side};
+use aomi_sdk::portfolio::{Account, Contract, Perp, Portfolio, Position, ReadCtx, Staked, Wallet};
 
 const WSOL: &str = "So11111111111111111111111111111111111111112";
 
@@ -24,14 +26,30 @@ impl Portfolio for Stakes {
 
     async fn read(accounts: Vec<Account>, wallet: &Wallet, _: &ReadCtx) -> Result<Vec<Position>> {
         let owner = wallet.svm()?;
-        Ok((accounts.into_iter())
+        (accounts.into_iter())
             .map(|Account(key)| {
-                Staked::new(key)
-                    .id(owner)
-                    .staked(WSOL, 1_000_000_000u64)
-                    .into()
+                let Some(size) = key.strip_prefix("Perp").map(str::to_owned) else {
+                    let stake = Staked::new(key).id(owner);
+                    return Ok(stake.staked(WSOL, 1_000_000_000u64).into());
+                };
+                Perp::new(key).id(owner).holding(Holding {
+                    instrument: Instrument {
+                        venue: "venue".into(),
+                        symbol: "SOL".into(),
+                        settlement: "USD".into(),
+                    },
+                    account: owner.into(),
+                    side: Side::Short,
+                    size,
+                    entry: Some("150.5".into()),
+                    mark: None,
+                    unrealized_pnl: None,
+                    liquidation: None,
+                    leverage: None,
+                    margin: None,
+                })
             })
-            .collect())
+            .collect()
     }
 }
 

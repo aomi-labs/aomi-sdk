@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Contract `aomi:package@2.4.0` adds `venue.hold-position`: a perp position
+  names its market, side, size and prices as the venue does.
+  `Perp::holding` replaces `Perp::long`, `Perp::short` and `Perp::quoted`, and
+  `aomi_sandbox::ReadOutput` returns the holdings as `perps`. Existing
+  components work unchanged. SDK and sandbox 8.4.0.
+
 Contract `aomi:package@2.3.0` combines the `venue` / `permissions.readers`
 additions with `managed-wallet`, service accounts, an opaque public key
 binding and a private `@service` handler for managed packages. The verification

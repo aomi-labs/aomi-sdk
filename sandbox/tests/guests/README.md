@@ -24,7 +24,7 @@ cargo build -p sandbox-abuse-guest --target wasm32-wasip2 --release --features d
 ```
 
 `svm-reader/` (package `sandbox-svm-reader-guest`) is a position reader built with aomi-sdk's
-`svm` feature alone (no EVM). Rebuild it after changing the SDK's reader glue or `wit/`:
+`svm` feature alone (no EVM), with a perp that names its market (contract 2.4). Rebuild it after changing the SDK's reader glue or `wit/`:
 
 ```sh
 cargo build -p sandbox-svm-reader-guest --target wasm32-wasip2 --release

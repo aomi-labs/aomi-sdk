@@ -13,6 +13,13 @@ impl Portfolio for Accounts {
     const NAME: &'static str = "v3_accounts";
     type Item = Address;
 
+    async fn discover(_: &Wallet, ctx: &ReadCtx) -> Result<Vec<Address>> {
+        Ok([pool::ADDRESS, prime_pool::ADDRESS]
+            .into_iter()
+            .filter_map(|market| ctx.deployed(market).ok())
+            .collect())
+    }
+
     async fn read(pools: Vec<Address>, wallet: &Wallet, ctx: &ReadCtx) -> Result<Vec<Position>> {
         let user = wallet.evm()?;
         // Round 1: each market's addresses provider and reserves.
