@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `aomi build doctor` warns about what a person would see unfinished: a package
+  without an `icon`, contracts without a `name` when there are several, tokens
+  without a `tokens` entry and wrappers without `underlying`. Its toolchain check
+  looks at the `rustc` cargo runs, so a Homebrew Rust ahead of rustup's is named
+  before the build fails.
+
 - Contract `aomi:package@2.4.0` adds `venue.hold-position`: a perp position
   names its market, side, size and prices as the venue does.
   `Perp::holding` replaces `Perp::long`, `Perp::short` and `Perp::quoted`, and

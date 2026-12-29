@@ -919,8 +919,13 @@ fn doctor_warns_on_scaffold_copy_and_accepts_base_sepolia() {
     let report = findings(root);
     assert_eq!(report["ok"], true, "{report}");
     let warnings = report["findings"].as_array().unwrap();
-    assert_eq!(warnings.len(), 3, "{report}");
-    for field in ["package.description", "skill rates", "skills/rates.md"] {
+    assert_eq!(warnings.len(), 4, "{report}");
+    for field in [
+        "package.description",
+        "skill rates",
+        "skills/rates.md",
+        "no icon",
+    ] {
         assert!(
             warnings.iter().any(|f| f["level"] == "warn"
                 && f["subject"] == "packages/rates"
@@ -932,8 +937,12 @@ fn doctor_warns_on_scaffold_copy_and_accepts_base_sepolia() {
     let text = std::fs::read_to_string(&file)
         .unwrap()
         .replace("TODO: ", "")
-        .replace("  engine:", "  chains: [base-sepolia]\n  engine:");
+        .replace(
+            "  engine:",
+            "  icon: icon.svg\n  chains: [base-sepolia]\n  engine:",
+        );
     std::fs::write(file, text).unwrap();
+    std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
     std::fs::write(
         package.join("skills/rates.md"),
         "# Rates\n\nRead current rates.",
@@ -942,6 +951,138 @@ fn doctor_warns_on_scaffold_copy_and_accepts_base_sepolia() {
     assert_eq!(findings(&package), json!({"ok": true, "findings": []}));
     assert_eq!(aomi_sdk::chain::evm_chain_name(84532), Some("base-sepolia"));
     assert!(aomi_spec::CHAINS.contains(&("base-sepolia", aomi_sandbox::Family::Evm, Some(84532))));
+}
+
+/// A package that works but looks unfinished to a person: each finding names
+/// the labels and what to write, and a finished one has none.
+#[test]
+fn doctor_teaches_icons_names_and_tokens() {
+    const FINISHED: &str = r#"package:
+  name: vaults
+  display_name: Vaults
+  description: Deposit in vaults.
+  version: 1.0.0
+  engine: ^2.0
+  icon: icon.svg
+contracts:
+  router:
+    name: "Vault router"
+    addresses: { base: "0x0000000000000000000000000000000000000001" }
+  factory:
+    name: "Vault factory"
+    addresses: { base: "0x0000000000000000000000000000000000000002" }
+  usdc:
+    addresses: { base: "0x0000000000000000000000000000000000000003" }
+  dai:
+    abi: abi/token.json
+    addresses: { base: "0x0000000000000000000000000000000000000004" }
+  share:
+    abi: abi/share.json
+    addresses: { base: "0x0000000000000000000000000000000000000005" }
+  found:
+    name: "Any vault"
+    abi: abi/share.json
+    claim: { parent: factory }
+tokens:
+  usdc: aomi/tokens
+  dai: aomi/tokens
+  share: { symbol: vUSDC, name: Vault USDC, decimals: 18, underlying: usdc }
+calls:
+  router:
+    spender: [usdc]
+    functions: { deposit: {} }
+"#;
+    let root = tempfile::tempdir().unwrap();
+    let package = root.path().join("vaults");
+    std::fs::create_dir_all(package.join("abi")).unwrap();
+    std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
+    let view = |name: &str, inputs: Value| json!({"type": "function", "name": name, "stateMutability": "view", "inputs": inputs, "outputs": []});
+    let token = [
+        view("symbol", json!([])),
+        view("decimals", json!([])),
+        view("balanceOf", json!([{"name": "owner", "type": "address"}])),
+    ];
+    let share = [&token[..], &[view("asset", json!([]))]].concat();
+    let router = json!([{"type": "function", "name": "deposit", "stateMutability": "nonpayable", "inputs": [], "outputs": []}]);
+    for (name, abi) in [
+        ("token", json!(token)),
+        ("share", json!(share)),
+        ("router", router),
+    ] {
+        std::fs::write(package.join(format!("abi/{name}.json")), abi.to_string()).unwrap();
+    }
+    let messages = |yaml: &str| -> Vec<String> {
+        std::fs::write(package.join("aomi.yaml"), yaml).unwrap();
+        let report = findings(&package);
+        assert_eq!(report["ok"], true, "{report}");
+        (report["findings"].as_array().unwrap().iter())
+            .map(|f| f["message"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(messages(FINISHED), Vec::<String>::new());
+
+    let unfinished = FINISHED
+        .replace("  icon: icon.svg\n", "")
+        .replace("    name: \"Vault router\"\n", "")
+        .replace("    name: \"Vault factory\"\n", "")
+        .replace("  usdc: aomi/tokens\n  dai: aomi/tokens\n", "")
+        .replace(", underlying: usdc", "");
+    let found = messages(&unfinished);
+    assert_eq!(found.len(), 4, "{found:?}");
+    for (message, start) in found.iter().zip([
+        "no icon",
+        "contracts without a name: factory, router;",
+        "tokens without a tokens entry: dai, usdc;",
+        "tokens that wrap another without underlying: share;",
+    ]) {
+        assert!(message.starts_with(start), "{message}");
+    }
+
+    // One contract is the package itself: it needs no name.
+    let single = "contracts:\n  router:\n    addresses: { base: \"0x0000000000000000000000000000000000000001\" }\n";
+    let head = FINISHED.split("contracts:").next().unwrap();
+    assert_eq!(messages(&format!("{head}{single}")), Vec::<String>::new());
+}
+
+/// The `rustc` cargo runs decides, not what rustup lists: Homebrew's has no
+/// wasm target however many rustup installed.
+#[cfg(unix)]
+#[test]
+fn doctor_checks_the_rustc_cargo_uses() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let package = root.path().join("hello-reader");
+    std::fs::create_dir(&package).unwrap();
+    std::fs::write(package.join("aomi.yaml"), hello()).unwrap();
+    std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
+    std::fs::write(package.join("Cargo.toml"), "").unwrap();
+    let rustc = root.path().join("rustc");
+    let message = |sysroot: &Path| {
+        std::fs::write(&rustc, format!("#!/bin/sh\necho '{}'\n", sysroot.display())).unwrap();
+        std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_aomi-build-core"))
+            .args(["doctor", path(&package)])
+            .env("RUSTC", &rustc)
+            .output()
+            .unwrap();
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        report["findings"][0]["message"].as_str().map(str::to_owned)
+    };
+    let homebrew = root.path().join("Cellar/rust/1.98.0");
+    let said = message(&homebrew).unwrap();
+    assert!(
+        said.contains(path(&homebrew)) && said.contains("https://rustup.rs"),
+        "{said}"
+    );
+    let toolchain = root.path().join("toolchains/stable");
+    let said = message(&toolchain).unwrap();
+    assert!(
+        said.ends_with("; run rustup target add wasm32-wasip2"),
+        "{said}"
+    );
+    std::fs::create_dir_all(toolchain.join("lib/rustlib/wasm32-wasip2")).unwrap();
+    assert_eq!(message(&toolchain), None);
 }
 
 #[test]
@@ -1275,8 +1416,9 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("reader");
     std::fs::create_dir(&package).unwrap();
-    let manifest = "package:\n  name: reader\n  display_name: Reader\n  description: Reads chains\n  version: 1.0.0\n  engine: ^2\n  chains: [svm]\npermissions:\n  transactions: [svm]\n";
+    let manifest = "package:\n  name: reader\n  display_name: Reader\n  description: Reads chains\n  version: 1.0.0\n  engine: ^2\n  icon: icon.svg\n  chains: [svm]\npermissions:\n  transactions: [svm]\n";
     std::fs::write(package.join("aomi.yaml"), manifest).unwrap();
+    std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
     let root = "project:\n  publisher: alice\npackages: [reader]\nagents:\n  - name: demo\n    display_name: Demo\n    model_cost: builder\n    audience: public\n    wallet_rules: { families: [svm] }\n    chains: [evm, solana]\n";
     std::fs::write(dir.path().join("aomi.yaml"), root).unwrap();
     let (report, _) = core(&["doctor", path(dir.path())]);
