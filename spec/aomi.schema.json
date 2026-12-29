@@ -49,7 +49,7 @@
       "properties": {
         "allowed_origins": {
           "default": [],
-          "description": "Websites that may embed the agent, each `https://host` with an optional\nport and no path. Empty means none. Aomi's own chat always may.",
+          "description": "Websites that may embed the agent, each `https://host` with an optional\nport and no path. Empty means none, except that anyone may embed a\n`public` agent. Aomi's own chat always may.",
           "items": {
             "type": "string"
           },
@@ -364,6 +364,11 @@
       "description": "The functions the agent may send on one contract, each with its rule:\nwritten out in `functions`, or taken whole from another label by `same_as`.",
       "oneOf": [
         {
+          "not": {
+            "required": [
+              "same_as"
+            ]
+          },
           "required": [
             "functions"
           ]

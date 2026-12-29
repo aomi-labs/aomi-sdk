@@ -99,7 +99,8 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_token_key: Option<String>,
     /// Websites that may embed the agent, each `https://host` with an optional
-    /// port and no path. Empty means none. Aomi's own chat always may.
+    /// port and no path. Empty means none, except that anyone may embed a
+    /// `public` agent. Aomi's own chat always may.
     #[serde(default)]
     pub allowed_origins: Vec<String>,
     /// How the agent connects to and creates wallets. Left out, it asks before

@@ -206,7 +206,8 @@ impl Doctor {
         let (mut undeclared, mut wrappers) = (Vec::new(), Vec::new());
         let mut unguarded = Vec::new();
         for (label, d) in &descriptor.contracts {
-            if d.claim.is_some() && !d.writes.is_empty() {
+            let spends = !matches!(&d.approval_spender, Approvals::Known(false));
+            if d.claim.is_some() && (spends || !d.writes.is_empty()) {
                 unguarded.push(label.as_str());
             }
             let reads = |signature: &str| d.reads.iter().any(|read| read == signature);

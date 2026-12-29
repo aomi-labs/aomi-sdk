@@ -282,7 +282,7 @@ pub struct PriceMethod {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("oneOf" = [
-    { "required": ["functions"] },
+    { "required": ["functions"], "not": { "required": ["same_as"] } },
     { "required": ["same_as"], "maxProperties": 1 },
 ]))]
 pub struct Calls {

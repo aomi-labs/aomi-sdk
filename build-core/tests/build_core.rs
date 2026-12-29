@@ -1039,14 +1039,17 @@ calls:
         assert!(message.starts_with(start), "{message}");
     }
 
-    let claimed = messages(&format!(
-        "{FINISHED}  found:\n    functions: {{ \"redeem(uint256)\": {{}} }}\n"
-    ));
-    assert_eq!(claimed.len(), 1, "{claimed:?}");
-    assert!(
-        claimed[0].starts_with("calls rules that check nothing: found;"),
-        "{claimed:?}"
-    );
+    for rules in [
+        "{ functions: { \"redeem(uint256)\": {} } }",
+        "{ spender: true, functions: {} }",
+    ] {
+        let found = messages(&format!("{FINISHED}  found: {rules}\n"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("calls rules that check nothing: found;"),
+            "{found:?}"
+        );
+    }
 
     // One contract is the package itself: it needs no name.
     let single = "contracts:\n  router:\n    addresses: { base: \"0x0000000000000000000000000000000000000001\" }\n";

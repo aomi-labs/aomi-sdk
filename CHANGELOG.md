@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `doctor` warns about `calls` rules on a contract found by `claim`: without a
-  fixed address they check nothing.
+  fixed address they check nothing. The same goes for a `spender` there.
 
 - `aomi-build-core record <folder> <case> --tool <name>` runs one tool call
   against live HTTP and RPC and writes `fixtures/<case>.json`. It replays the

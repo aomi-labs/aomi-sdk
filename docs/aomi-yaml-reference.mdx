@@ -56,7 +56,7 @@ One agent.
 | `display_name` | yes | The name people see for the agent. Not empty. |
 | `model_cost` | yes | Who pays for the model: `builder` or `person`, the one chatting. |
 | `name` | yes | The agent's id under your publisher, lowercase `[a-z0-9-]`. |
-| `allowed_origins` | no | Websites that may embed the agent, each `https://host` with an optional port and no path. Empty means none. Aomi's own chat always may. |
+| `allowed_origins` | no | Websites that may embed the agent, each `https://host` with an optional port and no path. Empty means none, except that anyone may embed a `public` agent. Aomi's own chat always may. |
 | `chains` | no | Chain names or family wildcards (`evm:*`, `svm:*`) the agent works on. Left out, it is every chain of its packages. Not an empty list. |
 | `defaults` | no | Packages that start on in the agent's chats and that a person can turn off, written as in `packages`. |
 | `exclude` | no | Packages to leave out of what `packages`, `defaults` and `extends` bring in: `publisher/name` or `tag:<tag>`, without a range. It always wins. |

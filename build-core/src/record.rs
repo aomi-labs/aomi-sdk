@@ -53,21 +53,16 @@ pub struct Record {
     secret: Vec<(String, String)>,
 }
 
-/// Reply headers that say nothing about the answer, or must not be kept.
-const DROPPED: [&str; 13] = [
-    "age",
-    "alt-svc",
-    "connection",
-    "content-length",
-    "date",
-    "keep-alive",
-    "nel",
-    "report-to",
-    "server",
-    "set-cookie",
-    "strict-transport-security",
-    "transfer-encoding",
-    "via",
+/// The reply headers a case keeps. The rest say nothing about the answer or
+/// may hold what must not be saved, such as a cookie or a new token. A tool
+/// that reads another one fails the replay, so its case is written by hand.
+const KEPT: [&str; 6] = [
+    "content-type",
+    "etag",
+    "last-modified",
+    "link",
+    "location",
+    "retry-after",
 ];
 
 fn rpc(text: &str) -> Result<(AgentChain, String), String> {
@@ -320,9 +315,7 @@ impl Live {
         let reply = request.send().await.map_err(lost)?;
         let status = reply.status().as_u16();
         let headers = (reply.headers().iter())
-            .filter(|(name, _)| {
-                !DROPPED.contains(&name.as_str()) && !name.as_str().starts_with("cf-")
-            })
+            .filter(|(name, _)| KEPT.contains(&name.as_str()))
             .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
             .collect();
         let text = String::from_utf8(reply.bytes().await.map_err(lost)?.into())
