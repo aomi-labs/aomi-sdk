@@ -1002,7 +1002,8 @@ calls:
         view("decimals", json!([])),
         view("balanceOf", json!([{"name": "owner", "type": "address"}])),
     ];
-    let share = [&token[..], &[view("asset", json!([]))]].concat();
+    let redeem = json!({"type": "function", "name": "redeem", "stateMutability": "nonpayable", "inputs": [{"name": "shares", "type": "uint256"}], "outputs": []});
+    let share = [&token[..], &[view("asset", json!([])), redeem]].concat();
     let router = json!([{"type": "function", "name": "deposit", "stateMutability": "nonpayable", "inputs": [], "outputs": []}]);
     for (name, abi) in [
         ("token", json!(token)),
@@ -1037,6 +1038,15 @@ calls:
     ]) {
         assert!(message.starts_with(start), "{message}");
     }
+
+    let claimed = messages(&format!(
+        "{FINISHED}  found:\n    functions: {{ \"redeem(uint256)\": {{}} }}\n"
+    ));
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    assert!(
+        claimed[0].starts_with("calls rules that check nothing: found;"),
+        "{claimed:?}"
+    );
 
     // One contract is the package itself: it needs no name.
     let single = "contracts:\n  router:\n    addresses: { base: \"0x0000000000000000000000000000000000000001\" }\n";

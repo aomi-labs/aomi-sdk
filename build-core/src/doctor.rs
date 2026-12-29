@@ -165,7 +165,7 @@ impl Doctor {
                         );
                     }
                 }
-                self.branding(subject, &bundle);
+                self.unfinished(subject, &bundle);
                 let name = &manifest.config.package.name;
                 if folder.file_name().is_some_and(|f| f != name.as_str()) {
                     let message = format!("the folder is not named after the package {name}");
@@ -184,8 +184,9 @@ impl Doctor {
     }
 
     /// What a person sees worse than it could be: a missing logo, contracts
-    /// shown by address and tokens shown without their symbol.
-    fn branding(&mut self, subject: &str, bundle: &Bundle) {
+    /// shown by address and tokens shown without their symbol. Also rules that
+    /// look like protection and are none.
+    fn unfinished(&mut self, subject: &str, bundle: &Bundle) {
         let manifest = bundle.manifest();
         if manifest.icon.is_none() {
             let message = "no icon, so people see this package without its logo; add a square, single-color SVG and write icon: icon.svg under package";
@@ -203,7 +204,11 @@ impl Doctor {
             .collect();
         let (mut contracts, mut unnamed) = (0, Vec::new());
         let (mut undeclared, mut wrappers) = (Vec::new(), Vec::new());
+        let mut unguarded = Vec::new();
         for (label, d) in &descriptor.contracts {
+            if d.claim.is_some() && !d.writes.is_empty() {
+                unguarded.push(label.as_str());
+            }
             let reads = |signature: &str| d.reads.iter().any(|read| read == signature);
             if manifest.extras.tokens.contains_key(label) {
                 let wraps = ["asset()", "getUnderlyingToken()", "underlying()"];
@@ -224,6 +229,13 @@ impl Doctor {
             if d.name.is_none() {
                 unnamed.push(label.as_str());
             }
+        }
+        if !unguarded.is_empty() {
+            let message = format!(
+                "calls rules that check nothing: {}; a contract found by a claim rule has no fixed address to check a call against. Give it addresses, or call it through a contract that has them",
+                unguarded.join(", ")
+            );
+            self.push(Level::Warn, subject, message);
         }
         if contracts > 1 && !unnamed.is_empty() {
             let message = format!(

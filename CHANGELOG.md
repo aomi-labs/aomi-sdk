@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `doctor` warns about `calls` rules on a contract found by `claim`: without a
+  fixed address they check nothing.
+
 - `aomi-build-core record <folder> <case> --tool <name>` runs one tool call
   against live HTTP and RPC and writes `fixtures/<case>.json`. It replays the
   case before saving it, puts made-up values in place of secrets and never
