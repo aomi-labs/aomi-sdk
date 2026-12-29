@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `calls.<label>: { same_as: <label> }` gives a contract every rule of another
+  label (functions, warn, titles, spender, payable, guard), so similar contracts
+  no longer repeat them. A host built before refuses the key. Spec 8.1.0.
+
 - `aomi build doctor` warns about what a person would see unfinished: a package
   without an `icon`, contracts without a `name` when there are several, tokens
   without a `tokens` entry and wrappers without `underlying`. Its toolchain check

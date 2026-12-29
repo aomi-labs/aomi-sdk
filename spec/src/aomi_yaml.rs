@@ -224,12 +224,22 @@ pub struct PriceMethod {
     pub oracle: Option<IndexMap<String, String>>,
 }
 
-/// The functions the agent may send on one contract, each with its rule.
+/// The functions the agent may send on one contract, each with its rule:
+/// written out in `functions`, or taken whole from another label by `same_as`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    { "required": ["functions"] },
+    { "required": ["same_as"], "maxProperties": 1 },
+]))]
 pub struct Calls {
+    /// The label under `calls` whose rules this contract has too: functions,
+    /// warnings, titles, spender, payable and guard. Written alone.
+    #[serde(default)]
+    pub same_as: Option<String>,
     /// Function → rule (argument → what it must be); `{}` is no rule.
-    pub functions: IndexMap<String, IndexMap<String, Expect>>,
+    #[serde(default)]
+    pub functions: Option<IndexMap<String, IndexMap<String, Expect>>>,
     /// Functions → arguments that only warn.
     #[serde(default)]
     pub warn: IndexMap<String, IndexMap<String, Expect>>,
@@ -245,6 +255,42 @@ pub struct Calls {
     /// Function → the few words a person sees for it (`"Supply {asset}"`).
     #[serde(default)]
     pub titles: IndexMap<String, String>,
+}
+
+impl Calls {
+    /// The rules `label` has in `all`: its own, or those of the label its
+    /// `same_as` names, which must be written out there.
+    fn of<'a>(all: &'a IndexMap<String, Self>, label: &str) -> Result<&'a Self, String> {
+        let own = &all[label];
+        let Some(other) = &own.same_as else {
+            return match own.functions {
+                Some(_) => Ok(own),
+                None => Err(format!(
+                    "calls.{label}: write functions, or same_as: <another label under calls>"
+                )),
+            };
+        };
+        let alone = own.functions.is_none()
+            && own.warn.is_empty()
+            && own.spender.is_none()
+            && own.payable.is_empty()
+            && own.guard.is_none()
+            && own.titles.is_empty();
+        if !alone {
+            return Err(format!(
+                "calls.{label}: same_as stands alone; remove the other keys, or write the rules out"
+            ));
+        }
+        match all.get(other) {
+            None => Err(format!(
+                "calls.{label}.same_as: {other} is not a label under calls"
+            )),
+            Some(target) if target.same_as.is_some() => Err(format!(
+                "calls.{label}.same_as: {other} is itself same_as; name the label that has the rules"
+            )),
+            Some(_) => Self::of(all, other),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -589,16 +635,18 @@ fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras
         contracts.insert(label.clone(), Value::Object(entry));
     }
 
-    for (label, calls) in &file.calls {
+    for label in file.calls.keys() {
         let at = |e: String| format!("calls.{label}.{e}");
         let entry = contracts
             .get_mut(label)
             .and_then(Value::as_object_mut)
             .ok_or_else(|| format!("calls.{label}: {label} is not a contracts label"))?;
         let family = family_of(entry, &file.contracts[label]);
-        let names: Vec<&String> = calls.functions.keys().collect();
+        let calls = Calls::of(&file.calls, label)?;
+        let functions = calls.functions.iter().flatten();
+        let names: Vec<&String> = functions.clone().map(|(name, _)| name).collect();
         entry.insert("write".into(), json!(names));
-        let checks: Map<String, Value> = (calls.functions.iter())
+        let checks: Map<String, Value> = functions
             .filter(|(_, rule)| !rule.is_empty())
             .map(|(name, rule)| (name.clone(), json!(rule)))
             .collect();
@@ -945,6 +993,58 @@ mod tests {
             e.contains("calls.nope: nope is not a contracts label"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn same_as_takes_another_labels_rules_whole() {
+        let contract = |label: &str, n: u8| {
+            format!(
+                "  {label}: {{ addresses: {{ base: \"0x000000000000000000000000000000000000000{n}\" }} }}\n"
+            )
+        };
+        let contracts = format!(
+            "contracts:\n{}{}",
+            contract("core", 1),
+            contract("prime", 2)
+        );
+        let core = "calls:\n  core:\n    spender: true\n    payable: [supplyETH]\n    guard: aave\n    warn: { supply: { amount: $nonzero } }\n    titles: { supply: \"Supply {asset}\" }\n    functions: { supply: { onBehalfOf: $wallet }, supplyETH: {} }\n";
+        let (v, _) = yaml(&format!("{contracts}{core}  prime: {{ same_as: core }}\n")).unwrap();
+        let rows = |label: &str| {
+            let mut row = v["contracts"][label].clone();
+            row.as_object_mut().unwrap().remove("address");
+            row
+        };
+        assert_eq!(rows("prime"), rows("core"));
+        assert_eq!(
+            rows("prime")["check"]["supply"],
+            json!({ "onBehalfOf": "$wallet" })
+        );
+
+        for (prime, error) in [
+            (
+                "{ same_as: core, functions: {} }",
+                "calls.prime: same_as stands alone",
+            ),
+            (
+                "{ same_as: core, payable: [supplyETH] }",
+                "calls.prime: same_as stands alone",
+            ),
+            (
+                "{ same_as: pool }",
+                "calls.prime.same_as: pool is not a label under calls",
+            ),
+            (
+                "{ same_as: prime }",
+                "calls.prime.same_as: prime is itself same_as",
+            ),
+            (
+                "{ spender: true }",
+                "calls.prime: write functions, or same_as",
+            ),
+        ] {
+            let e = yaml(&format!("{contracts}{core}  prime: {prime}\n")).unwrap_err();
+            assert!(e.starts_with(error), "{e}");
+        }
     }
 
     #[test]

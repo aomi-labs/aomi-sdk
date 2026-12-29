@@ -1227,6 +1227,29 @@ contracts:
             assert!(e.contains("claim.confirm: isVault must take"), "{e}");
         }
 
+        /// `same_as` copies rules, not an interface: the contract without the
+        /// function is the one named.
+        #[test]
+        fn same_as_needs_the_functions_in_both_interfaces() {
+            let rest = format!(
+                "contracts:\n  core: {{ addresses: {{ base: {ADDR} }} }}\n  prime: {{ addresses: {{ base: \"0x0000000000000000000000000000000000000002\" }} }}\ncalls:\n  core: {{ functions: {{ supply: {{ to: $wallet }} }} }}\n  prime: {{ same_as: core }}\n"
+            );
+            let pool = abi(&[("supply", &["address to"], &[])], &[]);
+            let other = abi(&[("deposit", &["address to"], &[])], &[]);
+            let files = |prime: &Vec<u8>| {
+                [
+                    ("abi/core.json", pool.clone()),
+                    ("abi/prime.json", prime.clone()),
+                ]
+            };
+            compiled(&rest, &files(&pool)).unwrap();
+            let e = compiled(&rest, &files(&other)).unwrap_err();
+            assert_eq!(
+                e,
+                "[contracts.prime] write supply is not a function in the ABI"
+            );
+        }
+
         #[test]
         fn the_answer_comes_from_a_contract_at_a_fixed_address() {
             let rest = "contracts:\n  registry:\n    claim: { api: rust }\n  atoken:\n    claim: { parent: registry }\npermissions:\n  http: [api.example.com]\n";

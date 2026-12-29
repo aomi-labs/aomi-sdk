@@ -328,7 +328,20 @@
     },
     "Calls": {
       "additionalProperties": false,
-      "description": "The functions the agent may send on one contract, each with its rule.",
+      "description": "The functions the agent may send on one contract, each with its rule:\nwritten out in `functions`, or taken whole from another label by `same_as`.",
+      "oneOf": [
+        {
+          "required": [
+            "functions"
+          ]
+        },
+        {
+          "maxProperties": 1,
+          "required": [
+            "same_as"
+          ]
+        }
+      ],
       "properties": {
         "functions": {
           "additionalProperties": {
@@ -337,8 +350,12 @@
             },
             "type": "object"
           },
+          "default": null,
           "description": "Function → rule (argument → what it must be); `{}` is no rule.",
-          "type": "object"
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "guard": {
           "default": null,
@@ -355,6 +372,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "same_as": {
+          "default": null,
+          "description": "The label under `calls` whose rules this contract has too: functions,\nwarnings, titles, spender, payable and guard. Written alone.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "spender": {
           "anyOf": [
@@ -387,9 +412,6 @@
           "type": "object"
         }
       },
-      "required": [
-        "functions"
-      ],
       "type": "object"
     },
     "Claim": {

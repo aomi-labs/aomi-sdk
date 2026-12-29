@@ -290,10 +290,24 @@ is `spec/aomi.schema.json`. YAML rules: one document; addresses are quoted strin
 | `package` | yes | `name` (`[a-z0-9-]`, the tool prefix), `display_name`, `description`, `version` (semver, the same version is never published twice), `engine` (a Cargo range over `aomi:package` versions, `^2.0`); optional `chains`, `icon`, `tags`, `skills` (`{ id, path, description }`), `guards` (path of `guards.json`, until guards move into `calls`) |
 | `contracts` | no | per label (`[a-z0-9-]`): `name`, `abi` or `idl` (path; `abi/<label>.json` / `idl/<label>.json` when left out), `icon`, and either `addresses` (by chain name) or `claim` (exactly one of `address` (a `label.function` returning `address[]`, or addresses by chain), `parent` (+ `confirm`, a function of the parent taking an address and returning bool), `nft`, `account { program, type, owner }`, `api: rust`); `uses` is reserved |
 | `tokens` | no | per label: a reference (`publisher/package:name`; a bare `publisher/package` only for a contract label of the same name, matched by address) or a definition (`address` unless a contract of the same label has it, `symbol`, `name`, `decimals` (one number or one per chain; required, held to the chain when the release is approved), `underlying`, `price`: `market` \| `{ market: id }` \| `{ rate }` (needs `underlying`) \| `{ oracle }`, `icon`, `tags`, `alias`). Every token fact compiles into its label's `descriptor.json` entry (`token`), so the release's envelope binds it. A native coin is a label whose every address is `native` (below) |
-| `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a builtin id) |
+| `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a builtin id); or `same_as: <label>` alone, which takes all of these from another label under `calls` |
 | `portfolio` | no | `watch`: contract label → event → exactly one of `position`, `holder`, `range: [a, b]`, each an argument of the event |
 | `permissions` | no | `http` (host names, or `{ host, rate, burst, weights, max_wait, skip_with }`), `secrets` (§6), `limits` (§9), `transactions` (`evm`, `svm`), `signatures` |
 | `uses`, `parts` | no | reserved: refused until resolving a part to one release at publish is built |
+
+**One rule for similar contracts.** `calls.<label>: { same_as: <other label> }` gives a contract
+every rule of another one. It is resolved while `aomi.yaml` is read, so the descriptor, the guards
+and the envelope hold the rules under both labels as if written twice. No other key goes beside it,
+the label it names must have an entry under `calls` with its own `functions`, and each contract's
+own interface must have those functions. It needs no `engine` minor (nothing of `aomi:package`
+changes); a host built before it refuses the key.
+
+```yaml
+calls:
+  core:
+    functions: { supply: { onBehalfOf: $wallet }, withdraw: { to: $wallet } }
+  prime: { same_as: core }
+```
 
 **Native coins.** The token registry (`aomi/tokens`) declares every served chain's native coin
 as data: a `contracts` label whose addresses are all the literal `native` (the asset key
@@ -332,7 +346,8 @@ permissions:
 
 The build refuses (each with the key path): an unknown key (naming where a 1.x key went); an
 unquoted address; a contract with neither or both of `addresses` and `claim`, or two claim
-rules; a claim function missing from the named contract's ABI or of the wrong shape, or on a
+rules; `same_as` beside another key, or naming a label without
+`functions` of its own; a claim function missing from the named contract's ABI or of the wrong shape, or on a
 contract without a fixed address; a token definition without an address; a price with zero
 or two methods, or `rate` without `underlying`; a watched event or argument not in the ABI;
 `api: rust` without an `http` host; `uses`/`parts` (not yet resolved); a `native` address
