@@ -1232,6 +1232,15 @@ fn gen_types_match_descriptor() {
     }
     let (made, ok) = core(&["gen", path(&package)]);
     assert!(ok, "{made}");
+    // What `calls` leaves out gets no types, and `gen` says so.
+    assert_eq!(
+        made["untyped"],
+        json!([
+            "gateway: no call types for borrowETH(address,uint256,uint256,uint16), repayETH(address,uint256,uint256,address); list a function under calls.gateway.functions to get one",
+            "pool: no call types for repayWithATokens(address,uint256,uint256), setUserUseReserveAsCollateral(address,bool); list a function under calls.pool.functions to get one",
+            "usdc: no call types for transfer(address,uint256); list a function under calls.usdc.functions to get one"
+        ])
+    );
 
     let out = dir.path().join("aave.tar");
     let descriptor_path = package.join("generated/descriptor.json");

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `aomi build gen` names the ABI functions it generated no call types for
+  (`untyped`): those that change state and are not listed under `calls`.
+
 - `calls.<label>: { same_as: <label> }` gives a contract every rule of another
   label (functions, warn, titles, spender, payable, guard), so similar contracts
   no longer repeat them. A host built before refuses the key. Spec 8.1.0.
