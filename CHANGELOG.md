@@ -23,6 +23,11 @@ supported. SDK and sandbox 8.3.0, macros 8.2.0.
   signer's 20 bytes at each `$wallet`. A malformed form fails the build and
   the row check; a host built before refuses both as invalid values.
 
+- A bytes layout can leave gaps: `$any(n)` is `n` bytes of any value, so
+  `0x01$any(32)$wallet` holds for a 1, any 32 bytes, then the signer, at
+  exactly that length. A layout of gaps alone needs no signer. A host built
+  before refuses a layout with a gap as an invalid value.
+
 - `aomi_actions::Refusal` types a service's refusal by the code of its error
   reply: `service_rejected` for a complete answer that breaks a rule, anything
   else unavailable. A native `testing::ChainHost` can answer a managed
