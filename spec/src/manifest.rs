@@ -422,8 +422,14 @@ impl PackageManifest {
     }
 
     /// What a release packed or published now must say: `engine`, not an
-    /// old key, and a `version`. Only stored releases read without them.
+    /// old key, and a `version`, and no TypeScript. Only stored releases read
+    /// otherwise.
     pub(crate) fn new_release(&self) -> Result<(), ReleaseRejection> {
+        if !self.extras.typescript.is_empty() {
+            return Err(invalid(
+                "remove `modules` and `imports`; TypeScript belongs in a workflow, not in a package",
+            ));
+        }
         match self.old_engine_key {
             Some("contract") => {
                 return Err(invalid(

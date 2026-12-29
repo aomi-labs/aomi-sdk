@@ -240,14 +240,6 @@ impl Bundle {
         let toml = read(MANIFEST)?;
         let manifest = PackageManifest::parse(manifest_text(&toml)?)?;
         manifest.new_release()?;
-        if !manifest.extras.typescript.is_empty() {
-            return Err(ReleaseRejection::new(
-                RejectionCode::ManifestInvalid,
-                format!(
-                    "{MANIFEST}: remove `modules` and `imports`; TypeScript belongs in a workflow, not in a package"
-                ),
-            ));
-        }
         let mut members = BTreeMap::from([(MANIFEST.to_owned(), toml)]);
         let optional = manifest.optional();
         for path in manifest.members() {
