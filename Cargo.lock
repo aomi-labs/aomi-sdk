@@ -3696,6 +3696,7 @@ dependencies = [
  "aomi-sdk",
  "async-trait",
  "erc4626",
+ "evm-lend",
  "serde",
  "serde_json",
  "tokio",

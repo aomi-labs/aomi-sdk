@@ -43,7 +43,7 @@ crates=()
 for dir in "${rust[@]}"; do crates+=(-p "$(basename "$dir")"); done
 cargo build --locked --release --target wasm32-wasip2 "${crates[@]}" -p hello-reader
 
-# The portfolio examples export readers. Replay the same cases as the
+# The portfolio examples and evm-lend export readers. Replay the same cases as the
 # native tests through the components built above, under their own permissions.
 cargo test --locked -p portfolio-examples --test readers -- --ignored
 

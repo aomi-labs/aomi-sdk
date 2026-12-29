@@ -5,10 +5,10 @@ project, as `aomi build init` leaves it: a root `aomi.yaml` and `packages/<name>
 
 | Example | What it shows |
 |---|---|
-| `evm-lend/` | A package with `[contracts]` money checks on Base (Aave V3 pool) and one Rust tool (`position`) that reads through `contracts!()` and `chain::evm`. Three fixtures. |
-| `solana-stake/` | A package with an Anchor IDL (Marinade) and `[contracts]` account checks, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
+| `evm-lend/` | The package to copy: icon, named contracts, a registry token and an own receipt token, guards on every write (Aave V3 pool on Base), one Rust tool (`position`) and a `portfolio` reader. Three fixtures; the reader is tested in `portfolio/tests`. |
+| `solana-stake/` | A package with an Anchor IDL (Marinade) and account checks in `calls`, and one Rust tool (`stage_stake`) that decodes a venue's unsigned transaction with `svm::Transaction` and stages it. Three fixtures. |
 | `portfolio/` | Three portfolio readers for Aave V3 lending, ERC-4626 vaults and Uniswap V2 pool shares. Native and component tests replay the same block-pinned calls. |
-| `agent-project/` | A project with one text-only package and an agent that `extends = "aomi/main"`. |
+| `agent-project/` | A project with one text-only package and an agent that `extends: aomi/main`. |
 
 Run one as a builder would:
 
@@ -39,7 +39,7 @@ Notes:
 - `generated/descriptor.json` is committed: `contracts!()` compiles it, and publishing refuses a
   component built from another one. `aomi build gen` rewrites it from `aomi.yaml`;
   `generated/contracts.ts` is not committed.
-- A package with `[contracts]` entries and tools must compile `aomi_sdk::contracts!()`.
+- A package with contracts and tools must compile their types: `aomi_sdk::package!` does, or `aomi_sdk::contracts!()`.
   `solana-stake` uses `staking::ADDRESS` and enables `svm` to decode transactions.
 - `solana-stake/.../idl/staking.json` is Marinade's IDL as curated in the packages repo. The
   fixture transaction was built with `@solana/web3.js` 1.98.4: an unsigned legacy transaction with

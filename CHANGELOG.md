@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `examples/evm-lend` is a complete public package to copy: icon, names, a
+  registry token and a receipt token, a guard on every write and a portfolio
+  reader. It now supplies and withdraws USDC only.
+
 - `CONTRACT.md` describes the manifest by its `aomi.yaml` keys throughout. It no
   longer says a package declares no title (`calls.<label>.titles` is checked and
   stored, and not shown), that `parts` and `uses` are refused, or that a token

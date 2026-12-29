@@ -1,15 +1,16 @@
-//! evm-lend: one read tool over the `[contracts.pool]` entry of aomi.toml.
-//! Staging `supply` and `withdraw` needs no code: the skill tells the
-//! model to stage them, and the host checks them against `[contracts]`.
+//! evm-lend: a `position` tool and a portfolio reader over the contracts in
+//! `aomi.yaml`. Staging `supply` and `withdraw` needs no code: the skill tells
+//! the model to stage them, and the host checks them against `calls`.
 
 use aomi_sdk::alloy::primitives::{Address, U256, hex};
 use aomi_sdk::alloy::sol_types::SolCall;
+use aomi_sdk::portfolio::{self, Lending, Portfolio, ReadCtx, Wallet};
 use aomi_sdk::{Ctx, Family, Outcome, Result, Tool, chain, err};
 use serde_json::json;
 
-// One module per `[contracts.<label>]`: `pool::ADDRESS` and the call types of
-// its ABI, from the `generated/descriptor.json` that `aomi build gen` writes.
-// `package!` below also brings in the contract types (`pool::ADDRESS`, ...).
+// `package!` below makes one module per contract, with its `ADDRESS` and the
+// call types of its ABI, from the `generated/descriptor.json` that
+// `aomi build gen` writes.
 
 /// Base's EVM chain id: `chain::evm` takes the number.
 const BASE: u64 = 8453;
@@ -43,7 +44,7 @@ impl Tool for Position {
             .iter()
             .find(|(chain, _)| *chain == "base")
             .map(|(_, address)| *address)
-            .ok_or_else(|| err("not_deployed", "aomi.toml has no base address for pool"))?;
+            .ok_or_else(|| err("not_deployed", "aomi.yaml has no base address for pool"))?;
 
         let data = pool::getUserAccountDataCall { user }.abi_encode();
         let reply = chain::evm(BASE)
@@ -81,7 +82,61 @@ fn health(factor: U256, debt: U256) -> String {
     format!("{}.{:02}", hundredths / 100, hundredths % 100)
 }
 
-aomi_sdk::package!(Position);
+/// What the wallet supplied and borrowed, for the portfolio page.
+pub struct Account;
+
+impl Portfolio for Account {
+    const NAME: &'static str = "account";
+    type Item = Address;
+
+    async fn discover(_: &Wallet, ctx: &ReadCtx) -> Result<Vec<Address>> {
+        Ok(vec![ctx.deployed(pool::ADDRESS)?])
+    }
+
+    async fn read(
+        pools: Vec<Address>,
+        wallet: &Wallet,
+        ctx: &ReadCtx,
+    ) -> Result<Vec<portfolio::Position>> {
+        let user = wallet.evm()?;
+        let provider = ctx.deployed(data_provider::ADDRESS)?;
+        let mut positions = Vec::new();
+        for pool in pools {
+            let mut batch = ctx.batch();
+            let reserves = batch.add(pool, &pool::getReservesListCall {});
+            let reserves = batch.run().await?.get(reserves)?;
+
+            // One batch counts as one read, however many reserves it asks for.
+            let mut batch = ctx.batch();
+            let slots: Vec<_> = reserves
+                .into_iter()
+                .map(|asset| {
+                    let call = data_provider::getUserReserveDataCall { asset, user };
+                    (asset, batch.add(provider, &call))
+                })
+                .collect();
+            let replies = batch.run().await?;
+
+            let mut account = Lending::new(pool);
+            for (asset, slot) in slots {
+                let reserve = replies.get(slot)?;
+                if !reserve.currentATokenBalance.is_zero() {
+                    account = account.supplied(asset, reserve.currentATokenBalance);
+                }
+                let debt = reserve.currentVariableDebt + reserve.currentStableDebt;
+                if !debt.is_zero() {
+                    account = account.borrowed(asset, debt);
+                }
+            }
+            if !account.is_empty() {
+                positions.push(account.into());
+            }
+        }
+        Ok(positions)
+    }
+}
+
+aomi_sdk::package!(Position, Account);
 
 #[cfg(test)]
 mod tests {
