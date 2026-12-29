@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `docs/aomi-yaml-reference.mdx` is the whole `aomi.yaml` as a page, generated
+  from the schema: every field, and every form an argument rule in `calls` takes.
+
 - Every field in `aomi.schema.json` has a description, so an editor explains the
   whole of `aomi.yaml`.
 

@@ -218,16 +218,16 @@ pub struct TokenDefinition {
     #[serde(default)]
     pub address: Option<IndexMap<String, String>>,
     /// The ticker people see, exactly as on chain: 1 to 16 ASCII letters,
-    /// digits or `. _ + $ -`. Required.
-    #[serde(default)]
+    /// digits or `. _ + $ -`.
+    #[schemars(required)]
     pub symbol: Option<String>,
     /// The token's full name, exactly as on chain: 1 to 40 characters on one
-    /// line. Required.
-    #[serde(default)]
+    /// line.
+    #[schemars(required)]
     pub name: Option<String>,
-    /// Its decimals, one number or one per chain, at most 36. Required, and
-    /// compared with the chain before the release is approved.
-    #[serde(default)]
+    /// Its decimals, one number or one per chain, at most 36. Compared with the
+    /// chain before the release is approved.
+    #[schemars(required)]
     pub decimals: Option<Decimals>,
     /// The token it stands for, by label or reference, when it is a wrapper,
     /// receipt, vault share or debt. People see that token's logo with yours in

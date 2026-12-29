@@ -282,7 +282,7 @@ list of paths) and `agents:` (each agent: `name`, `display_name`, `voice`, `chai
 under it in one pass (a package: its `onchain.toml`, the `contracts!()` line and
 `[tools.<name>]` into each Tool's `WRITES` and `ICON`), and proves the parsed project
 identical and each compiled `descriptor.json` byte-identical. The JSON Schema
-is `spec/aomi.schema.json`. YAML rules: one document; addresses are quoted strings (an unquoted
+is `spec/aomi.schema.json`, and `docs/aomi-yaml-reference.mdx` is every field of it as a page. YAML rules: one document; addresses are quoted strings (an unquoted
 `0x…` is refused); keys are unique; no anchors, aliases or tags.
 
 | Section | Req. | Holds |
@@ -294,6 +294,11 @@ is `spec/aomi.schema.json`. YAML rules: one document; addresses are quoted strin
 | `portfolio` | no | `watch`: contract label → event → exactly one of `position`, `holder`, `range: [a, b]`, each an argument of the event |
 | `permissions` | no | `http` (host names, or `{ host, rate, burst, weights, max_wait, skip_with }`), `secrets` (§6), `limits` (§9), `transactions` (`evm`, `svm`), `signatures` |
 | `uses`, `parts` | no | reserved: refused until resolving a part to one release at publish is built |
+
+**`calls` and `claim`.** `calls` cannot guard a contract found by a `claim` rule. A guard row belongs
+to a chain and an address, and a claimed contract has none in the file: its `calls` compile and give
+call types, but produce no row and no line in the agent's guidance. Give the contract `addresses` to
+guard it.
 
 **One rule for similar contracts.** `calls.<label>: { same_as: <other label> }` gives a contract
 every rule of another one. It is resolved while `aomi.yaml` is read, so the descriptor, the guards

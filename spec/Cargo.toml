@@ -51,3 +51,7 @@ tokio = { version = "1.47.0", features = ["full"] }
 [[test]]
 name = "schema"
 required-features = ["release"]
+
+[[test]]
+name = "reference"
+required-features = ["release"]

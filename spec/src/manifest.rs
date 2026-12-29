@@ -1253,6 +1253,26 @@ contracts:
             );
         }
 
+        /// `calls` on a claimed contract compile but guard nothing and reach
+        /// no agent, as the reference says.
+        #[test]
+        fn calls_on_a_claimed_contract_guard_nothing() {
+            let m = manifest(
+                "  chains: [base]\n",
+                "contracts:\n  vault: { claim: { api: rust } }\ncalls:\n  vault: { functions: { supply: { to: $wallet } } }\n",
+            )
+            .unwrap();
+            let vault = abi(&[("supply", &["address to"], &[])], &[]);
+            let members = BTreeMap::from([("abi/vault.json".to_owned(), vault)]);
+            let descriptor = m.descriptor(&members).unwrap().unwrap();
+            let guards = descriptor
+                .guards("alice/example", &members, &crate::EvaluatorIds)
+                .unwrap();
+            assert!(guards.writes.is_empty());
+            let base = [aomi_sandbox::Chain::Evm(8453)];
+            assert_eq!(descriptor.guidance("alice/example", &base), "");
+        }
+
         #[test]
         fn the_answer_comes_from_a_contract_at_a_fixed_address() {
             let rest = "contracts:\n  registry:\n    claim: { api: rust }\n  atoken:\n    claim: { parent: registry }\npermissions:\n  http: [api.example.com]\n";

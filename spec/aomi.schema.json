@@ -578,25 +578,6 @@
       },
       "type": "object"
     },
-    "Decimals": {
-      "anyOf": [
-        {
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "additionalProperties": {
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "type": "object"
-        }
-      ]
-    },
     "Expect": {
       "anyOf": [
         {
@@ -673,13 +654,13 @@
               "$ref": "#/definitions/AsOf"
             }
           ],
-          "description": "Where the reply says when the venue computed it."
+          "description": "Where the reply says when the venue computed it: `{ ms: <pointer> }` or\n`{ s: <pointer> }`, a JSON pointer to a Unix time."
         },
         "body": {
           "additionalProperties": {
             "$ref": "#/definitions/GrantField"
           },
-          "description": "Top-level fields of a POST's JSON body by name; at least one lists its\nallowed values, which names the operation.",
+          "description": "The top-level fields a POST's JSON body may have, written as in `query`.\nAt least one lists its allowed values.",
           "type": "object"
         },
         "host": {
@@ -695,14 +676,14 @@
           "description": "`GET` or `POST`."
         },
         "path": {
-          "description": "The exact path. A segment may be `{account}`, the account the host\nreads for, or `{any}`, one identifier.",
+          "description": "The exact path. A segment may be `{account}`, the account that is read,\nor `{any}`, one identifier.",
           "type": "string"
         },
         "query": {
           "additionalProperties": {
             "$ref": "#/definitions/GrantField"
           },
-          "description": "Query fields by name.",
+          "description": "The query fields it may have, by name, each `account`, `any` or a list\nof allowed values.",
           "type": "object"
         }
       },
@@ -1486,14 +1467,22 @@
         "decimals": {
           "anyOf": [
             {
-              "$ref": "#/definitions/Decimals"
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
             },
             {
-              "type": "null"
+              "additionalProperties": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "object"
             }
           ],
-          "default": null,
-          "description": "Its decimals, one number or one per chain, at most 36. Required, and\ncompared with the chain before the release is approved."
+          "description": "Its decimals, one number or one per chain, at most 36. Compared with the\nchain before the release is approved."
         },
         "icon": {
           "default": null,
@@ -1504,12 +1493,8 @@
           ]
         },
         "name": {
-          "default": null,
-          "description": "The token's full name, exactly as on chain: 1 to 40 characters on one\nline. Required.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The token's full name, exactly as on chain: 1 to 40 characters on one\nline.",
+          "type": "string"
         },
         "price": {
           "anyOf": [
@@ -1523,12 +1508,8 @@
           "description": "How it is priced: `market`, or one of `market`, `rate` and `oracle` with\na value. The market price when left out."
         },
         "symbol": {
-          "default": null,
-          "description": "The ticker people see, exactly as on chain: 1 to 16 ASCII letters,\ndigits or `. _ + $ -`. Required.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The ticker people see, exactly as on chain: 1 to 16 ASCII letters,\ndigits or `. _ + $ -`.",
+          "type": "string"
         },
         "tags": {
           "default": [],
@@ -1547,6 +1528,11 @@
           ]
         }
       },
+      "required": [
+        "symbol",
+        "name",
+        "decimals"
+      ],
       "type": "object"
     },
     "TokenOwner": {
