@@ -65,33 +65,43 @@ pub struct PackageConfig {
     pub tools: BTreeMap<String, ToolConfig>,
 }
 
-/// Request to reserve a managed wallet on explicit connection. New keys
-/// always start in Ask. Only the account holder can enable Instant.
+/// A wallet the package's service manages for each person, made only when they
+/// connect. It always starts in Ask.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WalletPolicy {
+    /// Always `true`.
     pub agent: bool,
+    /// Always `ask`: a new wallet asks before it signs.
     pub default: InitialWalletMode,
+    /// Whether the wallet can never sign instantly. When `false`, the person
+    /// may allow it.
     pub ask_only: bool,
-    /// This package can discover service accounts for a connected owner.
+    /// Whether the package can find the accounts a person already has at the
+    /// service.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub portfolio: bool,
-    /// Exact subset of HTTP hosts available to the isolated service
-    /// handler. No service transport is available when omitted.
+    /// Which of the `permissions.http` hosts the service handler may call. None
+    /// when left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// The tools that may make the wallet, by short name. At least one.
     pub make_on: Vec<String>,
+    /// What the wallet is for, shown to the person. At most 256 bytes.
     pub note: String,
-    /// The tool whose batch the owner's own browser wallet signs in chat to
-    /// fund the account, and its chain. Only a verified release gets it.
+    /// The tool whose transactions fund the account from the person's own
+    /// wallet. Verified releases only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deposit: Option<OwnerDeposit>,
 }
 
+/// How a person funds a managed wallet's account.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerDeposit {
+    /// The deposit tool's short name.
     pub tool: String,
+    /// The EVM chain id the deposit is sent on.
     pub chain: u64,
 }
 
@@ -147,29 +157,37 @@ pub struct PackageInfo {
     pub name: String,
 }
 
-/// One `[[secrets]]` slot. Exactly one use: `header` (with optional `format`),
+/// A key the package's requests need, used in exactly one way: `header`,
 /// `query`, `hmac` or `reveal`.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SecretSlot {
+    /// The slot's name, used when setting its value.
     pub name: String,
-    /// Help text shown in Build and the Library when configuring this secret.
+    /// Help text shown in Build and the Library where the value is entered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub description: Option<String>,
+    /// Whose key it is: `builder` for yours, `person` for each user's own.
     pub owner: SecretOwner,
+    /// Whether a tool call fails when no value is set.
     #[serde(default)]
     pub required: bool,
-    /// The hosts this slot is injected into.
+    /// The hosts that receive the value, each also in `permissions.http`.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// The request header that carries the value.
     pub header: Option<String>,
-    /// `Bearer {}`-style template for `header`.
+    /// With `header`: the text around the value, such as `Bearer {}`.
     pub format: Option<String>,
+    /// The query parameter that carries the value.
     pub query: Option<String>,
+    /// Whether the code may sign with the value, without seeing it.
     #[serde(default)]
     pub hmac: bool,
+    /// With `hmac`: how the key is written, `utf8` or `base64`.
     #[serde(default)]
     pub encoding: SecretEncoding,
+    /// Whether the code may read the value itself. `builder` keys only.
     #[serde(default)]
     pub reveal: bool,
 }
@@ -217,24 +235,30 @@ pub struct Capabilities {
     pub signatures: Vec<SignatureCapability>,
 }
 
+/// One kind of message a package may ask a person to sign.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SignatureCapability {
+    /// The kind of message: `evm-typed-data`, `evm-message` or `svm-message`.
     pub kind: SignatureKind,
+    /// For typed data: the domains it may be for.
     #[serde(default)]
     pub domains: Vec<SignatureDomain>,
+    /// For typed data: the message types allowed.
     #[serde(default)]
     pub primary_types: Vec<String>,
 }
 
-/// A typed-data domain a package may ask to sign. One with a `chain_id`
-/// names its `verifying_contract`; one without is chain-independent (Circle
-/// Gateway's `GatewayWallet`) and matches only a domain with no `chainId`
-/// and exactly its `name`, `version` and `verifying_contract`.
+/// A typed-data domain. With `chain_id` it needs `verifying_contract`; without
+/// one it matches only messages that name no chain.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SignatureDomain {
+    /// The domain's EVM chain id.
     pub chain_id: Option<u64>,
+    /// The contract that checks the signature.
     pub verifying_contract: Option<String>,
+    /// The domain's name.
     pub name: Option<String>,
+    /// The domain's version.
     pub version: Option<String>,
 }
 
@@ -252,12 +276,16 @@ impl SignatureDomain {
     }
 }
 
-/// `[limits]` as written; [`crate::Limits::new`] clamps it.
+/// Limits for each tool call.
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 pub struct LimitsConfig {
+    /// Seconds a call may take: 30 when left out, at most 120.
     pub timeout_s: Option<u64>,
+    /// Memory in MiB: 64 when left out, at most 256.
     pub memory_mib: Option<u64>,
+    /// HTTP requests: 16 when left out, at most 64.
     pub http_requests: Option<u32>,
+    /// Chain reads: 32 when left out, at most 128.
     pub chain_reads: Option<u32>,
 }
 

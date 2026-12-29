@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Every field in `aomi.schema.json` has a description, so an editor explains the
+  whole of `aomi.yaml`.
+
 - `aomi build gen` names the ABI functions it generated no call types for
   (`untyped`): those that change state and are not listed under `calls`.
 

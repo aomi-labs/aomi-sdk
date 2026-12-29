@@ -21,29 +21,43 @@ use aomi_sandbox::yaml::{Node, from_node, load};
 /// The file name.
 pub const AOMI_YAML: &str = "aomi.yaml";
 
-/// The whole `aomi.yaml`.
+/// A package: what it is, the contracts and tokens it uses, what the agent may
+/// send and what its code may reach.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AomiYaml {
+    /// The package's identity, looks and skills.
     pub package: Package,
+    /// A wallet this package's service manages for each person, for venues that
+    /// need their own key.
     #[serde(default)]
     pub wallet: Option<aomi_sandbox::WalletPolicy>,
-    /// The part of another package this one is a fork of:
-    /// `publisher/package:part@range`.
+    /// The part of another package that reads this one's contracts:
+    /// `publisher/package:part@range`. The contracts here need a `claim`.
     #[serde(default)]
     pub uses: Option<String>,
-    /// Named protocol versions, each with its own contracts, tokens, calls
-    /// and skill.
+    /// Named versions of a protocol, each with its own contracts, tokens, calls
+    /// and skill. Labels stay unique across parts.
     #[serde(default)]
     pub parts: IndexMap<String, Part>,
+    /// The contracts the package works with, each under a label (`[a-z0-9-]`,
+    /// not `wallet` or `nonzero`) that the rest of the file uses.
     #[serde(default)]
     pub contracts: IndexMap<String, ContractYaml>,
+    /// The tokens the package touches, each under a label: that of its
+    /// contract, or its own with an `address`. People then see symbols and
+    /// logos, not addresses.
     #[serde(default)]
     pub tokens: IndexMap<String, TokenYaml>,
+    /// The functions the agent may send, by contract label, and what their
+    /// arguments must be. A broken rule refuses the transaction.
     #[serde(default)]
     pub calls: IndexMap<String, Calls>,
+    /// Events that tell Aomi when to read a person's positions again.
     #[serde(default)]
     pub portfolio: Option<Portfolio>,
+    /// What the package's code may reach and ask for. Nothing is allowed unless
+    /// listed.
     #[serde(default)]
     pub permissions: Option<Permissions>,
     /// With `imports`, read only so that a published release opens
@@ -56,77 +70,98 @@ pub struct AomiYaml {
     pub imports: Vec<String>,
 }
 
+/// The package's identity, looks and skills.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Package {
-    /// Lowercase id, unique per publisher: `[a-z0-9-]`.
+    /// The package's id under your publisher, lowercase `[a-z0-9-]`, and the
+    /// prefix of its tools.
     pub name: String,
-    /// What users see, 1 to 40 characters.
+    /// The name people see, 1 to 40 characters on one line.
     pub display_name: String,
-    /// One sentence.
+    /// One sentence on what the package does, for the Library and the model.
     pub description: String,
-    /// The package's semver version.
+    /// The release's semantic version, such as `1.4.0`. Each can be published
+    /// once.
     pub version: String,
-    /// The `aomi:package` versions it works with, e.g. `^2.0`.
+    /// The range of Aomi's package interface it works with, such as `^2.0`.
     pub engine: String,
-    /// Chain names or family wildcards (`evm:*`); defaults to the chains of
-    /// its contract addresses, none for a chain-neutral package.
+    /// Chain names or family wildcards (`evm:*`, `svm:*`) it works on. Left
+    /// out, the chains of its contract addresses.
     #[serde(default)]
     #[schemars(schema_with = "crate::vocabulary::chains_schema")]
     pub chains: Option<Vec<String>>,
-    /// Path of a square monochrome SVG.
+    /// Path of the package's logo: a square, single-color `.svg` of at most 32
+    /// KB, drawn in `currentColor`.
     #[serde(default)]
     pub icon: Option<String>,
-    /// Words from the host list.
+    /// What the package is for, each once: `lending`, `dex`, `bridge`,
+    /// `staking`, `perps`, `prediction`, `payments`, `yield`, `rwa`, `nft`,
+    /// `data`, `social` or `wallet`.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Instructions the model loads when they fit the request.
     #[serde(default)]
     pub skills: Vec<Skill>,
-    /// Path of `guards.json` (carried from 1.x until guards move into calls).
+    /// Path of a `guards.json` with checks that `calls` cannot express. Most
+    /// packages need none.
     #[serde(default)]
     pub guards: Option<String>,
 }
 
+/// One version of a protocol inside a package.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
+    /// The version's name, which also tells the model when to load its skill.
+    /// Not empty.
     pub name: String,
+    /// Path of the `.md` skill for this version.
     #[serde(default)]
     pub skill: Option<String>,
+    /// This version's contracts, as in the top-level `contracts`. At least one.
     #[serde(default)]
     pub contracts: IndexMap<String, ContractYaml>,
+    /// This version's tokens, as in the top-level `tokens`.
     #[serde(default)]
     pub tokens: IndexMap<String, TokenYaml>,
+    /// What the agent may send on this version's contracts, as in the top-level
+    /// `calls`.
     #[serde(default)]
     pub calls: IndexMap<String, Calls>,
+    /// The events to watch on this version's contracts.
     #[serde(default)]
     pub portfolio: Option<Portfolio>,
 }
 
+/// A contract or program: `addresses`, or a `claim` rule that finds it.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ContractYaml {
-    /// Display name.
+    /// The name people see, such as `Aave pool`. Without one, a package with
+    /// several contracts shows their addresses.
     #[serde(default)]
     pub name: Option<String>,
-    /// Path of the ABI (EVM).
+    /// Path of its ABI, for an EVM contract. `abi/<label>.json` when left out.
     #[serde(default)]
     pub abi: Option<String>,
-    /// Path of the IDL (Solana).
+    /// Path of its IDL, for a Solana program. `idl/<label>.json` when left out.
     #[serde(default)]
     pub idl: Option<String>,
-    /// By chain name, the address (a quoted string), or `native` on every
-    /// chain for that chain's native coin (a token definition of the same
-    /// label gives its facts).
+    /// Its address on each chain, by chain name, always in quotes. `native` on
+    /// every chain makes it the chain's own coin.
     #[serde(default)]
     pub addresses: Option<IndexMap<String, String>>,
-    /// The rule that finds it instead of fixed addresses.
+    /// The rule that finds the contract, when it has no fixed address.
+    /// Positions are read from it; `calls` need fixed `addresses`.
     #[serde(default)]
     pub claim: Option<Claim>,
-    /// A standard this contract follows: `publisher/package@range`.
+    /// The package whose reader reads this claimed contract:
+    /// `publisher/package@range`.
     #[serde(default)]
     pub uses: Option<String>,
-    /// Path of an SVG for the contract.
+    /// Path of its own `.svg` logo, held to the package icon's rules. The
+    /// package's logo when left out.
     #[serde(default)]
     pub icon: Option<String>,
 }
@@ -174,31 +209,45 @@ word_or_map!(
     "a reference such as aomi/tokens:USDC, or a definition"
 );
 
+/// A token your protocol issues, exactly as it is on chain.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TokenDefinition {
-    /// By chain name; required unless a contract of the same label has it.
+    /// Its address on each chain, by chain name. Left out, those of the
+    /// contract with the same label.
     #[serde(default)]
     pub address: Option<IndexMap<String, String>>,
+    /// The ticker people see, exactly as on chain: 1 to 16 ASCII letters,
+    /// digits or `. _ + $ -`. Required.
     #[serde(default)]
     pub symbol: Option<String>,
+    /// The token's full name, exactly as on chain: 1 to 40 characters on one
+    /// line. Required.
     #[serde(default)]
     pub name: Option<String>,
-    /// One number, or one per chain: a fact the host holds to the chain
-    /// when it approves the release.
+    /// Its decimals, one number or one per chain, at most 36. Required, and
+    /// compared with the chain before the release is approved.
     #[serde(default)]
     pub decimals: Option<Decimals>,
-    /// A label or reference: what this token is a claim on.
+    /// The token it stands for, by label or reference, when it is a wrapper,
+    /// receipt, vault share or debt. People see that token's logo with yours in
+    /// the corner.
     #[serde(default)]
     pub underlying: Option<String>,
+    /// How it is priced: `market`, or one of `market`, `rate` and `oracle` with
+    /// a value. The market price when left out.
     #[serde(default)]
     pub price: Option<Price>,
+    /// Path of its `.svg` logo, held to the package icon's rules.
     #[serde(default)]
     pub icon: Option<String>,
+    /// What kind of token it is, each once: `usd-stable`, `policy`, `wrapped`,
+    /// `bridged` or `debt`. `debt` stands alone and needs `underlying`; the
+    /// others count only in Aomi's own token list.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// A native coin's token interface: the label of the token whose
-    /// addresses hold the same balance (Arc's USDC).
+    /// For a chain's native coin only: the label of the token whose addresses
+    /// hold the same balance, such as Arc's USDC.
     #[serde(default)]
     pub alias: Option<String>,
 }
@@ -212,14 +261,18 @@ pub enum Price {
     Method(PriceMethod),
 }
 
+/// Exactly one way to price a token.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PriceMethod {
-    /// The market price under this id (`coingecko:ethereum`).
+    /// The market price under this id, such as `coingecko:ethereum`.
     #[serde(default)]
     pub market: Option<String>,
+    /// A view function of the token's own ABI that returns how much
+    /// `underlying` one token is worth. Needs `underlying`.
     #[serde(default)]
     pub rate: Option<String>,
+    /// The address of its price feed on each chain, by chain name.
     #[serde(default)]
     pub oracle: Option<IndexMap<String, String>>,
 }
@@ -233,26 +286,33 @@ pub struct PriceMethod {
     { "required": ["same_as"], "maxProperties": 1 },
 ]))]
 pub struct Calls {
-    /// The label under `calls` whose rules this contract has too: functions,
-    /// warnings, titles, spender, payable and guard. Written alone.
+    /// Another label under `calls` whose rules this contract has too, all of
+    /// them. Written alone.
     #[serde(default)]
     pub same_as: Option<String>,
-    /// Function → rule (argument → what it must be); `{}` is no rule.
+    /// The functions the agent may send, each with what its arguments must be.
+    /// `{}` allows any arguments. An overloaded function is written with its
+    /// types.
     #[serde(default)]
     pub functions: Option<IndexMap<String, IndexMap<String, Expect>>>,
-    /// Functions → arguments that only warn.
+    /// Arguments that only raise a warning when they differ, by function. EVM
+    /// only.
     #[serde(default)]
     pub warn: IndexMap<String, IndexMap<String, Expect>>,
-    /// `true`, the token labels (ERC-20) it may be approved for, or by standard.
+    /// What this contract may be approved to spend: `true` for any ERC-20 Aomi
+    /// knows, a list of token labels, or labels by standard. EVM only.
     #[serde(default)]
     pub spender: Option<Spender>,
-    /// Functions that take native value.
+    /// The functions that may carry the chain's native coin. Each must be
+    /// payable in the ABI.
     #[serde(default)]
     pub payable: Vec<String>,
-    /// A built-in guard id.
+    /// The id of one of Aomi's built-in guards, for checks that arguments alone
+    /// cannot make.
     #[serde(default)]
     pub guard: Option<String>,
-    /// Function → the few words a person sees for it (`"Supply {asset}"`).
+    /// The few words people see for a function, at most 48 characters.
+    /// `{asset}` shows an address argument as its token's symbol.
     #[serde(default)]
     pub titles: IndexMap<String, String>,
 }
@@ -301,50 +361,61 @@ pub enum Spender {
     ByStandard(Tokens),
 }
 
+/// When to read a person's positions again.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Portfolio {
-    /// Contract label → event → what the event points at.
+    /// By contract label and event name, which argument of the event says whose
+    /// position changed.
     #[serde(default)]
     pub watch: IndexMap<String, IndexMap<String, Watch>>,
 }
 
-/// Exactly one of `position`, `holder`, `range`.
+/// Exactly one of `position`, `holder` and `range`, each an argument of the
+/// event.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Watch {
+    /// The argument that holds the position's id, such as `tokenId`.
     #[serde(default)]
     pub position: Option<String>,
+    /// The argument that holds the wallet whose position changed.
     #[serde(default)]
     pub holder: Option<String>,
+    /// The two arguments that hold the lower and upper end of the price range
+    /// that changed.
     #[serde(default)]
     pub range: Option<[String; 2]>,
 }
 
+/// What a package's code may reach and ask for.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
-    /// Hosts the Rust may call: a name, or `{ host, rate, burst, weights,
-    /// max_wait, skip_with }` to pace it.
+    /// The hosts its code may call over HTTPS, by exact name. Write `{ host,
+    /// rate, ... }` to slow requests to one down.
     #[serde(default)]
     pub http: Vec<Host>,
-    /// `{ name, owner, description, hosts, … }`; the value never reaches the package.
+    /// The keys its requests need. Aomi adds each to requests to its `hosts`;
+    /// the code sees the value only with `reveal`.
     #[serde(default)]
     #[schemars(with = "Vec<aomi_sandbox::SecretSlot>")]
     pub secrets: Vec<Value>,
+    /// Higher limits for each tool call. Values above the maximum are lowered
+    /// to it.
     #[serde(default)]
     #[schemars(with = "Option<aomi_sandbox::LimitsConfig>")]
     pub limits: Option<Value>,
-    /// The HTTP requests each position reader may send, by reader name. When
-    /// given, list every reader that uses HTTP: one left out sends none. A
-    /// package with `http` needs it for an agent's own code to run its readers.
+    /// The exact HTTP requests each position reader may send, by reader name.
+    /// Once written, a reader left out sends none. Agents' own code can run
+    /// readers only with it.
     #[serde(default)]
     #[schemars(with = "BTreeMap<String, Vec<aomi_sandbox::HttpGrant>>")]
     pub readers: Option<Value>,
-    /// Families it may prepare transactions for: `evm`, `svm`.
+    /// The kinds of transaction its tools may prepare: `evm`, `svm`.
     #[serde(default)]
     pub transactions: Vec<String>,
-    /// Signature requests it may make.
+    /// The messages its tools may ask a person to sign. Any other is refused.
     #[serde(default)]
     #[schemars(with = "Vec<aomi_sandbox::SignatureCapability>")]
     pub signatures: Vec<Value>,
@@ -365,18 +436,27 @@ word_or_map!(
 );
 word_or_map!(Host, Name, Paced, "a host name, or { host, rate, ... }");
 
+/// A host with a limit on how fast it is called.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PacedHost {
+    /// The exact host name.
     pub host: String,
-    /// `"<n>/<duration>"`, e.g. `"4/1400ms"`.
+    /// How many requests per time, `<n>/<duration>`, such as `4/1400ms`. Shared
+    /// by every call of the package.
     pub rate: String,
+    /// How many requests may go at once. The number in `rate` when left out.
     #[serde(default)]
     pub burst: Option<u32>,
+    /// What a request costs, by the start of its path. 1 when none matches.
     #[serde(default)]
     pub weights: IndexMap<String, u32>,
+    /// How long a request waits its turn before it fails, such as `2s`. 4
+    /// seconds when left out, at most 10.
     #[serde(default)]
     pub max_wait: Option<String>,
+    /// The name of a secret that lifts the limit when it has a value, such as a
+    /// paid key.
     #[serde(default)]
     pub skip_with: Option<String>,
 }

@@ -70,12 +70,15 @@ pub struct PackageManifest {
     pub json: Value,
 }
 
-/// One `[package] skills` entry: a markdown file in the bundle.
+/// Instructions the model loads when they fit the request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
+    /// The skill's name in this package, each once. Not empty.
     pub id: String,
+    /// Path of its `.md` file, relative to the package folder.
     pub path: String,
+    /// When to load it, for the model: what a person would be asking for.
     pub description: String,
 }
 

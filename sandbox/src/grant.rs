@@ -24,6 +24,7 @@ pub(crate) const BODY_CAP: usize = 64 * 1024;
 pub struct HttpGrant {
     /// One of `permissions.http`.
     pub host: String,
+    /// `GET` or `POST`.
     pub method: GrantMethod,
     /// The exact path. A segment may be `{account}`, the account the host
     /// reads for, or `{any}`, one identifier.
@@ -69,8 +70,8 @@ pub enum FieldRule {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AsOf {
-    Ms(String),
-    S(String),
+    Ms(#[schemars(description = "The pointer to a time in milliseconds, such as `/time`.")] String),
+    S(#[schemars(description = "The pointer to a time in seconds.")] String),
 }
 
 /// The account a reader call is for, compared as its chain compares addresses.

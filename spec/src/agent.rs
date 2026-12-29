@@ -13,19 +13,26 @@ use crate::version::{Candidate, default_range, resolve};
 use crate::vocabulary::{TAGS, chain_scope, chains_schema, family, read_chains, wildcard_family};
 use crate::{RejectionCode, ReleaseRejection, check_path, is_name};
 
+/// A project root: who publishes, its package folders and its agents.
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RootManifest {
+    /// Who publishes this project.
     pub project: Project,
+    /// The package folders, each a path relative to this file. None twice.
     #[serde(default)]
     pub packages: Vec<RootPackage>,
+    /// The agents this project publishes. Each needs its own `name`.
     #[serde(default)]
     pub agents: Vec<AgentConfig>,
 }
 
+/// Who publishes a project.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
+    /// Your publisher name, lowercase `[a-z0-9-]`: the first half of every id,
+    /// as in `alice/prices`.
     pub publisher: String,
 }
 
@@ -37,16 +44,19 @@ pub struct RootPackage {
     pub path: String,
 }
 
-/// One agent. As written in `agents`, `voice` is a markdown path;
-/// resolved, it is the markdown text.
+/// One agent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
+    /// The agent's id under your publisher, lowercase `[a-z0-9-]`.
     pub name: String,
+    /// The name people see for the agent. Not empty.
     pub display_name: String,
+    /// Path of a `.md` file that tells the agent how to act and speak. It
+    /// guides the model; it enforces nothing.
     pub voice: Option<String>,
-    /// Chain names or family wildcards. When omitted, selection stores the union
-    /// of the selected package releases' chains, including defaults and extends.
+    /// Chain names or family wildcards (`evm:*`, `svm:*`) the agent works on.
+    /// Left out, it is every chain of its packages. Not an empty list.
     #[serde(
         default,
         deserialize_with = "read_chains",
@@ -54,13 +64,12 @@ pub struct AgentConfig {
     )]
     #[schemars(schema_with = "chains_schema")]
     pub chains: Option<Vec<String>>,
-    /// `publisher/name[@range]` ids and `tag:<tag>` selectors; stored, the
-    /// bare ids [`AgentConfig::select`] resolved, their ranges in
-    /// `versions`.
+    /// The packages the agent always has: `publisher/name`, with an optional
+    /// `@range`, or `tag:<tag>` for every package with that tag.
     #[serde(default)]
     pub packages: Vec<String>,
-    /// Ids and `tag:` selectors on in the agent's chats until the person
-    /// turns one off; stored as `packages` is, less what it selects.
+    /// Packages that start on in the agent's chats and that a person can turn
+    /// off, written as in `packages`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defaults: Vec<String>,
     /// Stored only: the semver range of each registry package id in
@@ -70,39 +79,46 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(skip)]
     pub versions: BTreeMap<String, String>,
-    /// Ids and `tag:` selectors taken out of what `packages`, `defaults` and
-    /// `extends` select: exclude wins.
+    /// Packages to leave out of what `packages`, `defaults` and `extends` bring
+    /// in: `publisher/name` or `tag:<tag>`, without a range. It always wins.
     #[serde(default)]
     pub exclude: Vec<String>,
-    /// `publisher/name[@number]`: start from that agent's packages and
-    /// defaults at that config, its live one at publish when no number is written. Stored
-    /// with the number it pinned (D12).
+    /// Start from another agent's packages and defaults: `publisher/name`, or
+    /// `publisher/name@<number>` for one published config. Without a number,
+    /// its live one when you publish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extends: Option<String>,
+    /// Who pays for the model: `builder` or `person`, the one chatting.
     pub model_cost: ModelCost,
+    /// Who may use the agent: `public` for anyone, `signed-in` for people with
+    /// an account, `partner` for requests with the agent's access key or a user
+    /// token its partner signed.
     pub audience: Audience,
-    /// A partner agent's Ed25519 public key (base64url, 32 bytes): the key
-    /// its users' tokens are signed with (D11).
+    /// For a `partner` agent, the Ed25519 public key (base64url, 43 characters)
+    /// that its users' tokens are signed with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_token_key: Option<String>,
-    /// Third-party browser origins that may embed the agent; empty means
-    /// none. Aomi's own portal is always admitted. Requests without an
-    /// `Origin` are not browsers and are not checked.
+    /// Websites that may embed the agent, each `https://host` with an optional
+    /// port and no path. Empty means none. Aomi's own chat always may.
     #[serde(default)]
     pub allowed_origins: Vec<String>,
+    /// How the agent connects to and creates wallets. Left out, it asks before
+    /// every transaction.
     #[serde(default, deserialize_with = "WalletRules::read")]
     #[schemars(with = "WalletRules")]
     pub wallet_rules: WalletRules,
+    /// How the agent answers on Telegram.
     #[serde(default)]
     pub telegram: Telegram,
+    /// Chat commands that run one tool directly, without the model.
     #[serde(default)]
     pub shortcuts: Vec<Shortcut>,
-    /// May delegate to task children. Off unless set; `aomi/main` always
-    /// delegates (D9), and `false` there is refused.
+    /// Whether the agent may hand parts of a task to helper agents. Off unless
+    /// `true`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<bool>,
-    /// Never stages, signs or writes, and lists none of [`READ_ONLY_OMITS`]
-    /// and no package with a `writes` tool.
+    /// Whether the agent only reads. It then never prepares, signs or places
+    /// anything, and cannot list a package that does.
     #[serde(default)]
     pub read_only: bool,
 }
@@ -114,36 +130,42 @@ pub const READ_ONLY_OMITS: &[&str] = &["aomi/wallets", "aomi/swig"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelCost {
+    /// You, the publisher.
     Builder,
+    /// The person chatting.
     Person,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Audience {
+    /// Anyone.
     Public,
+    /// People with an account.
     SignedIn,
     /// Only a request with an access key for the agent, or a user token its
     /// partner signed (`user_token_key`).
     Partner,
 }
 
-/// `[agents.wallet_rules]`, the old `[wallets]` (its `suggest` is `default`).
-/// Wallet families come from [`AgentConfig::wallet_families`].
+/// How an agent connects to and creates wallets.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct WalletRules {
-    /// The lane the agent's own connections start in.
+    /// Whether the agent's own wallet connections start in `ask` (the person
+    /// approves each transaction) or `instant`.
     pub default: WalletMode,
-    /// Make an agent wallet per user on first use.
+    /// Whether each person gets a wallet made for this agent on first use.
     pub agent: bool,
-    /// Only the default of `create`; missing means `!agent`.
+    /// Sets only the default of `create`. Left out, it is the opposite of
+    /// `agent`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub others: Option<bool>,
-    /// May the agent's chats create more wallets; missing means `others`.
+    /// Whether the agent's chats may create more wallets. Left out, it is
+    /// `others`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub create: Option<bool>,
-    /// Never Instant.
+    /// Whether the agent can never sign instantly, whatever `default` says.
     pub ask_only: bool,
 }
 
@@ -164,28 +186,35 @@ pub enum WalletMode {
     Instant,
 }
 
+/// How an agent answers on Telegram.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Telegram {
+    /// Whether replies list the tools the agent used. Off unless `true`.
     pub show_tool_calls: bool,
+    /// Whether and with which tools the agent answers in group chats.
     pub group: TelegramGroup,
 }
 
-/// `[agents.telegram.group]`: answer in group chats with only `tools`. Off
-/// unless enabled.
+/// Answering in group chats, off unless enabled.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelegramGroup {
+    /// Whether the agent answers in groups. `true` needs `tools`.
     pub enabled: bool,
-    /// Tools by name or `"*"`, plus `"web"`, `"evm-reads"`, `"svm-reads"`.
+    /// The tools safe to use in front of a group: full tool names, `"web"`,
+    /// `"evm-reads"`, `"svm-reads"`, or `"*"` for all.
     pub tools: Vec<String>,
 }
 
-/// A Telegram command that calls one tool by its full `<package>_<tool>` name.
+/// A chat command that runs one tool.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shortcut {
+    /// The command people type, without the slash: `[a-z0-9_]`, at most 32
+    /// characters, each once.
     pub command: String,
+    /// The full name of the direct tool it runs, `<package>_<tool>`.
     pub tool: String,
 }
 
