@@ -77,8 +77,6 @@ fn schema_matches_types() {
         [
             "calls",
             "contracts",
-            "imports",
-            "modules",
             "package",
             "parts",
             "permissions",

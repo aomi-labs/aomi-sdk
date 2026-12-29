@@ -1,6 +1,8 @@
 //! The world's own imports: `secrets`, `chain`, `simulation`, `log` and `trace`.
 //! Checks run here; values, reads and simulations come from [`crate::HostServices`].
 
+use std::collections::HashMap;
+
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use serde_json::Value;
@@ -25,23 +27,27 @@ impl crate::bindings::aomi::package::quotes::Host for CallState {
         let Some(quotes) = &mut self.quotes else {
             return false;
         };
-        if quotes.len() >= 1024
-            || contract.is_empty()
-            || id.is_empty()
-            || contract.len() > 128
-            || id.len() > 256
-        {
-            return false;
-        }
-        let std::collections::hash_map::Entry::Vacant(slot) = quotes.entry((contract, id)) else {
-            return false;
-        };
-        slot.insert(value);
-        true
+        set_once(quotes, contract, id, value)
     }
 }
 
 const VENUE_FACTS: usize = 1024;
+
+/// Keeps one fact per (contract, position id).
+fn set_once<T>(
+    facts: &mut HashMap<(String, String), T>,
+    contract: String,
+    id: String,
+    value: T,
+) -> bool {
+    let named = !contract.is_empty() && !id.is_empty() && contract.len() <= 128 && id.len() <= 256;
+    let key = (contract, id);
+    let free = named && facts.len() < VENUE_FACTS && !facts.contains_key(&key);
+    if free {
+        facts.insert(key, value);
+    }
+    free
+}
 
 /// A venue's own name for something: short, printable and trimmed.
 fn name(text: &str) -> bool {
@@ -64,30 +70,42 @@ fn decimal(text: &str, signed: bool) -> bool {
         }
 }
 
+impl venue::Holding {
+    fn sound(&self) -> bool {
+        let i = &self.instrument;
+        let unsigned = [
+            &self.entry,
+            &self.mark,
+            &self.liquidation,
+            &self.leverage,
+            &self.margin,
+        ];
+        [&i.venue, &i.symbol, &i.settlement, &self.account]
+            .into_iter()
+            .all(|text| name(text))
+            && decimal(&self.size, false)
+            && (unsigned.into_iter().flatten()).all(|text| decimal(text, false))
+            && self.unrealized_pnl.iter().all(|text| decimal(text, true))
+    }
+}
+
 impl venue::Host for CallState {
     async fn hold(&mut self, value: venue::Holding) -> bool {
         let Some(facts) = &mut self.venue else {
             return false;
         };
-        let i = &value.instrument;
-        let unsigned = [
-            &value.entry,
-            &value.mark,
-            &value.liquidation,
-            &value.leverage,
-            &value.margin,
-        ];
-        let sound = facts.len() < VENUE_FACTS
-            && [&i.venue, &i.symbol, &i.settlement, &value.account]
-                .into_iter()
-                .all(|text| name(text))
-            && decimal(&value.size, false)
-            && (unsigned.into_iter().flatten()).all(|text| decimal(text, false))
-            && value.unrealized_pnl.iter().all(|text| decimal(text, true));
+        let sound = facts.len() < VENUE_FACTS && value.sound();
         if sound {
             facts.holdings.push(value);
         }
         sound
+    }
+
+    async fn hold_position(&mut self, contract: String, id: String, value: venue::Holding) -> bool {
+        match &mut self.perps {
+            Some(perps) => value.sound() && set_once(perps, contract, id, value),
+            None => false,
+        }
     }
 
     async fn report(&mut self, value: venue::Account) -> bool {

@@ -193,6 +193,50 @@ async fn an_svm_only_reader_reads_account_items() {
     assert!(matches!(p.kind, aomi_sandbox::PositionKind::Staked));
 }
 
+/// A perp names its market beside the position, and a refused amount fails the read.
+#[tokio::test]
+async fn a_perp_position_carries_its_holding() {
+    const SVM_READER: &[u8] = include_bytes!("fixtures/svm_reader.wasm");
+    let sandbox = Sandbox::new().unwrap();
+    let config: PackageConfig = toml::from_str("[package]\nname = \"svm-reader\"\n").unwrap();
+    let module = PackageModule::new(&sandbox, SVM_READER, config, "svm-reader".into())
+        .await
+        .unwrap();
+    let wallet = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+    let read = async |accounts: &[&str]| {
+        let items: Vec<_> = (accounts.iter())
+            .map(|a| aomi_sandbox::Item::Account(a.to_string()))
+            .collect();
+        let at = aomi_sandbox::ReadContext {
+            chain: Chain::Svm("mainnet-beta".into()),
+            block: None,
+        };
+        sandbox
+            .read(
+                &module,
+                "stakes",
+                &items,
+                wallet,
+                at,
+                Arc::new(Secrets(None)),
+            )
+            .await
+    };
+    let output = read(&["Stake1", "Perp0.25"]).await;
+    assert_eq!(output.result.unwrap().len(), 2);
+    assert!(output.venue.is_empty() && output.perps.len() == 1);
+    let held = &output.perps[&("Perp0.25".to_owned(), wallet.to_owned())];
+    assert_eq!(
+        (held.instrument.symbol.as_str(), held.size.as_str()),
+        ("SOL", "0.25")
+    );
+    let output = read(&["Perp1e9"]).await;
+    assert!(
+        matches!(&output.result, Err(aomi_sandbox::ReadError::Package(e)) if e.code == "invalid_venue_fact")
+    );
+    assert!(output.perps.is_empty());
+}
+
 /// A9: an API-only position: no inventory candidate, the reader's
 /// `discover` names the item, and `read` reads it.
 #[tokio::test]

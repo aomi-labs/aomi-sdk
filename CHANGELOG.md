@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Contract `aomi:package@2.4.0` adds `venue.hold-position`: a perp position
+  names its market, side, size and prices as the venue does.
+  `Perp::holding` replaces `Perp::long`, `Perp::short` and `Perp::quoted`, and
+  `aomi_sandbox::ReadOutput` returns the holdings as `perps`. Existing
+  components work unchanged. SDK and sandbox 8.4.0.
+
 Contract `aomi:package@2.3.0` combines the `venue` / `permissions.readers`
 additions with `managed-wallet`, service accounts, an opaque public key
 binding and a private `@service` handler for managed packages. The verification
@@ -43,10 +49,8 @@ supported. SDK and sandbox 8.3.0, macros 8.2.0.
   time when the grant says where it is, whether a host did not answer
   (`unanswered`), and the venue facts (`venue`).
 
-- `aomi.yaml` takes `modules` (export name to `.ts` file) and `imports`
-  (`publisher/package@range`). Modules ship in the release bundle, with or
-  without a component. `Bundle::modules` reads them and
-  `Metadata::module_pins` stores the exact releases publication resolved.
+- Packages ship no TypeScript: packing refuses `modules` and `imports` in
+  `aomi.yaml`. A release published with them still opens.
 - SDK 8.2.2, macros 8.1.2 and progenitor crates 0.14.2 recognize Base Sepolia
   (`base-sepolia`, 84532) in the guest SDK and package manifests.
 - New agents require sign-in and charge the person chatting for model use.

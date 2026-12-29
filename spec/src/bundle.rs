@@ -87,10 +87,6 @@ pub struct Metadata {
     /// Imported reader release digests, keyed by local contract label.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reader_pins: BTreeMap<String, String>,
-    /// Every package its modules reach through imports, directly or not, at
-    /// the exact release digest publication resolved.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub module_pins: BTreeMap<String, String>,
     pub skills: BTreeMap<String, String>,
     pub descriptor: Option<Descriptor>,
 }
@@ -369,17 +365,6 @@ impl Bundle {
         self.members.get(path).map(Vec::as_slice)
     }
 
-    /// Its TypeScript modules by export name. [`Bundle::open`] has read each
-    /// as UTF-8 text.
-    pub fn modules(&self) -> BTreeMap<String, String> {
-        (self.manifest.extras.modules.iter())
-            .map(|(name, path)| {
-                let text = String::from_utf8_lossy(&self.members[path]);
-                (name.clone(), text.into_owned())
-            })
-            .collect()
-    }
-
     /// The release row's [`Metadata`]. [`Bundle::open`] has read every
     /// skill file as UTF-8 text.
     pub fn metadata(&self) -> Metadata {
@@ -391,7 +376,6 @@ impl Bundle {
             version: Metadata::VERSION,
             readers: None,
             reader_pins: BTreeMap::new(),
-            module_pins: BTreeMap::new(),
             skills: skills.collect(),
             descriptor: self.descriptor.clone(),
         }
@@ -935,52 +919,31 @@ mod tests {
         );
     }
 
+    /// A release published with TypeScript opens to the manifest its row
+    /// stores; the same folder no longer packs.
     #[test]
-    fn declared_typescript_modules_ship_in_the_digest_and_nothing_else_does() {
-        const HEAD: &str = "package:\n  name: plan\n  display_name: Plan\n  description: Reads.\n  version: 1.0.0\n  engine: ^2.0\n";
-        let pack = |rest: &str, files: &[(&str, &str)]| {
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join(MANIFEST), format!("{HEAD}{rest}")).unwrap();
-            for (path, text) in files {
-                std::fs::write(dir.path().join(path), text).unwrap();
-            }
-            Bundle::pack(dir.path(), None, &EvaluatorIds, &BuiltBy::spec()).map_err(|e| e.message)
-        };
-        let yaml = "modules: { main: main.ts }\nimports: [aomi/aave@^1]\n";
-        let one = pack(yaml, &[("main.ts", "export const a = 1;"), ("x.ts", "")]).unwrap();
-        assert_eq!(one.modules()["main"], "export const a = 1;");
-        assert!(one.wasm().is_none() && one.member("x.ts").is_none());
-        let stored = PackageManifest::stored(&one.manifest().json).unwrap();
-        assert_eq!(stored.json, one.manifest().json);
-        assert_eq!(stored.extras.modules["main"], "main.ts");
-        assert_eq!(stored.extras.imports["aomi/aave"], "^1");
-        let two = pack(yaml, &[("main.ts", "export const a = 2;")]).unwrap();
-        assert_ne!(one.digest(), two.digest());
+    fn a_published_release_with_typescript_opens_and_no_longer_packs() {
+        const YAML: &str = "package: { name: plan, display_name: Plan, description: Reads., version: 1.0.0, engine: ^2.0 }\nmodules: { main: main.ts }\nimports: [aomi/aave@^1]\n";
+        let files = [(MANIFEST, YAML), ("main.ts", "export const a = 1;")];
+        let members = files.map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec()));
+        let bytes = encode(&BTreeMap::from(members)).unwrap();
+        let bundle = Bundle::open(bytes.clone(), &Uncovered).unwrap();
+        assert_eq!(bundle.digest(), sha256(&bytes));
+        let row = &bundle.manifest().json;
+        assert_eq!(row["modules"], json!({ "main": "main.ts" }));
+        assert_eq!(row["imports"], json!({ "aomi/aave": "^1" }));
+        assert_eq!(PackageManifest::stored(row).unwrap().json, *row);
 
-        let source = [("main.ts", "export const a = 1;")];
-        for (yaml, why) in [
-            ("modules: { Main: main.ts }\n", "expected a name"),
-            ("modules: { main: main.js }\n", "expected a name"),
-            ("modules: { main: ../main.ts }\n", "plain relative path"),
-            ("modules: { other: other.ts }\n", "other.ts"),
-            ("imports: [aomi/aave@^1]\n", "declare the modules"),
-            (
-                "modules: { main: main.ts }\nimports: [aomi/aave]\n",
-                "needs a version range",
-            ),
-            (
-                "modules: { main: main.ts }\nimports: [\"aomi/aave:v3@^1\"]\n",
-                "names a part",
-            ),
-            (
-                "modules: { main: main.ts }\nimports: [aomi/aave@^1, aomi/aave@^2]\n",
-                "listed twice",
-            ),
-        ] {
-            let error = pack(yaml, &source).err().expect(yaml);
-            assert!(error.contains(why), "{yaml}: {error}");
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            std::fs::write(dir.path().join(path), text).unwrap();
         }
-        assert!(pack(yaml, &[("main.ts", " ")]).is_err());
+        let refused = Bundle::pack(dir.path(), None, &Uncovered, &BuiltBy::spec());
+        let message = refused.err().unwrap().message;
+        assert!(
+            message.contains("TypeScript belongs in a workflow"),
+            "{message}"
+        );
     }
 
     /// RV19 F14: an asset that is also an address-only entry's optional
@@ -1278,7 +1241,7 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^3.0: this host serves aomi:package 2.3.0"
+                "engine ^3.0: this host serves aomi:package 2.4.0"
             )
         );
     }

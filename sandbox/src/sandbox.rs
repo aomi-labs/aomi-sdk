@@ -15,7 +15,9 @@ use wasmtime::{
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::bindings::aomi::package::types::{Item, Outcome, Position, ReadContext, SignRequest};
+use crate::bindings::aomi::package::types::{
+    Item, Outcome, Position, PositionKind, ReadContext, SignRequest,
+};
 use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace, venue};
 use crate::bindings::{Package, PackagePre};
 use crate::grant::{Holder, HttpGrant};
@@ -79,6 +81,7 @@ pub struct CallState {
     pub(crate) log_lines: u32,
     pub(crate) quotes: Option<Quotes>,
     pub(crate) venue: Option<VenueFacts>,
+    pub(crate) perps: Option<Perps>,
 }
 
 /// What a read reported in a venue's own terms, in the order it was reported.
@@ -99,37 +102,44 @@ impl VenueFacts {
 }
 
 type Quotes = HashMap<(String, String), crate::Quote>;
-/// Only attach a quote to a unique result of the right kind in this call.
-fn matching_quotes(rows: &[Position], mut quotes: Quotes) -> Quotes {
-    if quotes.is_empty() {
-        return quotes;
-    }
+type Perps = HashMap<(String, String), crate::VenueHolding>;
+
+/// Only attach a fact to a unique result of the right kind in this call.
+fn matching<T>(
+    rows: &[Position],
+    mut facts: HashMap<(String, String), T>,
+    fits: impl Fn(PositionKind, &T) -> bool,
+) -> HashMap<(String, String), T> {
     let mut matched = std::collections::HashSet::new();
     for row in rows {
         let Some(id) = &row.id else { continue };
         let key = (row.contract.clone(), id.clone());
-        let Some(quote) = quotes.get(&key) else {
+        let Some(fact) = facts.get(&key) else {
             continue;
         };
-        if !matched.insert(key.clone())
-            || !matches!(
-                (row.kind, quote),
-                (crate::PositionKind::Concentrated, crate::Quote::Range(_))
-                    | (crate::PositionKind::Perp, crate::Quote::Perp(_))
-            )
-        {
-            quotes.remove(&key);
+        if !matched.insert(key.clone()) || !fits(row.kind, fact) {
+            facts.remove(&key);
         }
     }
-    quotes.retain(|key, _| matched.contains(key));
-    quotes
+    facts.retain(|key, _| matched.contains(key));
+    facts
+}
+
+fn matching_quotes(rows: &[Position], quotes: Quotes) -> Quotes {
+    matching(rows, quotes, |kind, quote| {
+        matches!(
+            (kind, quote),
+            (PositionKind::Concentrated, crate::Quote::Range(_))
+                | (PositionKind::Perp, crate::Quote::Perp(_))
+        )
+    })
 }
 
 #[test]
 fn quotes_belong_to_one_matching_position() {
     let mut row = Position {
         id: Some("7".into()),
-        kind: crate::PositionKind::Concentrated,
+        kind: PositionKind::Concentrated,
         contract: "pool".into(),
         legs: vec![],
         range: None,
@@ -150,7 +160,7 @@ fn quotes_belong_to_one_matching_position() {
     );
     assert!(matching_quotes(&[row.clone(), row.clone()], quotes()).is_empty());
     assert!(matching_quotes(&[], quotes()).is_empty());
-    row.kind = crate::PositionKind::Lending;
+    row.kind = PositionKind::Lending;
     assert!(matching_quotes(&[row], quotes()).is_empty());
 }
 
@@ -212,6 +222,8 @@ pub struct ReadOutput<T> {
     pub quotes: Quotes,
     /// Only returned by `read`.
     pub venue: VenueFacts,
+    /// The market behind each perp position, keyed like `quotes`.
+    pub perps: Perps,
 }
 
 impl<T> ReadOutput<T> {
@@ -228,6 +240,7 @@ impl<T> ReadOutput<T> {
             unanswered: ledger.unanswered,
             quotes: Quotes::new(),
             venue: VenueFacts::default(),
+            perps: Perps::new(),
         }
     }
 }
@@ -581,6 +594,7 @@ impl Sandbox {
                 async |package: &Package, store: &mut Store<CallState>| {
                     store.data_mut().quotes = Some(Quotes::new());
                     store.data_mut().venue = Some(VenueFacts::default());
+                    store.data_mut().perps = Some(Perps::new());
                     let result = package
                         .aomi_package_reader()
                         .call_read(&mut *store, reader, items, wallet, &ctx)
@@ -588,22 +602,26 @@ impl Sandbox {
                     let state = store.data_mut();
                     let quotes = state.quotes.take().unwrap_or_default();
                     let venue = state.venue.take().unwrap_or_default();
-                    Ok(result.map(|rows| (rows, quotes, venue)))
+                    let perps = state.perps.take().unwrap_or_default();
+                    Ok(result.map(|rows| (rows, quotes, venue, perps)))
                 },
             )
             .await;
         let mut quotes = Quotes::new();
         let mut venue = VenueFacts::default();
+        let mut perps = Perps::new();
         let result = result.map(|r| {
-            r.map(|(rows, reported, facts)| {
+            r.map(|(rows, reported, facts, held)| {
                 quotes = matching_quotes(&rows, reported);
                 venue = facts;
+                perps = matching(&rows, held, |kind, _| kind == PositionKind::Perp);
                 rows
             })
         });
         ReadOutput {
             quotes,
             venue,
+            perps,
             ..ReadOutput::finish(&call, result)
         }
     }
@@ -824,6 +842,7 @@ impl CallState {
             log_lines: 0,
             quotes: None,
             venue: None,
+            perps: None,
         }
     }
 
