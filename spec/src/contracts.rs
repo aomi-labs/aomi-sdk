@@ -870,7 +870,7 @@ impl Descriptor {
                     let blocks = checks.iter().any(|check| check.action.is_block());
                     if blocks && catalogue.shared_transfer(chain_id, address, selector) {
                         return Err(format!(
-                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse everyone's transfers of it; remove it",
+                            "calls.{label} {}: Aomi's catalogue has this token on {chain}, so a rule here would refuse everyone's transfers of it; remove it",
                             write.name
                         ));
                     }
@@ -879,7 +879,7 @@ impl Descriptor {
                         && catalogue.has_row(chain_id, address, selector)
                     {
                         return Err(format!(
-                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse every other approval of it; remove it and declare the spender on its own entry: approval_spender = {{ erc20 = [\"{label}\"] }}",
+                            "calls.{label} {}: Aomi's catalogue has this token on {chain}, so a rule here would refuse every other approval of it; remove it and write spender: [{label}] under calls of the contract that spends it",
                             write.name
                         ));
                     }

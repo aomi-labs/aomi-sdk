@@ -1003,10 +1003,11 @@ calls:
         view("balanceOf", json!([{"name": "owner", "type": "address"}])),
     ];
     let redeem = json!({"type": "function", "name": "redeem", "stateMutability": "nonpayable", "inputs": [{"name": "shares", "type": "uint256"}], "outputs": []});
+    let approve = json!({"type": "function", "name": "approve", "stateMutability": "nonpayable", "inputs": [{"name": "spender", "type": "address"}, {"name": "value", "type": "uint256"}], "outputs": []});
     let share = [&token[..], &[view("asset", json!([])), redeem]].concat();
     let router = json!([{"type": "function", "name": "deposit", "stateMutability": "nonpayable", "inputs": [], "outputs": []}]);
     for (name, abi) in [
-        ("token", json!(token)),
+        ("token", json!([&token[..], &[approve]].concat())),
         ("share", json!(share)),
         ("router", router),
     ] {
@@ -1049,6 +1050,21 @@ calls:
             found[0].starts_with("calls rules that check nothing: found;"),
             "{found:?}"
         );
+    }
+
+    // Publishing refuses a rule on a listed token. One that only warns may stay.
+    for (rules, expected) in [
+        ("{ functions: { approve: { value: $nonzero } } }", 1),
+        (
+            "{ functions: { approve: {} }, warn: { approve: { value: $nonzero } } }",
+            0,
+        ),
+    ] {
+        let found = messages(&format!("{FINISHED}  dai: {rules}\n"));
+        assert_eq!(found.len(), expected, "{found:?}");
+        assert!(found.iter().all(|message| {
+            message.starts_with("calls rules on a token Aomi lists: dai approve;")
+        }));
     }
 
     // One contract is the package itself: it needs no name.

@@ -204,11 +204,20 @@ impl Doctor {
             .collect();
         let (mut contracts, mut unnamed) = (0, Vec::new());
         let (mut undeclared, mut wrappers) = (Vec::new(), Vec::new());
-        let mut unguarded = Vec::new();
+        let (mut unguarded, mut shared) = (Vec::new(), Vec::new());
         for (label, d) in &descriptor.contracts {
             let spends = !matches!(&d.approval_spender, Approvals::Known(false));
             if d.claim.is_some() && (spends || !d.writes.is_empty()) {
                 unguarded.push(label.as_str());
+            }
+            // The release check knows which listed tokens Aomi checks itself.
+            if matches!(&d.token, Some(TokenEntry::Registry(_))) {
+                let ruled = d.writes.iter().filter(|write| {
+                    let name = write.signature.split('(').next().unwrap_or_default();
+                    ["approve", "transfer", "transferFrom"].contains(&name)
+                        && write.checks.iter().any(|check| check.action.is_block())
+                });
+                shared.extend(ruled.map(|write| format!("{label} {}", write.name)));
             }
             let reads = |signature: &str| d.reads.iter().any(|read| read == signature);
             if manifest.extras.tokens.contains_key(label) {
@@ -235,6 +244,13 @@ impl Doctor {
             let message = format!(
                 "calls rules that check nothing: {}; a contract found by a claim rule has no fixed address to check a call against. Give it addresses, or call it through a contract that has them",
                 unguarded.join(", ")
+            );
+            self.push(Level::Warn, subject, message);
+        }
+        if !shared.is_empty() {
+            let message = format!(
+                "calls rules on a token Aomi lists: {}; publishing refuses them where Aomi checks that token for everyone. Remove them, and write spender: [<token>] under calls of the contract that spends it",
+                shared.join(", ")
             );
             self.push(Level::Warn, subject, message);
         }

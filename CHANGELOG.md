@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `doctor` warns about `approve` and `transfer` rules on a token Aomi lists,
+  which publishing refuses, and the refusal names the `aomi.yaml` keys.
+
 - `doctor` warns about `calls` rules on a contract found by `claim`: without a
   fixed address they check nothing. The same goes for a `spender` there.
 
