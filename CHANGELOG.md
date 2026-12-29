@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `CONTRACT.md` describes the manifest by its `aomi.yaml` keys throughout. It no
+  longer says a package declares no title (`calls.<label>.titles` is checked and
+  stored, and not shown), that `parts` and `uses` are refused, or that a token
+  icon is capped at 8 KB (32 KB, like every icon).
+
 - `docs/aomi-yaml-reference.mdx` is the whole `aomi.yaml` as a page, generated
   from the schema: every field, and every form an argument rule in `calls` takes.
 

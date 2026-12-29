@@ -430,7 +430,7 @@
             "type": "string"
           },
           "default": {},
-          "description": "The few words people see for a function, at most 48 characters.\n`{asset}` shows an address argument as its token's symbol.",
+          "description": "A few words for a function, at most 48 characters, such as\n`Supply {asset}`, where `{asset}` names an address argument. Kept with\nthe release; the agent words the titles people see in chat.",
           "type": "object"
         },
         "warn": {
@@ -1016,7 +1016,7 @@
             }
           ],
           "default": null,
-          "description": "Higher limits for each tool call. Values above the maximum are lowered\nto it."
+          "description": "Higher limits for each tool call. A value above its maximum is refused."
         },
         "readers": {
           "additionalProperties": {

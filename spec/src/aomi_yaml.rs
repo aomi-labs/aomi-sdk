@@ -311,8 +311,9 @@ pub struct Calls {
     /// cannot make.
     #[serde(default)]
     pub guard: Option<String>,
-    /// The few words people see for a function, at most 48 characters.
-    /// `{asset}` shows an address argument as its token's symbol.
+    /// A few words for a function, at most 48 characters, such as
+    /// `Supply {asset}`, where `{asset}` names an address argument. Kept with
+    /// the release; the agent words the titles people see in chat.
     #[serde(default)]
     pub titles: IndexMap<String, String>,
 }
@@ -401,8 +402,7 @@ pub struct Permissions {
     #[serde(default)]
     #[schemars(with = "Vec<aomi_sandbox::SecretSlot>")]
     pub secrets: Vec<Value>,
-    /// Higher limits for each tool call. Values above the maximum are lowered
-    /// to it.
+    /// Higher limits for each tool call. A value above its maximum is refused.
     #[serde(default)]
     #[schemars(with = "Option<aomi_sandbox::LimitsConfig>")]
     pub limits: Option<Value>,

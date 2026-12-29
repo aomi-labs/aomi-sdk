@@ -255,7 +255,7 @@ The functions the agent may send on one contract, each with its rule: written ou
 | `calls.<label>.guard` | no | The id of one of Aomi's built-in guards, for checks that arguments alone cannot make. |
 | `calls.<label>.payable` | no | The functions that may carry the chain's native coin. Each must be payable in the ABI. |
 | `calls.<label>.spender` | no | What this contract may be approved to spend: `true` for any ERC-20 Aomi knows, a list of token labels, or labels by standard. EVM only. |
-| `calls.<label>.titles` | no | The few words people see for a function, at most 48 characters. `{asset}` shows an address argument as its token's symbol. |
+| `calls.<label>.titles` | no | A few words for a function, at most 48 characters, such as `Supply {asset}`, where `{asset}` names an address argument. Kept with the release; the agent words the titles people see in chat. |
 | `calls.<label>.warn` | no | Arguments that only raise a warning when they differ, by function. EVM only. |
 
 Token labels by standard. Each counts on the chains it has an address on.
@@ -333,7 +333,7 @@ What a package's code may reach and ask for.
 | Field | Required | What it does |
 | --- | --- | --- |
 | `permissions.http` | no | The hosts its code may call over HTTPS, by exact name. Write `{ host, rate, ... }` to slow requests to one down. |
-| `permissions.limits` | no | Higher limits for each tool call. Values above the maximum are lowered to it. |
+| `permissions.limits` | no | Higher limits for each tool call. A value above its maximum is refused. |
 | `permissions.readers` | no | The exact HTTP requests each position reader may send, by reader name. Once written, a reader left out sends none. Agents' own code can run readers only with it. |
 | `permissions.secrets` | no | The keys its requests need. Aomi adds each to requests to its `hosts`; the code sees the value only with `reveal`. |
 | `permissions.signatures` | no | The messages its tools may ask a person to sign. Any other is refused. |
