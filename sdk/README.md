@@ -235,6 +235,18 @@ file runs natively under `cargo test` and as the compiled component in the real
 sandbox (`aomi build test`, which also checks staged transactions against the
 package's `[contracts]` rows).
 
+`aomi-build-core record` writes a case from one live call, instead of by hand:
+
+```sh
+aomi-build-core record packages/evm-lend position-live --tool position --args '{}' \
+  --evm-wallet 0x… --rpc base=https://… --secret API_KEY=MY_API_KEY
+```
+
+`--secret <slot>=<environment variable>` gives a slot's value; the case holds
+`test-<slot>` instead. Replies are kept as they came, so read the file before
+committing it. A call that simulates, reads staged state, needs a continuation
+or sends a new time or signature on each run is refused: write those by hand.
+
 With feature `testing` in the package's dev-dependencies, a case is one line:
 
 ```toml

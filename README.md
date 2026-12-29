@@ -14,7 +14,7 @@ Aomi runtime loads it, calls its tools and enforces the capabilities its
 - `sdk`: the `aomi-sdk` crate (the `Tool` trait, `package!`, `http`, `secrets`, `testing`) and its WIT in `sdk/wit`
 - `openapi`: the `aomi-openapi` CLI, which generates clients and tools from OpenAPI specs. See [`docs/aomi-openapi.md`](./docs/aomi-openapi.md)
 - `spec`, `sandbox`, `idl`: `aomi-spec` (the rules a package is judged by), `aomi-sandbox` (the runtime that runs it) and `aomi-idl`
-- `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, pack, contracts add, doctor)
+- `build-core`: `aomi-build-core`, the binary behind `aomi build` (check, test, record, pack, contracts add, doctor)
 - `macros`: the contract types `aomi_sdk::package!` generates from a package's `contracts` descriptor
 - `sdk/examples/hello-reader`, `sdk/examples/keyed-header`: example packages
 - `examples/`: the projects the Build docs embed (`evm-lend`, `solana-stake`, `agent-project`); `scripts/examples.sh` checks them as CI does. See [`examples/README.md`](./examples/README.md)

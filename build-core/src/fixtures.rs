@@ -26,20 +26,22 @@ use aomi_sandbox::bindings::aomi::package::types::{
 };
 use aomi_sandbox::trace::Summary;
 use aomi_sandbox::{
-    CallContext, CallOutput, Capabilities, Chain, Error, ErrorCode, HostServices, Outcome,
-    PackageConfig, PackageModule, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult, View,
+    Binding, CallContext, CallOutput, Capabilities, Chain, Error, ErrorCode, HostServices, Outcome,
+    PackageConfig, PackageModule, Purpose, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult,
+    View,
 };
 use aomi_sdk::fixture::{
     self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
 };
 use aomi_spec::guards::PackageGuards;
-use aomi_spec::{Bundle, EvaluatorIds};
+use aomi_spec::{Bundle, EvaluatorIds, Release};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::Refusal;
 use crate::legs::Legs;
+use crate::record::Live;
 
 /// The checks a local run cannot make, because they need Aomi's built-in
 /// guard rows, chain state or the staging host: where each one runs.
@@ -75,24 +77,13 @@ pub async fn run_bundle(folder: &Path, bundle: &Bundle, only: &[String]) -> Resu
         .await?;
     let cases = cases(folder, only)?;
     let name = bundle.manifest().config.package.name.clone();
-    let package = match bundle.wasm() {
-        Some(wasm) => Some(Package {
-            digest: bundle.digest().to_owned(),
-            compiled: sandbox
-                .precompile(wasm)
-                .map_err(|e| Refusal::new("not_a_component", e.message))?,
-            config: bundle.manifest().config.clone(),
-            pace_key: format!("local/{name}"),
-            guards: checked.release.guards.clone(),
-        }),
-        None if cases.is_empty() => None,
-        None => {
-            return Err(Refusal::new(
-                "fixture_invalid",
-                "a text-only package has no tools, so its fixtures cannot run",
-            ));
-        }
-    };
+    let package = Package::of(&sandbox, bundle, &checked.release)?;
+    if package.is_none() && !cases.is_empty() {
+        return Err(Refusal::new(
+            "fixture_invalid",
+            "a text-only package has no tools, so its fixtures cannot run",
+        ));
+    }
     let mut reports = Vec::new();
     for (case, value) in cases {
         let package = package.as_ref().expect("cases need a component");
@@ -173,7 +164,7 @@ fn cases(folder: &Path, only: &[String]) -> Result<Vec<(String, Value)>, Refusal
 
 /// The checked package, compiled once; each case loads it on a fresh
 /// sandbox, so cases never share pacing buckets.
-struct Package {
+pub(crate) struct Package {
     digest: String,
     compiled: Vec<u8>,
     config: PackageConfig,
@@ -182,9 +173,72 @@ struct Package {
 }
 
 impl Package {
+    /// The bundle's component, or `None` for a text-only package.
+    pub fn of(
+        sandbox: &Sandbox,
+        bundle: &Bundle,
+        release: &Release,
+    ) -> Result<Option<Self>, Refusal> {
+        let Some(wasm) = bundle.wasm() else {
+            return Ok(None);
+        };
+        let config = bundle.manifest().config.clone();
+        Ok(Some(Self {
+            digest: bundle.digest().to_owned(),
+            compiled: sandbox
+                .precompile(wasm)
+                .map_err(|e| Refusal::new("not_a_component", e.message))?,
+            pace_key: format!("local/{}", config.package.name),
+            config,
+            guards: release.guards.clone(),
+        }))
+    }
+
     /// Runs one case; `Ok` holds the staged transactions' `[contracts]` checks.
-    async fn run(&self, value: Value) -> Result<Vec<Value>, String> {
+    pub async fn run(&self, value: Value) -> Result<Vec<Value>, String> {
         let fixture = Fixture::from_value(value)?;
+        let exchanges = Arc::new(Mutex::new(fixture.exchanges()));
+        let replies = Arc::new(Mutex::new(fixture.replies()));
+        let chains = fixture.chains(&replies.lock().unwrap());
+        let services = Arc::new(Services {
+            secrets: fixture.secrets.clone(),
+            replies: replies.clone(),
+            signed_tx: fixture
+                .continuation
+                .as_ref()
+                .and_then(|c| c.signed_tx.clone()),
+        });
+        let upstream = Upstream::Recorded(exchanges.clone());
+        let (observed, records, traced) = self.call(&fixture, chains, upstream, services).await?;
+        verdict(
+            &fixture.expect,
+            &observed,
+            fixture.trace.as_ref(),
+            traced.as_ref(),
+            &replies.lock().unwrap(),
+            &exchanges.lock().unwrap(),
+            records,
+        )?;
+        Ok(match &observed {
+            Observed::Prepared(prepared) => Legs {
+                guards: self.guards.as_ref(),
+                evm_wallet: fixture.evm_wallet.as_deref(),
+                svm_wallet: fixture.svm_wallet.as_deref(),
+                svm_cluster: fixture.svm_cluster.as_deref(),
+            }
+            .check(prepared),
+            _ => Vec::new(),
+        })
+    }
+
+    /// The case's tool call in a fresh sandbox, answered by `upstream` and `services`.
+    pub async fn call(
+        &self,
+        fixture: &Fixture,
+        chains: Vec<AgentChain>,
+        upstream: Upstream,
+        services: Arc<dyn HostServices>,
+    ) -> Result<(Observed, usize, Option<Summary>), String> {
         let mut config = self.config.clone();
         let unlisted = &fixture.unlisted;
         config.network.hosts.retain(|host| !unlisted.contains(host));
@@ -205,51 +259,21 @@ impl Package {
         .map_err(|e| format!("load: {e}"))?;
         // Loading calls describe() again. Only the tool call may consume case exchanges.
         let hosts = &module.config().network.hosts;
-        let exchanges = Arc::new(Mutex::new(fixture.exchanges()));
-        let mock = Mock::start(hosts.clone(), exchanges.clone()).await?;
+        let mock = Mock::start(hosts.clone(), upstream).await?;
         for host in hosts {
             sandbox.resolve(host, mock.addr);
         }
-        let replies = Arc::new(Mutex::new(fixture.replies()));
-        let chains = fixture.chains(&replies.lock().unwrap());
-        let services = Arc::new(Services {
-            secrets: fixture.secrets.clone(),
-            replies: replies.clone(),
-            signed_tx: fixture
-                .continuation
-                .as_ref()
-                .and_then(|c| c.signed_tx.clone()),
-        });
         let output = sandbox
             .call(
                 &module,
                 &fixture.tool,
                 &fixture.args.to_string(),
-                context(&fixture, chains),
+                context(fixture, chains),
                 services,
             )
             .await;
         mock.task.abort();
-        let (observed, records, traced) = observe(output, &self.config.capabilities)?;
-        verdict(
-            &fixture.expect,
-            &observed,
-            fixture.trace.as_ref(),
-            traced.as_ref(),
-            &replies.lock().unwrap(),
-            &exchanges.lock().unwrap(),
-            records,
-        )?;
-        Ok(match &observed {
-            Observed::Prepared(prepared) => Legs {
-                guards: self.guards.as_ref(),
-                evm_wallet: fixture.evm_wallet.as_deref(),
-                svm_wallet: fixture.svm_wallet.as_deref(),
-                svm_cluster: fixture.svm_cluster.as_deref(),
-            }
-            .check(prepared),
-            _ => Vec::new(),
-        })
+        observe(output, &self.config.capabilities)
     }
 }
 
@@ -419,8 +443,27 @@ struct Services {
     signed_tx: Option<String>,
 }
 
-fn read_failed(message: String) -> Error {
+pub(crate) fn read_failed(message: String) -> Error {
     Error::new(ErrorCode::ChainReadFailed, message)
+}
+
+pub(crate) fn fixture_view(view: &View) -> fixture::View {
+    match view {
+        View::Latest => fixture::View::Latest,
+        View::Block(n) => fixture::View::Block(*n),
+        View::Staged(ids) => fixture::View::Staged(ids.clone()),
+    }
+}
+
+/// A fixture has no managed key: a lookup finds none, as in the native mock.
+pub(crate) fn managed_wallet(reason: Purpose) -> Result<Option<Binding>, Error> {
+    match reason {
+        Purpose::Lookup => Ok(None),
+        _ => Err(Error::new(
+            ErrorCode::SignNotDeclared,
+            "managed wallet unavailable",
+        )),
+    }
 }
 
 #[async_trait::async_trait]
@@ -436,13 +479,8 @@ impl HostServices for Services {
         method: &str,
         params: &Value,
     ) -> Result<ReadReply, Error> {
-        let view = match view {
-            View::Latest => fixture::View::Latest,
-            View::Block(n) => fixture::View::Block(*n),
-            View::Staged(ids) => fixture::View::Staged(ids.clone()),
-        };
         let mut replies = self.replies.lock().unwrap();
-        let reply = replies.evm_read(chain_id, &view, method, params);
+        let reply = replies.evm_read(chain_id, &fixture_view(view), method, params);
         reply.map(read_reply).map_err(read_failed)
     }
 
@@ -457,21 +495,14 @@ impl HostServices for Services {
         reply.map(read_reply).map_err(read_failed)
     }
 
-    /// A fixture has no managed key: a lookup finds none, as in the native mock.
     async fn managed_wallet(
         &self,
-        reason: aomi_sandbox::Purpose,
+        reason: Purpose,
         _: &str,
         _: Option<String>,
         _: String,
-    ) -> Result<Option<aomi_sandbox::Binding>, Error> {
-        match reason {
-            aomi_sandbox::Purpose::Lookup => Ok(None),
-            _ => Err(Error::new(
-                ErrorCode::SignNotDeclared,
-                "managed wallet unavailable",
-            )),
-        }
+    ) -> Result<Option<Binding>, Error> {
+        managed_wallet(reason)
     }
 
     async fn simulate(&self, request: &SimRequest) -> Result<SimResult, Error> {
@@ -547,17 +578,23 @@ fn sim_result(result: &fixture::SimResult) -> Result<SimResult, String> {
     })
 }
 
+/// What answers a call's HTTP: the case's recorded exchanges, or the real host.
+#[derive(Clone)]
+pub(crate) enum Upstream {
+    Recorded(Arc<Mutex<Exchanges>>),
+    Live(Arc<Live>),
+}
+
 /// The local plain-HTTP upstream every allowed host resolves to (the
 /// sandbox's `test-resolve`, enabled in this binary only): it answers each
-/// request from an unused matching exchange, or logs it as unexpected and
-/// answers 501. A request for a host the package does not list gets 404.
+/// request from its [`Upstream`], or 501 when that has no answer. A request for a host the package does not list gets 404.
 struct Mock {
     addr: SocketAddr,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Mock {
-    async fn start(hosts: Vec<String>, exchanges: Arc<Mutex<Exchanges>>) -> Result<Self, String> {
+    async fn start(hosts: Vec<String>, upstream: Upstream) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| format!("mock upstream: {e}"))?;
@@ -565,21 +602,25 @@ impl Mock {
         let hosts = Arc::new(hosts);
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, hosts.clone(), exchanges.clone()));
+                tokio::spawn(serve(stream, hosts.clone(), upstream.clone()));
             }
         });
         Ok(Self { addr, task })
     }
 }
 
-async fn serve(mut stream: TcpStream, hosts: Arc<Vec<String>>, exchanges: Arc<Mutex<Exchanges>>) {
+async fn serve(mut stream: TcpStream, hosts: Arc<Vec<String>>, upstream: Upstream) {
     let Some(seen) = read(&mut stream).await else {
         return;
     };
     let reply = if !hosts.contains(&seen.host) {
         b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec()
     } else {
-        match exchanges.lock().unwrap().answer(&seen) {
+        let reply = match &upstream {
+            Upstream::Recorded(exchanges) => exchanges.lock().unwrap().answer(&seen),
+            Upstream::Live(live) => live.answer(&seen).await,
+        };
+        match reply {
             Some(reply) => {
                 let body = reply.body_bytes();
                 let mut head = format!("HTTP/1.1 {} Fixture\r\n", reply.status);

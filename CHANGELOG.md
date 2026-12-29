@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `aomi-build-core record <folder> <case> --tool <name>` runs one tool call
+  against live HTTP and RPC and writes `fixtures/<case>.json`. It replays the
+  case before saving it, puts made-up values in place of secrets and never
+  overwrites a case. The CLI flag follows.
+
 - `examples/evm-lend` is a complete public package to copy: icon, names, a
   registry token and a receipt token, a guard on every write and a portfolio
   reader. It now supplies and withdraws USDC only.

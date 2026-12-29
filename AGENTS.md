@@ -9,7 +9,7 @@ themselves live in the packages repository.
   `svm`, `fixture`, `testing`, `trace`; features `evm`, `svm`, `trace`, `fixture`, `testing`).
 - `openapi`: the `aomi-openapi` crate and binary.
 - `spec`, `sandbox`, `idl`, `build-core`: `aomi-spec`, `aomi-sandbox`, `aomi-idl` and the
-  `aomi-build-core` binary behind `aomi build` (`test` runs fixture cases in the sandbox).
+  `aomi-build-core` binary behind `aomi build` (`test` runs fixture cases in the sandbox, `record` writes one from a live call).
 - `sdk/wit`: the `aomi:package@1.0.0` contract. It is byte-identical to the host's copy and a
   test pins its digest; change it only together with the host.
 - `macros`: `aomi-sdk-macros`, the contract types `package!` generates (`contracts!()` stays for tests).
