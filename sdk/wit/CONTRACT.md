@@ -4,12 +4,12 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.4.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.4.0`, including 2.0 to 2.3 imports (§15).
+Current version: **`aomi:package@2.5.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.5.0`, including 2.0 to 2.4 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.4.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.5.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
@@ -128,6 +128,16 @@ of its own. Prices, margin and profit are in the instrument's settlement; the no
 times entry. What `hold` refuses is refused here, with the key limits of `quotes.set`, and only
 a single `perp` position of the same successful call can receive one. The position's legs keep
 the token amounts the wallet can get back, such as its collateral.
+
+`facts.set` states more about a position by its contract and optional id: what an asset earns or
+costs in a year, a pool's fee, when a claim was asked for, what a share is worth, and a vault's
+size, payable amount, fee, manager and backing. Every fact is optional and the host shows what it
+gets. `facts.wanted()` says what the host wants. `position` is the normal read, where a reader
+states only what its own calls already answer. `share` asks for the `share` fact of each item
+alone, at a past block, whether the wallet holds it or not; the host turns two of them into a
+yearly yield. `about` is one opened position, where slower reads are fine. In `share` and `about`
+the returned positions are ignored. The host keeps 1024 facts of a successful call and refuses
+(`false`) an empty or long name and a number that is not a plain decimal.
 
 **The batch rule.** Every `evm-read` counts against the call's chain reads (32 by default,
 128 at most). A reader reads in rounds and sends each round as one batch: the SDK's
@@ -491,7 +501,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.4.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.5.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -520,6 +530,8 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.5.0** (30 Dec 2026) adds the optional `facts` import (§2a). Existing 2.0 to 2.4 imports
+  remain served unchanged.
 - **2.4.0** (28 Dec 2026) adds `venue.hold-position` (§2a). Existing 2.0 to 2.3 imports remain
   served unchanged, including perp quotes and `long` and `short` legs.
 - **2.3.0** (26 Dec 2026) combines the 2.2.0 `venue` / `permissions.readers` additions and the

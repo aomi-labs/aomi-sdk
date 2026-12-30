@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sandbox"
-version = "8.4.0"
+version = "8.5.0"
 dependencies = [
  "aomi-sandbox",
  "async-trait",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-sdk"
-version = "8.4.0"
+version = "8.5.0"
 dependencies = [
  "alloy-json-rpc",
  "alloy-primitives",
@@ -6206,7 +6206,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

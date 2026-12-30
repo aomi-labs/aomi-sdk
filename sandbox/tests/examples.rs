@@ -237,6 +237,74 @@ async fn a_perp_position_carries_its_holding() {
     assert!(output.perps.is_empty());
 }
 
+/// A reader states more about its positions, and answers what the host asks
+/// for: a share's worth alone, whatever the wallet holds.
+#[tokio::test]
+async fn a_reader_states_facts_at_the_depth_asked_for() {
+    use aomi_sandbox::{
+        Depth, Error, Fact, HostServices, ReadReply, SecretOwner, SimRequest, SimResult, View,
+    };
+    struct At(Depth);
+    #[async_trait::async_trait]
+    impl HostServices for At {
+        fn depth(&self) -> Depth {
+            self.0
+        }
+        async fn secret(
+            &self,
+            _: &str,
+            _: &str,
+            _: SecretOwner,
+            _: Option<&str>,
+        ) -> Option<String> {
+            None
+        }
+        async fn evm_read(&self, _: u64, _: &View, _: &str, _: &Value) -> Result<ReadReply, Error> {
+            unreachable!()
+        }
+        async fn svm_read(&self, _: &str, _: &str, _: &Value) -> Result<ReadReply, Error> {
+            unreachable!()
+        }
+        async fn simulate(&self, _: &SimRequest) -> Result<SimResult, Error> {
+            unreachable!()
+        }
+    }
+    const SVM_READER: &[u8] = include_bytes!("fixtures/svm_reader.wasm");
+    let sandbox = Sandbox::new().unwrap();
+    let config: PackageConfig = toml::from_str("[package]\nname = \"svm-reader\"\n").unwrap();
+    let module = PackageModule::new(&sandbox, SVM_READER, config, "svm-reader".into())
+        .await
+        .unwrap();
+    let wallet = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
+    let read = async |account: &str, depth: Depth| {
+        let at = aomi_sandbox::ReadContext {
+            chain: Chain::Svm("mainnet-beta".into()),
+            block: None,
+        };
+        let items = [aomi_sandbox::Item::Account(account.into())];
+        let services = Arc::new(At(depth));
+        sandbox
+            .read(&module, "stakes", &items, wallet, at, services)
+            .await
+    };
+    let output = read("Stake7", Depth::Position).await;
+    assert_eq!(output.result.unwrap().len(), 1);
+    let [said] = output.facts.as_slice() else {
+        panic!("{:?}", output.facts);
+    };
+    assert_eq!(
+        (said.contract.as_str(), said.id.as_deref()),
+        ("Stake7", Some(wallet))
+    );
+    assert!(matches!(said.fact, Fact::Asked(1_766_000_000)));
+    let output = read("Stake7", Depth::Share).await;
+    assert!(output.result.unwrap().is_empty());
+    assert!(matches!(&output.facts[0].fact, Fact::Share(worth) if worth == "7"));
+    // A number that is not one fails the read and leaves nothing behind.
+    let output = read("Perp1", Depth::Share).await;
+    assert!(output.result.is_err() && output.facts.is_empty());
+}
+
 /// A9: an API-only position: no inventory candidate, the reader's
 /// `discover` names the item, and `read` reads it.
 #[tokio::test]

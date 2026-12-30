@@ -1,7 +1,7 @@
 // aomi:package — the frozen contract between a sandboxed package and the Aomi backend.
 // Contract version 2. Design: CONTRACT.md in this folder. Every host check named below
 // fails the call with one named error line (CONTRACT.md §9) unless it says otherwise.
-package aomi:%package@2.4.0;
+package aomi:%package@2.5.0;
 
 interface types {
   /// A JSON document as UTF-8 text. The host parses it and refuses invalid JSON.
@@ -562,6 +562,59 @@ interface venue {
   report: func(value: account) -> bool;
 }
 
+/// More about a returned position: what it earns, what a pool charges, who runs a
+/// vault. Every fact is optional; the host shows the ones it gets. Only during
+/// reader.read. Fractions are decimal strings ("0.0128" is 1.28%). Since 2.5.
+interface facts {
+  use types.{leg-role};
+
+  /// How much the host wants from this read. Each step asks for its own facts, so
+  /// the read of a whole wallet stays small.
+  enum depth {
+    /// The positions, with facts their own calls already answer.
+    position,
+    /// Only `share`, for each item, held by the wallet or not. No positions needed.
+    /// The host asks at past blocks and works out the yield.
+    share,
+    /// One opened position: every fact, slower ones included. No positions needed.
+    about,
+  }
+
+  /// What a supplied asset earns, or a borrowed one costs, in a year.
+  record rate { role: leg-role, asset: string, yearly: string }
+  /// A raw integer amount of an asset.
+  record amount { asset: string, raw: string }
+  /// A part of what a vault lent, by its collateral.
+  record backing { asset: string, share: string }
+
+  variant fact {
+    rate(rate),
+    /// A pool's fee on a trade, in millionths (500 is 0.05%).
+    pool-fee(u32),
+    /// When a claim was asked for, in Unix seconds.
+    asked(u64),
+    /// What a fixed number of shares is worth, as a raw amount. The host only
+    /// compares it with the same fact at another block.
+    share(string),
+    /// All that the vault or pool holds.
+    size(amount),
+    /// What it can pay out now.
+    available(amount),
+    /// The manager's part of the yield, as a fraction.
+    fee(string),
+    /// Who runs it, by name.
+    manager(string),
+    /// One for each collateral.
+    backing(backing),
+  }
+
+  wanted: func() -> depth;
+
+  /// A fact of the position with this contract and id. At most 1024 a call. False
+  /// when it is refused: an empty or long name, or a number that is not a decimal.
+  set: func(contract: string, id: option<string>, value: fact) -> bool;
+}
+
 /// Only the host chooses a signer. A package can see its public identity.
 interface managed-wallet {
   use types.{host-error};
@@ -665,6 +718,7 @@ world %package {
   import log;
   import quotes;
   import venue;
+  import facts;
   import continuation;
   import managed-wallet;
   import trace;

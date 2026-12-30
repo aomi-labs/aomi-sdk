@@ -82,6 +82,7 @@ pub struct CallState {
     pub(crate) quotes: Option<Quotes>,
     pub(crate) venue: Option<VenueFacts>,
     pub(crate) perps: Option<Perps>,
+    pub(crate) facts: Option<Vec<PositionFact>>,
 }
 
 /// What a read reported in a venue's own terms, in the order it was reported.
@@ -99,6 +100,16 @@ impl VenueFacts {
     pub fn len(&self) -> usize {
         self.holdings.len() + self.accounts.len()
     }
+}
+
+/// One thing a read said about the position with this contract and id. It may
+/// be about one the wallet does not hold, when the host asked for more than
+/// positions.
+#[derive(Clone, Debug)]
+pub struct PositionFact {
+    pub contract: String,
+    pub id: Option<String>,
+    pub fact: crate::Fact,
 }
 
 type Quotes = HashMap<(String, String), crate::Quote>;
@@ -224,6 +235,8 @@ pub struct ReadOutput<T> {
     pub venue: VenueFacts,
     /// The market behind each perp position, keyed like `quotes`.
     pub perps: Perps,
+    /// Only returned by `read`, in the order they were set.
+    pub facts: Vec<PositionFact>,
 }
 
 impl<T> ReadOutput<T> {
@@ -241,6 +254,7 @@ impl<T> ReadOutput<T> {
             quotes: Quotes::new(),
             venue: VenueFacts::default(),
             perps: Perps::new(),
+            facts: Vec::new(),
         }
     }
 }
@@ -340,6 +354,7 @@ impl Sandbox {
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         venue::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::facts::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         crate::bindings::aomi::package::managed_wallet::add_to_linker::<_, HasSelf<_>>(
             &mut l,
@@ -595,6 +610,7 @@ impl Sandbox {
                     store.data_mut().quotes = Some(Quotes::new());
                     store.data_mut().venue = Some(VenueFacts::default());
                     store.data_mut().perps = Some(Perps::new());
+                    store.data_mut().facts = Some(Vec::new());
                     let result = package
                         .aomi_package_reader()
                         .call_read(&mut *store, reader, items, wallet, &ctx)
@@ -603,17 +619,20 @@ impl Sandbox {
                     let quotes = state.quotes.take().unwrap_or_default();
                     let venue = state.venue.take().unwrap_or_default();
                     let perps = state.perps.take().unwrap_or_default();
-                    Ok(result.map(|rows| (rows, quotes, venue, perps)))
+                    let facts = state.facts.take().unwrap_or_default();
+                    Ok(result.map(|rows| (rows, quotes, venue, perps, facts)))
                 },
             )
             .await;
         let mut quotes = Quotes::new();
         let mut venue = VenueFacts::default();
         let mut perps = Perps::new();
+        let mut facts = Vec::new();
         let result = result.map(|r| {
-            r.map(|(rows, reported, facts, held)| {
+            r.map(|(rows, reported, accounts, held, said)| {
                 quotes = matching_quotes(&rows, reported);
-                venue = facts;
+                venue = accounts;
+                facts = said;
                 perps = matching(&rows, held, |kind, _| kind == PositionKind::Perp);
                 rows
             })
@@ -622,6 +641,7 @@ impl Sandbox {
             quotes,
             venue,
             perps,
+            facts,
             ..ReadOutput::finish(&call, result)
         }
     }
@@ -843,6 +863,7 @@ impl CallState {
             quotes: None,
             venue: None,
             perps: None,
+            facts: None,
         }
     }
 

@@ -70,6 +70,43 @@ fn decimal(text: &str, signed: bool) -> bool {
         }
 }
 
+impl crate::Fact {
+    fn sound(&self) -> bool {
+        use crate::Fact as F;
+        let raw = |text: &str| decimal(text, false) && !text.contains('.');
+        match self {
+            F::Rate(r) => name(&r.asset) && decimal(&r.yearly, true),
+            F::Size(a) | F::Available(a) => name(&a.asset) && raw(&a.raw),
+            F::Backing(b) => name(&b.asset) && decimal(&b.share, false),
+            F::Share(worth) => raw(worth),
+            F::Fee(fee) => decimal(fee, false),
+            F::Manager(who) => name(who),
+            F::PoolFee(_) | F::Asked(_) => true,
+        }
+    }
+}
+
+impl crate::bindings::aomi::package::facts::Host for CallState {
+    async fn wanted(&mut self) -> crate::Depth {
+        self.call.services.depth()
+    }
+
+    async fn set(&mut self, contract: String, id: Option<String>, fact: crate::Fact) -> bool {
+        let Some(facts) = &mut self.facts else {
+            return false;
+        };
+        let named = name(&contract)
+            && id
+                .as_ref()
+                .is_none_or(|id| !id.is_empty() && id.len() <= 256);
+        let sound = named && facts.len() < VENUE_FACTS && fact.sound();
+        if sound {
+            facts.push(crate::PositionFact { contract, id, fact });
+        }
+        sound
+    }
+}
+
 impl venue::Holding {
     fn sound(&self) -> bool {
         let i = &self.instrument;

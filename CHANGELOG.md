@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Contract `aomi:package@2.5.0` adds the `facts` import: a reader can state what
+  a position earns, a pool's fee, when a claim was asked for, what a share is
+  worth and who runs a vault. In the SDK: `Position` builders' `fact(..)`,
+  `portfolio::state` and `ReadCtx::depth`. Existing packages load unchanged.
+
 - `doctor` warns about `approve` and `transfer` rules on a token Aomi lists,
   which publishing refuses, and the refusal names the `aomi.yaml` keys.
 
