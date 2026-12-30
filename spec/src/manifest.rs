@@ -70,12 +70,15 @@ pub struct PackageManifest {
     pub json: Value,
 }
 
-/// One `[package] skills` entry: a markdown file in the bundle.
+/// Instructions the model loads when they fit the request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
+    /// The skill's name in this package, each once. Not empty.
     pub id: String,
+    /// Path of its `.md` file, relative to the package folder.
     pub path: String,
+    /// When to load it, for the model: what a person would be asking for.
     pub description: String,
 }
 
@@ -1225,6 +1228,49 @@ contracts:
             let missing = rest.replace("isMetaMorpho }", "isVault }");
             let e = compiled(&missing, &[("abi/factory.json", abi(&[], &[]))]).unwrap_err();
             assert!(e.contains("claim.confirm: isVault must take"), "{e}");
+        }
+
+        /// `same_as` copies rules, not an interface: the contract without the
+        /// function is the one named.
+        #[test]
+        fn same_as_needs_the_functions_in_both_interfaces() {
+            let rest = format!(
+                "contracts:\n  core: {{ addresses: {{ base: {ADDR} }} }}\n  prime: {{ addresses: {{ base: \"0x0000000000000000000000000000000000000002\" }} }}\ncalls:\n  core: {{ functions: {{ supply: {{ to: $wallet }} }} }}\n  prime: {{ same_as: core }}\n"
+            );
+            let pool = abi(&[("supply", &["address to"], &[])], &[]);
+            let other = abi(&[("deposit", &["address to"], &[])], &[]);
+            let files = |prime: &Vec<u8>| {
+                [
+                    ("abi/core.json", pool.clone()),
+                    ("abi/prime.json", prime.clone()),
+                ]
+            };
+            compiled(&rest, &files(&pool)).unwrap();
+            let e = compiled(&rest, &files(&other)).unwrap_err();
+            assert_eq!(
+                e,
+                "[contracts.prime] write supply is not a function in the ABI"
+            );
+        }
+
+        /// `calls` on a claimed contract compile but guard nothing and reach
+        /// no agent, as the reference says.
+        #[test]
+        fn calls_on_a_claimed_contract_guard_nothing() {
+            let m = manifest(
+                "  chains: [base]\n",
+                "contracts:\n  vault: { claim: { api: rust } }\ncalls:\n  vault: { functions: { supply: { to: $wallet } } }\n",
+            )
+            .unwrap();
+            let vault = abi(&[("supply", &["address to"], &[])], &[]);
+            let members = BTreeMap::from([("abi/vault.json".to_owned(), vault)]);
+            let descriptor = m.descriptor(&members).unwrap().unwrap();
+            let guards = descriptor
+                .guards("alice/example", &members, &crate::EvaluatorIds)
+                .unwrap();
+            assert!(guards.writes.is_empty());
+            let base = [aomi_sandbox::Chain::Evm(8453)];
+            assert_eq!(descriptor.guidance("alice/example", &base), "");
         }
 
         #[test]

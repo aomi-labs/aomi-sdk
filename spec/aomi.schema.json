@@ -3,17 +3,18 @@
   "definitions": {
     "AccountRule": {
       "additionalProperties": false,
+      "description": "Solana accounts that belong to a person.",
       "properties": {
         "owner": {
-          "description": "The account field that holds the wallet.",
+          "description": "The account's field that holds the person's wallet.",
           "type": "string"
         },
         "program": {
-          "description": "The label of the program.",
+          "description": "The label of the program that owns the accounts.",
           "type": "string"
         },
         "type": {
-          "description": "The IDL account type.",
+          "description": "The account's type in the program's IDL.",
           "type": "string"
         }
       },
@@ -44,21 +45,26 @@
     },
     "AgentConfig": {
       "additionalProperties": false,
-      "description": "One agent. As written in `agents`, `voice` is a markdown path;\nresolved, it is the markdown text.",
+      "description": "One agent.",
       "properties": {
         "allowed_origins": {
           "default": [],
-          "description": "Third-party browser origins that may embed the agent; empty means\nnone. Aomi's own portal is always admitted. Requests without an\n`Origin` are not browsers and are not checked.",
+          "description": "Websites that may embed the agent, each `https://host` with an optional\nport and no path. Empty means none, except that anyone may embed a\n`public` agent. Aomi's own chat always may.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "audience": {
-          "$ref": "#/definitions/Audience"
+          "allOf": [
+            {
+              "$ref": "#/definitions/Audience"
+            }
+          ],
+          "description": "Who may use the agent: `public` for anyone, `signed-in` for people with\nan account, `partner` for requests with the agent's access key or a user\ntoken its partner signed."
         },
         "chains": {
-          "description": "Chain names or family wildcards. When omitted, selection stores the union\nof the selected package releases' chains, including defaults and extends.",
+          "description": "Chain names or family wildcards (`evm:*`, `svm:*`) the agent works on.\nLeft out, it is every chain of its packages. Not an empty list.",
           "items": {
             "enum": [
               "ethereum",
@@ -99,39 +105,46 @@
           "uniqueItems": true
         },
         "defaults": {
-          "description": "Ids and `tag:` selectors on in the agent's chats until the person\nturns one off; stored as `packages` is, less what it selects.",
+          "description": "Packages that start on in the agent's chats and that a person can turn\noff, written as in `packages`.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "display_name": {
+          "description": "The name people see for the agent. Not empty.",
           "type": "string"
         },
         "exclude": {
           "default": [],
-          "description": "Ids and `tag:` selectors taken out of what `packages`, `defaults` and\n`extends` select: exclude wins.",
+          "description": "Packages to leave out of what `packages`, `defaults` and `extends` bring\nin: `publisher/name` or `tag:<tag>`, without a range. It always wins.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "extends": {
-          "description": "`publisher/name[@number]`: start from that agent's packages and\ndefaults at that config, its live one at publish when no number is written. Stored\nwith the number it pinned (D12).",
+          "description": "Start from another agent's packages and defaults: `publisher/name`, or\n`publisher/name@<number>` for one published config. Without a number,\nits live one when you publish.",
           "type": [
             "string",
             "null"
           ]
         },
         "model_cost": {
-          "$ref": "#/definitions/ModelCost"
+          "allOf": [
+            {
+              "$ref": "#/definitions/ModelCost"
+            }
+          ],
+          "description": "Who pays for the model: `builder` or `person`, the one chatting."
         },
         "name": {
+          "description": "The agent's id under your publisher, lowercase `[a-z0-9-]`.",
           "type": "string"
         },
         "packages": {
           "default": [],
-          "description": "`publisher/name[@range]` ids and `tag:<tag>` selectors; stored, the\nbare ids [`AgentConfig::select`] resolved, their ranges in\n`versions`.",
+          "description": "The packages the agent always has: `publisher/name`, with an optional\n`@range`, or `tag:<tag>` for every package with that tag.",
           "items": {
             "type": "string"
           },
@@ -139,18 +152,19 @@
         },
         "read_only": {
           "default": false,
-          "description": "Never stages, signs or writes, and lists none of [`READ_ONLY_OMITS`]\nand no package with a `writes` tool.",
+          "description": "Whether the agent only reads. It then never prepares, signs or places\nanything, and cannot list a package that does.",
           "type": "boolean"
         },
         "shortcuts": {
           "default": [],
+          "description": "Chat commands that run one tool directly, without the model.",
           "items": {
             "$ref": "#/definitions/Shortcut"
           },
           "type": "array"
         },
         "subagents": {
-          "description": "May delegate to task children. Off unless set; `aomi/main` always\ndelegates (D9), and `false` there is refused.",
+          "description": "Whether the agent may hand parts of a task to helper agents. Off unless\n`true`.",
           "type": [
             "boolean",
             "null"
@@ -168,16 +182,18 @@
               "tools": []
             },
             "show_tool_calls": false
-          }
+          },
+          "description": "How the agent answers on Telegram."
         },
         "user_token_key": {
-          "description": "A partner agent's Ed25519 public key (base64url, 32 bytes): the key\nits users' tokens are signed with (D11).",
+          "description": "For a `partner` agent, the Ed25519 public key (base64url, 43 characters)\nthat its users' tokens are signed with.",
           "type": [
             "string",
             "null"
           ]
         },
         "voice": {
+          "description": "Path of a `.md` file that tells the agent how to act and speak. It\nguides the model; it enforces nothing.",
           "type": [
             "string",
             "null"
@@ -193,7 +209,8 @@
             "agent": false,
             "ask_only": false,
             "default": "ask"
-          }
+          },
+          "description": "How the agent connects to and creates wallets. Left out, it asks before\nevery transaction."
         }
       },
       "required": [
@@ -206,28 +223,35 @@
     },
     "AomiYaml": {
       "additionalProperties": false,
-      "description": "The whole `aomi.yaml`.",
+      "description": "A package: what it is, the contracts and tokens it uses, what the agent may\nsend and what its code may reach.",
       "properties": {
         "calls": {
           "additionalProperties": {
             "$ref": "#/definitions/Calls"
           },
+          "description": "The functions the agent may send, by contract label, and what their\narguments must be. A broken rule refuses the transaction.",
           "type": "object"
         },
         "contracts": {
           "additionalProperties": {
             "$ref": "#/definitions/ContractYaml"
           },
+          "description": "The contracts the package works with, each under a label (`[a-z0-9-]`,\nnot `wallet` or `nonzero`) that the rest of the file uses.",
           "type": "object"
         },
         "package": {
-          "$ref": "#/definitions/Package"
+          "allOf": [
+            {
+              "$ref": "#/definitions/Package"
+            }
+          ],
+          "description": "The package's identity, looks and skills."
         },
         "parts": {
           "additionalProperties": {
             "$ref": "#/definitions/Part"
           },
-          "description": "Named protocol versions, each with its own contracts, tokens, calls\nand skill.",
+          "description": "Named versions of a protocol, each with its own contracts, tokens, calls\nand skill. Labels stay unique across parts.",
           "type": "object"
         },
         "permissions": {
@@ -238,7 +262,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "What the package's code may reach and ask for. Nothing is allowed unless\nlisted."
         },
         "portfolio": {
           "anyOf": [
@@ -248,17 +273,19 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Events that tell Aomi when to read a person's positions again."
         },
         "tokens": {
           "additionalProperties": {
             "$ref": "#/definitions/TokenYaml"
           },
+          "description": "The tokens the package touches, each under a label: that of its\ncontract, or its own with an `address`. People then see symbols and\nlogos, not addresses.",
           "type": "object"
         },
         "uses": {
           "default": null,
-          "description": "The part of another package this one is a fork of:\n`publisher/package:part@range`.",
+          "description": "The part of another package that reads this one's contracts:\n`publisher/package:part@range`. The contracts here need a `claim`.",
           "type": [
             "string",
             "null"
@@ -273,7 +300,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "A wallet this package's service manages for each person, for venues that\nneed their own key."
         }
       },
       "required": [
@@ -288,6 +316,7 @@
           "additionalProperties": false,
           "properties": {
             "ms": {
+              "description": "The pointer to a time in milliseconds, such as `/time`.",
               "type": "string"
             }
           },
@@ -300,6 +329,7 @@
           "additionalProperties": false,
           "properties": {
             "s": {
+              "description": "The pointer to a time in seconds.",
               "type": "string"
             }
           },
@@ -313,10 +343,13 @@
     "Audience": {
       "oneOf": [
         {
-          "enum": [
-            "public",
-            "signed-in"
-          ],
+          "const": "public",
+          "description": "Anyone.",
+          "type": "string"
+        },
+        {
+          "const": "signed-in",
+          "description": "People with an account.",
           "type": "string"
         },
         {
@@ -328,7 +361,25 @@
     },
     "Calls": {
       "additionalProperties": false,
-      "description": "The functions the agent may send on one contract, each with its rule.",
+      "description": "The functions the agent may send on one contract, each with its rule:\nwritten out in `functions`, or taken whole from another label by `same_as`.",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "same_as"
+            ]
+          },
+          "required": [
+            "functions"
+          ]
+        },
+        {
+          "maxProperties": 1,
+          "required": [
+            "same_as"
+          ]
+        }
+      ],
       "properties": {
         "functions": {
           "additionalProperties": {
@@ -337,12 +388,16 @@
             },
             "type": "object"
           },
-          "description": "Function → rule (argument → what it must be); `{}` is no rule.",
-          "type": "object"
+          "default": null,
+          "description": "The functions the agent may send, each with what its arguments must be.\n`{}` allows any arguments. An overloaded function is written with its\ntypes.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "guard": {
           "default": null,
-          "description": "A built-in guard id.",
+          "description": "The id of one of Aomi's built-in guards, for checks that arguments alone\ncannot make.",
           "type": [
             "string",
             "null"
@@ -350,11 +405,19 @@
         },
         "payable": {
           "default": [],
-          "description": "Functions that take native value.",
+          "description": "The functions that may carry the chain's native coin. Each must be\npayable in the ABI.",
           "items": {
             "type": "string"
           },
           "type": "array"
+        },
+        "same_as": {
+          "default": null,
+          "description": "Another label under `calls` whose rules this contract has too, all of\nthem. Written alone.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "spender": {
           "anyOf": [
@@ -365,14 +428,14 @@
               "type": "null"
             }
           ],
-          "description": "`true`, the token labels (ERC-20) it may be approved for, or by standard."
+          "description": "What this contract may be approved to spend: `true` for any ERC-20 Aomi\nknows, a list of token labels, or labels by standard. EVM only."
         },
         "titles": {
           "additionalProperties": {
             "type": "string"
           },
           "default": {},
-          "description": "Function → the few words a person sees for it (`\"Supply {asset}\"`).",
+          "description": "A few words for a function, at most 48 characters, such as\n`Supply {asset}`, where `{asset}` names an address argument. Kept with\nthe release; the agent words the titles people see in chat.",
           "type": "object"
         },
         "warn": {
@@ -383,18 +446,15 @@
             "type": "object"
           },
           "default": {},
-          "description": "Functions → arguments that only warn.",
+          "description": "Arguments that only raise a warning when they differ, by function. EVM\nonly.",
           "type": "object"
         }
       },
-      "required": [
-        "functions"
-      ],
       "type": "object"
     },
     "Claim": {
       "additionalProperties": false,
-      "description": "How the host finds contracts a package has no fixed address for\n(`aomi.yaml` `claim`): exactly one rule. `confirm` goes with `parent`.",
+      "description": "How Aomi finds contracts that have no fixed address: exactly one of\n`address`, `parent`, `nft`, `account` and `api`.",
       "properties": {
         "account": {
           "anyOf": [
@@ -405,7 +465,7 @@
               "type": "null"
             }
           ],
-          "description": "Solana accounts of an IDL type whose owner field is the wallet."
+          "description": "Solana accounts of one type that belong to the person."
         },
         "address": {
           "anyOf": [
@@ -416,35 +476,35 @@
               "type": "null"
             }
           ],
-          "description": "These exact contracts: a function `label.function` (no arguments,\nreturns `address[]`), or by chain the addresses."
+          "description": "These exact contracts: `label.function`, a function without arguments\nthat returns `address[]`, or a list of addresses by chain."
         },
         "api": {
-          "description": "`rust`: the reader's `discover` asks an API for candidates.",
+          "description": "`rust`: the package's reader asks an API which contracts there are.",
           "type": [
             "string",
             "null"
           ]
         },
         "confirm": {
-          "description": "With `parent`: its function that takes the address and returns\nwhether it is one of its own. Without it the reader's `confirm` decides.",
+          "description": "With `parent`: its function that takes an address and returns whether it\nmade it. Without one, the package's reader decides.",
           "type": [
             "string",
             "null"
           ]
         },
         "fallback": {
-          "description": "A standard applies only after the protocol-specific rules have declined.",
+          "description": "With `address` or `parent`: use this rule only after every more specific\none has said no.",
           "type": "boolean"
         },
         "nft": {
-          "description": "Each NFT the wallet owns in the manager with this label is a position.",
+          "description": "The label of an NFT contract. Each NFT a person owns there is a\nposition.",
           "type": [
             "string",
             "null"
           ]
         },
         "parent": {
-          "description": "Tokens the factory or registry with this label made.",
+          "description": "The label of the factory or registry that made them.",
           "type": [
             "string",
             "null"
@@ -455,10 +515,11 @@
     },
     "ContractYaml": {
       "additionalProperties": false,
+      "description": "A contract or program: `addresses`, or a `claim` rule that finds it.",
       "properties": {
         "abi": {
           "default": null,
-          "description": "Path of the ABI (EVM).",
+          "description": "Path of its ABI, for an EVM contract. `abi/<label>.json` when left out.",
           "type": [
             "string",
             "null"
@@ -469,7 +530,7 @@
             "type": "string"
           },
           "default": null,
-          "description": "By chain name, the address (a quoted string), or `native` on every\nchain for that chain's native coin (a token definition of the same\nlabel gives its facts).",
+          "description": "Its address on each chain, by chain name, always in quotes. `native` on\nevery chain makes it the chain's own coin.",
           "type": [
             "object",
             "null"
@@ -485,11 +546,11 @@
             }
           ],
           "default": null,
-          "description": "The rule that finds it instead of fixed addresses."
+          "description": "The rule that finds the contract, when it has no fixed address.\nPositions are read from it; `calls` need fixed `addresses`."
         },
         "icon": {
           "default": null,
-          "description": "Path of an SVG for the contract.",
+          "description": "Path of its own `.svg` logo, held to the package icon's rules. The\npackage's logo when left out.",
           "type": [
             "string",
             "null"
@@ -497,7 +558,7 @@
         },
         "idl": {
           "default": null,
-          "description": "Path of the IDL (Solana).",
+          "description": "Path of its IDL, for a Solana program. `idl/<label>.json` when left out.",
           "type": [
             "string",
             "null"
@@ -505,7 +566,7 @@
         },
         "name": {
           "default": null,
-          "description": "Display name.",
+          "description": "The name people see, such as `Aave pool`. Without one, a package with\nseveral contracts shows their addresses.",
           "type": [
             "string",
             "null"
@@ -513,7 +574,7 @@
         },
         "uses": {
           "default": null,
-          "description": "A standard this contract follows: `publisher/package@range`.",
+          "description": "The package whose reader reads this claimed contract:\n`publisher/package@range`.",
           "type": [
             "string",
             "null"
@@ -521,25 +582,6 @@
         }
       },
       "type": "object"
-    },
-    "Decimals": {
-      "anyOf": [
-        {
-          "format": "uint8",
-          "maximum": 255,
-          "minimum": 0,
-          "type": "integer"
-        },
-        {
-          "additionalProperties": {
-            "format": "uint8",
-            "maximum": 255,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "type": "object"
-        }
-      ]
     },
     "Expect": {
       "anyOf": [
@@ -554,7 +596,7 @@
           "type": "boolean"
         },
         {
-          "description": "Before `TokenOwner`, which serde would also read from a one-item list.",
+          "description": "Any one of these.",
           "items": {
             "$ref": "#/definitions/Expect"
           },
@@ -617,13 +659,13 @@
               "$ref": "#/definitions/AsOf"
             }
           ],
-          "description": "Where the reply says when the venue computed it."
+          "description": "Where the reply says when the venue computed it: `{ ms: <pointer> }` or\n`{ s: <pointer> }`, a JSON pointer to a Unix time."
         },
         "body": {
           "additionalProperties": {
             "$ref": "#/definitions/GrantField"
           },
-          "description": "Top-level fields of a POST's JSON body by name; at least one lists its\nallowed values, which names the operation.",
+          "description": "The top-level fields a POST's JSON body may have, written as in `query`.\nAt least one lists its allowed values.",
           "type": "object"
         },
         "host": {
@@ -631,17 +673,22 @@
           "type": "string"
         },
         "method": {
-          "$ref": "#/definitions/GrantMethod"
+          "allOf": [
+            {
+              "$ref": "#/definitions/GrantMethod"
+            }
+          ],
+          "description": "`GET` or `POST`."
         },
         "path": {
-          "description": "The exact path. A segment may be `{account}`, the account the host\nreads for, or `{any}`, one identifier.",
+          "description": "The exact path. A segment may be `{account}`, the account that is read,\nor `{any}`, one identifier.",
           "type": "string"
         },
         "query": {
           "additionalProperties": {
             "$ref": "#/definitions/GrantField"
           },
-          "description": "Query fields by name.",
+          "description": "The query fields it may have, by name, each `account`, `any` or a list\nof allowed values.",
           "type": "object"
         }
       },
@@ -659,9 +706,10 @@
       "type": "string"
     },
     "LimitsConfig": {
-      "description": "`[limits]` as written; [`crate::Limits::new`] clamps it.",
+      "description": "Limits for each tool call.",
       "properties": {
         "chain_reads": {
+          "description": "Chain reads: 32 when left out, at most 128.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -670,6 +718,7 @@
           ]
         },
         "http_requests": {
+          "description": "HTTP requests: 16 when left out, at most 64.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -678,6 +727,7 @@
           ]
         },
         "memory_mib": {
+          "description": "Memory in MiB: 64 when left out, at most 256.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -686,6 +736,7 @@
           ]
         },
         "timeout_s": {
+          "description": "Seconds a call may take: 30 when left out, at most 120.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -698,21 +749,31 @@
     },
     "ModelCost": {
       "description": "Who pays for the model.",
-      "enum": [
-        "builder",
-        "person"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "const": "builder",
+          "description": "You, the publisher.",
+          "type": "string"
+        },
+        {
+          "const": "person",
+          "description": "The person chatting.",
+          "type": "string"
+        }
+      ]
     },
     "OwnerDeposit": {
       "additionalProperties": false,
+      "description": "How a person funds a managed wallet's account.",
       "properties": {
         "chain": {
+          "description": "The EVM chain id the deposit is sent on.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "tool": {
+          "description": "The deposit tool's short name.",
           "type": "string"
         }
       },
@@ -724,9 +785,11 @@
     },
     "PacedHost": {
       "additionalProperties": false,
+      "description": "A host with a limit on how fast it is called.",
       "properties": {
         "burst": {
           "default": null,
+          "description": "How many requests may go at once. The number in `rate` when left out.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -735,21 +798,24 @@
           ]
         },
         "host": {
+          "description": "The exact host name.",
           "type": "string"
         },
         "max_wait": {
           "default": null,
+          "description": "How long a request waits its turn before it fails, such as `2s`. 4\nseconds when left out, at most 10.",
           "type": [
             "string",
             "null"
           ]
         },
         "rate": {
-          "description": "`\"<n>/<duration>\"`, e.g. `\"4/1400ms\"`.",
+          "description": "How many requests per time, `<n>/<duration>`, such as `4/1400ms`. Shared\nby every call of the package.",
           "type": "string"
         },
         "skip_with": {
           "default": null,
+          "description": "The name of a secret that lifts the limit when it has a value, such as a\npaid key.",
           "type": [
             "string",
             "null"
@@ -762,6 +828,7 @@
             "type": "integer"
           },
           "default": {},
+          "description": "What a request costs, by the start of its path. 1 when none matches.",
           "type": "object"
         }
       },
@@ -773,10 +840,11 @@
     },
     "Package": {
       "additionalProperties": false,
+      "description": "The package's identity, looks and skills.",
       "properties": {
         "chains": {
           "default": null,
-          "description": "Chain names or family wildcards (`evm:*`); defaults to the chains of\nits contract addresses, none for a chain-neutral package.",
+          "description": "Chain names or family wildcards (`evm:*`, `svm:*`) it works on. Left\nout, the chains of its contract addresses.",
           "items": {
             "enum": [
               "ethereum",
@@ -817,20 +885,20 @@
           "uniqueItems": true
         },
         "description": {
-          "description": "One sentence.",
+          "description": "One sentence on what the package does, for the Library and the model.",
           "type": "string"
         },
         "display_name": {
-          "description": "What users see, 1 to 40 characters.",
+          "description": "The name people see, 1 to 40 characters on one line.",
           "type": "string"
         },
         "engine": {
-          "description": "The `aomi:package` versions it works with, e.g. `^2.0`.",
+          "description": "The range of Aomi's package interface it works with, such as `^2.0`.",
           "type": "string"
         },
         "guards": {
           "default": null,
-          "description": "Path of `guards.json` (carried from 1.x until guards move into calls).",
+          "description": "Path of a `guards.json` with checks that `calls` cannot express. Most\npackages need none.",
           "type": [
             "string",
             "null"
@@ -838,18 +906,19 @@
         },
         "icon": {
           "default": null,
-          "description": "Path of a square monochrome SVG.",
+          "description": "Path of the package's logo: a square, single-color `.svg` of at most 32\nKB, drawn in `currentColor`.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
-          "description": "Lowercase id, unique per publisher: `[a-z0-9-]`.",
+          "description": "The package's id under your publisher, lowercase `[a-z0-9-]`, and the\nprefix of its tools.",
           "type": "string"
         },
         "skills": {
           "default": [],
+          "description": "Instructions the model loads when they fit the request.",
           "items": {
             "$ref": "#/definitions/Skill"
           },
@@ -857,14 +926,14 @@
         },
         "tags": {
           "default": [],
-          "description": "Words from the host list.",
+          "description": "What the package is for, each once: `lending`, `dex`, `bridge`,\n`staking`, `perps`, `prediction`, `payments`, `yield`, `rwa`, `nft`,\n`data`, `social` or `wallet`.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "version": {
-          "description": "The package's semver version.",
+          "description": "The release's semantic version, such as `1.4.0`. Each can be published\nonce.",
           "type": "string"
         }
       },
@@ -879,20 +948,24 @@
     },
     "Part": {
       "additionalProperties": false,
+      "description": "One version of a protocol inside a package.",
       "properties": {
         "calls": {
           "additionalProperties": {
             "$ref": "#/definitions/Calls"
           },
+          "description": "What the agent may send on this version's contracts, as in the top-level\n`calls`.",
           "type": "object"
         },
         "contracts": {
           "additionalProperties": {
             "$ref": "#/definitions/ContractYaml"
           },
+          "description": "This version's contracts, as in the top-level `contracts`. At least one.",
           "type": "object"
         },
         "name": {
+          "description": "The version's name, which also tells the model when to load its skill.\nNot empty.",
           "type": "string"
         },
         "portfolio": {
@@ -903,10 +976,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "The events to watch on this version's contracts."
         },
         "skill": {
           "default": null,
+          "description": "Path of the `.md` skill for this version.",
           "type": [
             "string",
             "null"
@@ -916,6 +991,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/TokenYaml"
           },
+          "description": "This version's tokens, as in the top-level `tokens`.",
           "type": "object"
         }
       },
@@ -926,9 +1002,10 @@
     },
     "Permissions": {
       "additionalProperties": false,
+      "description": "What a package's code may reach and ask for.",
       "properties": {
         "http": {
-          "description": "Hosts the Rust may call: a name, or `{ host, rate, burst, weights,\nmax_wait, skip_with }` to pace it.",
+          "description": "The hosts its code may call over HTTPS, by exact name. Write `{ host,\nrate, ... }` to slow requests to one down.",
           "items": {
             "$ref": "#/definitions/Host"
           },
@@ -943,7 +1020,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Higher limits for each tool call. A value above its maximum is refused."
         },
         "readers": {
           "additionalProperties": {
@@ -953,12 +1031,12 @@
             "type": "array"
           },
           "default": null,
-          "description": "The HTTP requests each position reader may send, by reader name. When\ngiven, list every reader that uses HTTP: one left out sends none. A\npackage with `http` needs it for an agent's own code to run its readers.",
+          "description": "The exact HTTP requests each position reader may send, by reader name.\nWith at least one entry, a reader left out sends none, like one with\n`[]`; an empty map limits nothing. Agents' own code can run readers only\nwith it.",
           "type": "object"
         },
         "secrets": {
           "default": [],
-          "description": "`{ name, owner, description, hosts, … }`; the value never reaches the package.",
+          "description": "The keys its requests need. Aomi adds each to requests to its `hosts`;\nthe code sees the value only with `reveal`.",
           "items": {
             "$ref": "#/definitions/SecretSlot"
           },
@@ -966,7 +1044,7 @@
         },
         "signatures": {
           "default": [],
-          "description": "Signature requests it may make.",
+          "description": "The messages its tools may ask a person to sign. Any other is refused.",
           "items": {
             "$ref": "#/definitions/SignatureCapability"
           },
@@ -974,7 +1052,7 @@
         },
         "transactions": {
           "default": [],
-          "description": "Families it may prepare transactions for: `evm`, `svm`.",
+          "description": "The kinds of transaction its tools may prepare: `evm`, `svm`.",
           "items": {
             "type": "string"
           },
@@ -985,6 +1063,7 @@
     },
     "Portfolio": {
       "additionalProperties": false,
+      "description": "When to read a person's positions again.",
       "properties": {
         "watch": {
           "additionalProperties": {
@@ -993,7 +1072,7 @@
             },
             "type": "object"
           },
-          "description": "Contract label → event → what the event points at.",
+          "description": "By contract label and event name, which argument of the event says whose\nposition changed.",
           "type": "object"
         }
       },
@@ -1012,10 +1091,11 @@
     },
     "PriceMethod": {
       "additionalProperties": false,
+      "description": "Exactly one way to price a token.",
       "properties": {
         "market": {
           "default": null,
-          "description": "The market price under this id (`coingecko:ethereum`).",
+          "description": "The market price under this id, such as `coingecko:ethereum`.",
           "type": [
             "string",
             "null"
@@ -1026,6 +1106,7 @@
             "type": "string"
           },
           "default": null,
+          "description": "The address of its price feed on each chain, by chain name.",
           "type": [
             "object",
             "null"
@@ -1033,6 +1114,7 @@
         },
         "rate": {
           "default": null,
+          "description": "A view function of the token's own ABI that returns how much\n`underlying` one token is worth. Needs `underlying`.",
           "type": [
             "string",
             "null"
@@ -1043,8 +1125,10 @@
     },
     "Project": {
       "additionalProperties": false,
+      "description": "Who publishes a project.",
       "properties": {
         "publisher": {
+          "description": "Your publisher name, lowercase `[a-z0-9-]`: the first half of every id,\nas in `alice/prices`.",
           "type": "string"
         }
       },
@@ -1055,22 +1139,30 @@
     },
     "RootManifest": {
       "additionalProperties": false,
+      "description": "A project root: who publishes, its package folders and its agents.",
       "properties": {
         "agents": {
           "default": [],
+          "description": "The agents this project publishes. Each needs its own `name`.",
           "items": {
             "$ref": "#/definitions/AgentConfig"
           },
           "type": "array"
         },
         "packages": {
+          "description": "The package folders, each a path relative to this file. None twice.",
           "items": {
             "$ref": "#/definitions/RootPackage"
           },
           "type": "array"
         },
         "project": {
-          "$ref": "#/definitions/Project"
+          "allOf": [
+            {
+              "$ref": "#/definitions/Project"
+            }
+          ],
+          "description": "Who publishes this project."
         }
       },
       "required": [
@@ -1097,10 +1189,10 @@
       "type": "string"
     },
     "SecretSlot": {
-      "description": "One `[[secrets]]` slot. Exactly one use: `header` (with optional `format`),\n`query`, `hmac` or `reveal`.",
+      "description": "A key the package's requests need, used in exactly one way: `header`,\n`query`, `hmac` or `reveal`.",
       "properties": {
         "description": {
-          "description": "Help text shown in Build and the Library when configuring this secret.",
+          "description": "Help text shown in Build and the Library where the value is entered.",
           "type": "string"
         },
         "encoding": {
@@ -1109,16 +1201,18 @@
               "$ref": "#/definitions/SecretEncoding"
             }
           ],
-          "default": "utf8"
+          "default": "utf8",
+          "description": "With `hmac`: how the key is written, `utf8` or `base64`."
         },
         "format": {
-          "description": "`Bearer {}`-style template for `header`.",
+          "description": "With `header`: the text around the value, such as `Bearer {}`.",
           "type": [
             "string",
             "null"
           ]
         },
         "header": {
+          "description": "The request header that carries the value.",
           "type": [
             "string",
             "null"
@@ -1126,23 +1220,31 @@
         },
         "hmac": {
           "default": false,
+          "description": "Whether the code may sign with the value, without seeing it.",
           "type": "boolean"
         },
         "hosts": {
           "default": [],
-          "description": "The hosts this slot is injected into.",
+          "description": "The hosts that receive the value, each also in `permissions.http`.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "name": {
+          "description": "The slot's name, used when setting its value.",
           "type": "string"
         },
         "owner": {
-          "$ref": "#/definitions/SecretOwner"
+          "allOf": [
+            {
+              "$ref": "#/definitions/SecretOwner"
+            }
+          ],
+          "description": "Whose key it is: `builder` for yours, `person` for each user's own."
         },
         "query": {
+          "description": "The query parameter that carries the value.",
           "type": [
             "string",
             "null"
@@ -1150,10 +1252,12 @@
         },
         "required": {
           "default": false,
+          "description": "Whether a tool call fails when no value is set.",
           "type": "boolean"
         },
         "reveal": {
           "default": false,
+          "description": "Whether the code may read the value itself. `builder` keys only.",
           "type": "boolean"
         }
       },
@@ -1165,12 +1269,14 @@
     },
     "Shortcut": {
       "additionalProperties": false,
-      "description": "A Telegram command that calls one tool by its full `<package>_<tool>` name.",
+      "description": "A chat command that runs one tool.",
       "properties": {
         "command": {
+          "description": "The command people type, without the slash: `[a-z0-9_]`, at most 32\ncharacters, each once.",
           "type": "string"
         },
         "tool": {
+          "description": "The full name of the direct tool it runs, `<package>_<tool>`.",
           "type": "string"
         }
       },
@@ -1181,18 +1287,26 @@
       "type": "object"
     },
     "SignatureCapability": {
+      "description": "One kind of message a package may ask a person to sign.",
       "properties": {
         "domains": {
+          "description": "For typed data: the domains it may be for.",
           "items": {
             "$ref": "#/definitions/SignatureDomain"
           },
           "type": "array"
         },
         "kind": {
-          "$ref": "#/definitions/SignatureKind"
+          "allOf": [
+            {
+              "$ref": "#/definitions/SignatureKind"
+            }
+          ],
+          "description": "The kind of message: `evm-typed-data`, `evm-message` or `svm-message`."
         },
         "primary_types": {
           "default": [],
+          "description": "For typed data: the message types allowed.",
           "items": {
             "type": "string"
           },
@@ -1205,9 +1319,10 @@
       "type": "object"
     },
     "SignatureDomain": {
-      "description": "A typed-data domain a package may ask to sign. One with a `chain_id`\nnames its `verifying_contract`; one without is chain-independent (Circle\nGateway's `GatewayWallet`) and matches only a domain with no `chainId`\nand exactly its `name`, `version` and `verifying_contract`.",
+      "description": "A typed-data domain. With `chain_id` it needs `verifying_contract`; without\none it matches only messages that name no chain.",
       "properties": {
         "chain_id": {
+          "description": "The domain's EVM chain id.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -1216,18 +1331,21 @@
           ]
         },
         "name": {
+          "description": "The domain's name.",
           "type": [
             "string",
             "null"
           ]
         },
         "verifying_contract": {
+          "description": "The contract that checks the signature.",
           "type": [
             "string",
             "null"
           ]
         },
         "version": {
+          "description": "The domain's version.",
           "type": [
             "string",
             "null"
@@ -1246,15 +1364,18 @@
     },
     "Skill": {
       "additionalProperties": false,
-      "description": "One `[package] skills` entry: a markdown file in the bundle.",
+      "description": "Instructions the model loads when they fit the request.",
       "properties": {
         "description": {
+          "description": "When to load it, for the model: what a person would be asking for.",
           "type": "string"
         },
         "id": {
+          "description": "The skill's name in this package, each once. Not empty.",
           "type": "string"
         },
         "path": {
+          "description": "Path of its `.md` file, relative to the package folder.",
           "type": "string"
         }
       },
@@ -1283,6 +1404,7 @@
     },
     "Telegram": {
       "additionalProperties": false,
+      "description": "How an agent answers on Telegram.",
       "properties": {
         "group": {
           "allOf": [
@@ -1293,10 +1415,12 @@
           "default": {
             "enabled": false,
             "tools": []
-          }
+          },
+          "description": "Whether and with which tools the agent answers in group chats."
         },
         "show_tool_calls": {
           "default": false,
+          "description": "Whether replies list the tools the agent used. Off unless `true`.",
           "type": "boolean"
         }
       },
@@ -1304,15 +1428,16 @@
     },
     "TelegramGroup": {
       "additionalProperties": false,
-      "description": "`[agents.telegram.group]`: answer in group chats with only `tools`. Off\nunless enabled.",
+      "description": "Answering in group chats, off unless enabled.",
       "properties": {
         "enabled": {
           "default": false,
+          "description": "Whether the agent answers in groups. `true` needs `tools`.",
           "type": "boolean"
         },
         "tools": {
           "default": [],
-          "description": "Tools by name or `\"*\"`, plus `\"web\"`, `\"evm-reads\"`, `\"svm-reads\"`.",
+          "description": "The tools safe to use in front of a group: full tool names, `\"web\"`,\n`\"evm-reads\"`, `\"svm-reads\"`, or `\"*\"` for all.",
           "items": {
             "type": "string"
           },
@@ -1323,13 +1448,14 @@
     },
     "TokenDefinition": {
       "additionalProperties": false,
+      "description": "A token your protocol issues, exactly as it is on chain.",
       "properties": {
         "address": {
           "additionalProperties": {
             "type": "string"
           },
           "default": null,
-          "description": "By chain name; required unless a contract of the same label has it.",
+          "description": "Its address on each chain, by chain name. Left out, those of the\ncontract with the same label.",
           "type": [
             "object",
             "null"
@@ -1337,7 +1463,7 @@
         },
         "alias": {
           "default": null,
-          "description": "A native coin's token interface: the label of the token whose\naddresses hold the same balance (Arc's USDC).",
+          "description": "For a chain's native coin only: the label of the token whose addresses\nhold the same balance, such as Arc's USDC.",
           "type": [
             "string",
             "null"
@@ -1346,28 +1472,34 @@
         "decimals": {
           "anyOf": [
             {
-              "$ref": "#/definitions/Decimals"
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
             },
             {
-              "type": "null"
+              "additionalProperties": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "object"
             }
           ],
-          "default": null,
-          "description": "One number, or one per chain: a fact the host holds to the chain\nwhen it approves the release."
+          "description": "Its decimals, one number or one per chain, at most 36. Compared with the\nchain before the release is approved."
         },
         "icon": {
           "default": null,
+          "description": "Path of its `.svg` logo, held to the package icon's rules.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The token's full name, exactly as on chain: 1 to 40 characters on one\nline.",
+          "type": "string"
         },
         "price": {
           "anyOf": [
@@ -1377,17 +1509,16 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "How it is priced: `market`, or one of `market`, `rate` and `oracle` with\na value. The market price when left out."
         },
         "symbol": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The ticker people see, exactly as on chain: 1 to 16 ASCII letters,\ndigits or `. _ + $ -`.",
+          "type": "string"
         },
         "tags": {
           "default": [],
+          "description": "What kind of token it is, each once: `usd-stable`, `policy`, `wrapped`,\n`bridged` or `debt`. `debt` stands alone and needs `underlying`; the\nothers count only in Aomi's own token list.",
           "items": {
             "type": "string"
           },
@@ -1395,19 +1526,26 @@
         },
         "underlying": {
           "default": null,
-          "description": "A label or reference: what this token is a claim on.",
+          "description": "The token it stands for, by label or reference, when it is a wrapper,\nreceipt, vault share or debt. People see that token's logo with yours in\nthe corner.",
           "type": [
             "string",
             "null"
           ]
         }
       },
+      "required": [
+        "symbol",
+        "name",
+        "decimals"
+      ],
       "type": "object"
     },
     "TokenOwner": {
       "additionalProperties": false,
+      "description": "Who a Solana token account must belong to.",
       "properties": {
         "token_owner": {
+          "description": "`$wallet`, or `$<label>` for one of your programs.",
           "type": "string"
         }
       },
@@ -1429,21 +1567,24 @@
     },
     "Tokens": {
       "additionalProperties": false,
-      "description": "Token labels by standard. A token counts on the chains it has an address\non.",
+      "description": "Token labels by standard. Each counts on the chains it has an address on.",
       "properties": {
         "erc1155": {
+          "description": "Labels of ERC-1155 collections it may be approved for.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "erc20": {
+          "description": "Labels of ERC-20 tokens it may be approved for.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "erc721": {
+          "description": "Labels of ERC-721 collections it may be approved for.",
           "items": {
             "type": "string"
           },
@@ -1462,16 +1603,23 @@
     },
     "WalletPolicy": {
       "additionalProperties": false,
-      "description": "Request to reserve a managed wallet on explicit connection. New keys\nalways start in Ask. Only the account holder can enable Instant.",
+      "description": "A wallet the package's service manages for each person, made only when they\nconnect. It always starts in Ask.",
       "properties": {
         "agent": {
+          "description": "Always `true`.",
           "type": "boolean"
         },
         "ask_only": {
+          "description": "Whether the wallet can never sign instantly. When `false`, the person\nmay allow it.",
           "type": "boolean"
         },
         "default": {
-          "$ref": "#/definitions/InitialWalletMode"
+          "allOf": [
+            {
+              "$ref": "#/definitions/InitialWalletMode"
+            }
+          ],
+          "description": "Always `ask`: a new wallet asks before it signs."
         },
         "deposit": {
           "anyOf": [
@@ -1482,26 +1630,28 @@
               "type": "null"
             }
           ],
-          "description": "The tool whose batch the owner's own browser wallet signs in chat to\nfund the account, and its chain. Only a verified release gets it."
+          "description": "The tool whose transactions fund the account from the person's own\nwallet. Verified releases only."
         },
         "hosts": {
-          "description": "Exact subset of HTTP hosts available to the isolated service\nhandler. No service transport is available when omitted.",
+          "description": "Which of the `permissions.http` hosts the service handler may call. None\nwhen left out.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "make_on": {
+          "description": "The tools that may make the wallet, by short name. At least one.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "note": {
+          "description": "What the wallet is for, shown to the person. At most 256 bytes.",
           "type": "string"
         },
         "portfolio": {
-          "description": "This package can discover service accounts for a connected owner.",
+          "description": "Whether the package can find the accounts a person already has at the\nservice.",
           "type": "boolean"
         }
       },
@@ -1516,20 +1666,20 @@
     },
     "WalletRules": {
       "additionalProperties": false,
-      "description": "`[agents.wallet_rules]`, the old `[wallets]` (its `suggest` is `default`).\nWallet families come from [`AgentConfig::wallet_families`].",
+      "description": "How an agent connects to and creates wallets.",
       "properties": {
         "agent": {
           "default": false,
-          "description": "Make an agent wallet per user on first use.",
+          "description": "Whether each person gets a wallet made for this agent on first use.",
           "type": "boolean"
         },
         "ask_only": {
           "default": false,
-          "description": "Never Instant.",
+          "description": "Whether the agent can never sign instantly, whatever `default` says.",
           "type": "boolean"
         },
         "create": {
-          "description": "May the agent's chats create more wallets; missing means `others`.",
+          "description": "Whether the agent's chats may create more wallets. Left out, it is\n`others`.",
           "type": [
             "boolean",
             "null"
@@ -1542,10 +1692,10 @@
             }
           ],
           "default": "ask",
-          "description": "The lane the agent's own connections start in."
+          "description": "Whether the agent's own wallet connections start in `ask` (the person\napproves each transaction) or `instant`."
         },
         "others": {
-          "description": "Only the default of `create`; missing means `!agent`.",
+          "description": "Sets only the default of `create`. Left out, it is the opposite of\n`agent`.",
           "type": [
             "boolean",
             "null"
@@ -1556,10 +1706,11 @@
     },
     "Watch": {
       "additionalProperties": false,
-      "description": "Exactly one of `position`, `holder`, `range`.",
+      "description": "Exactly one of `position`, `holder` and `range`, each an argument of the\nevent.",
       "properties": {
         "holder": {
           "default": null,
+          "description": "The argument that holds the wallet whose position changed.",
           "type": [
             "string",
             "null"
@@ -1567,6 +1718,7 @@
         },
         "position": {
           "default": null,
+          "description": "The argument that holds the position's id, such as `tokenId`.",
           "type": [
             "string",
             "null"
@@ -1574,6 +1726,7 @@
         },
         "range": {
           "default": null,
+          "description": "The two arguments that hold the lower and upper end of the price range\nthat changed.",
           "items": {
             "type": "string"
           },

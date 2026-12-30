@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- `doctor` warns about `approve` and `transfer` rules on a token Aomi lists,
+  which publishing refuses, and the refusal names the `aomi.yaml` keys.
+
+- `doctor` warns about `calls` rules on a contract found by `claim`: without a
+  fixed address they check nothing. The same goes for a `spender` there.
+
+- `aomi-build-core record <folder> <case> --tool <name>` runs one tool call
+  against live HTTP and RPC and writes `fixtures/<case>.json`. It replays the
+  case before saving it, puts made-up values in place of secrets and never
+  overwrites a case. The CLI flag follows.
+
+- `examples/evm-lend` is a complete public package to copy: icon, names, a
+  registry token and a receipt token, a guard on every write and a portfolio
+  reader. It now supplies and withdraws USDC only.
+
+- `CONTRACT.md` describes the manifest by its `aomi.yaml` keys throughout. It no
+  longer says a package declares no title (`calls.<label>.titles` is checked and
+  stored, and not shown), that `parts` and `uses` are refused, or that a token
+  icon is capped at 8 KB (32 KB, like every icon).
+
+- `docs/aomi-yaml-reference.mdx` is the whole `aomi.yaml` as a page, generated
+  from the schema: every field, and every form an argument rule in `calls` takes.
+
+- Every field in `aomi.schema.json` has a description, so an editor explains the
+  whole of `aomi.yaml`.
+
+- `aomi build gen` names the ABI functions it generated no call types for
+  (`untyped`): those that change state and are not listed under `calls`.
+
+- `calls.<label>: { same_as: <label> }` gives a contract every rule of another
+  label (functions, warn, titles, spender, payable, guard), so similar contracts
+  no longer repeat them. A host built before refuses the key. Spec 8.1.0.
+
+- `aomi build doctor` warns about what a person would see unfinished: a package
+  without an `icon`, contracts without a `name` when there are several, tokens
+  without a `tokens` entry and wrappers without `underlying`. Its toolchain check
+  looks at the `rustc` cargo runs, so a Homebrew Rust ahead of rustup's is named
+  before the build fails.
+
 - Contract `aomi:package@2.4.0` adds `venue.hold-position`: a perp position
   names its market, side, size and prices as the venue does.
   `Perp::holding` replaces `Perp::long`, `Perp::short` and `Perp::quoted`, and

@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-build-core"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "alloy-dyn-abi",
  "alloy-json-abi",
@@ -611,7 +611,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "clap",
+ "form_urlencoded",
  "hex",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -780,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "aomi-spec"
-version = "8.0.0"
+version = "8.1.0"
 dependencies = [
  "alloy-dyn-abi",
  "alloy-json-abi",
@@ -3696,6 +3699,7 @@ dependencies = [
  "aomi-sdk",
  "async-trait",
  "erc4626",
+ "evm-lend",
  "serde",
  "serde_json",
  "tokio",

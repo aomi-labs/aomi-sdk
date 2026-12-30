@@ -235,6 +235,26 @@ file runs natively under `cargo test` and as the compiled component in the real
 sandbox (`aomi build test`, which also checks staged transactions against the
 package's `[contracts]` rows).
 
+`aomi-build-core record` writes a case from one live call, instead of by hand:
+
+```sh
+aomi-build-core record packages/evm-lend position-live --tool position --args '{}' \
+  --evm-wallet 0x… --rpc base=https://…
+```
+
+A package with a secret slot gets its value from an environment variable, and
+the case holds `test-<slot>` instead:
+
+```sh
+aomi-build-core record sdk/examples/keyed-header price-live --tool price \
+  --args '{"ids":["<mint>"]}' --secret JUPITER_API_KEY=MY_API_KEY
+```
+
+A case keeps a reply's body and its common headers, so read the file before
+committing it. A call is refused when it simulates, reads staged state, needs a
+continuation, sends a new time or signature on each run or depends on another
+reply header: write those by hand.
+
 With feature `testing` in the package's dev-dependencies, a case is one line:
 
 ```toml

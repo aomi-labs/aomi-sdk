@@ -1,0 +1,66 @@
+[
+ {
+  "type": "function",
+  "name": "getUserReserveData",
+  "stateMutability": "view",
+  "inputs": [
+   {
+    "name": "asset",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "user",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "currentATokenBalance",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "currentStableDebt",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "currentVariableDebt",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "principalStableDebt",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "scaledVariableDebt",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "stableBorrowRate",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "liquidityRate",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "stableRateLastUpdated",
+    "type": "uint40",
+    "internalType": "uint40"
+   },
+   {
+    "name": "usageAsCollateralEnabled",
+    "type": "bool",
+    "internalType": "bool"
+   }
+  ]
+ }
+]

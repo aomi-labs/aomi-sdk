@@ -24,18 +24,21 @@ pub(crate) const BODY_CAP: usize = 64 * 1024;
 pub struct HttpGrant {
     /// One of `permissions.http`.
     pub host: String,
+    /// `GET` or `POST`.
     pub method: GrantMethod,
-    /// The exact path. A segment may be `{account}`, the account the host
-    /// reads for, or `{any}`, one identifier.
+    /// The exact path. A segment may be `{account}`, the account that is read,
+    /// or `{any}`, one identifier.
     pub path: String,
-    /// Query fields by name.
+    /// The query fields it may have, by name, each `account`, `any` or a list
+    /// of allowed values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub query: BTreeMap<String, GrantField>,
-    /// Top-level fields of a POST's JSON body by name; at least one lists its
-    /// allowed values, which names the operation.
+    /// The top-level fields a POST's JSON body may have, written as in `query`.
+    /// At least one lists its allowed values.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub body: BTreeMap<String, GrantField>,
-    /// Where the reply says when the venue computed it.
+    /// Where the reply says when the venue computed it: `{ ms: <pointer> }` or
+    /// `{ s: <pointer> }`, a JSON pointer to a Unix time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "AsOf")]
     pub as_of: Option<AsOf>,
@@ -69,8 +72,8 @@ pub enum FieldRule {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AsOf {
-    Ms(String),
-    S(String),
+    Ms(#[schemars(description = "The pointer to a time in milliseconds, such as `/time`.")] String),
+    S(#[schemars(description = "The pointer to a time in seconds.")] String),
 }
 
 /// The account a reader call is for, compared as its chain compares addresses.

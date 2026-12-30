@@ -1,10 +1,13 @@
 //! `gen`: what a package's code reads of its own release, written under
 //! `generated/`. `descriptor.json` is the bundle's own file, which
 //! `aomi_sdk::contracts!()` turns into typed calls; `contracts.ts` types the
-//! same contracts for TypeScript.
+//! same contracts for TypeScript. Only reads and the functions under `calls`
+//! get types; `run` names the ABI's other functions.
 
 use std::path::Path;
 
+use alloy_json_abi::JsonAbi;
+use aomi_spec::Bundle;
 use serde_json::{Value, json};
 
 use crate::Refusal;
@@ -14,7 +17,38 @@ const TYPES: &str = "generated/contracts.ts";
 
 pub fn run(folder: &Path) -> Result<Value, Refusal> {
     let bundle = crate::pack_unbuilt(folder)?;
-    write(folder, bundle.member("descriptor.json"))
+    let mut report = write(folder, bundle.member("descriptor.json"))?;
+    let untyped = untyped(&bundle);
+    if !untyped.is_empty() {
+        report["untyped"] = json!(untyped);
+    }
+    Ok(report)
+}
+
+/// Per contract, the ABI's functions that change state and are not under
+/// `calls`, so code that builds one finds no call type.
+fn untyped(bundle: &Bundle) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (label, d) in bundle.descriptor().iter().flat_map(|d| &d.contracts) {
+        let abi: JsonAbi = (d.interface.as_ref())
+            .and_then(|path| serde_json::from_slice(bundle.member(path)?).ok())
+            .unwrap_or_default();
+        let listed = |signature: &String| {
+            (d.writes.iter().map(|w| &w.signature))
+                .chain(&d.reads)
+                .any(|s| s == signature)
+        };
+        let missing: Vec<String> = (abi.functions().map(|f| f.signature()))
+            .filter(|signature| !listed(signature))
+            .collect();
+        if !missing.is_empty() {
+            lines.push(format!(
+                "{label}: no call types for {}; list a function under calls.{label}.functions to get one",
+                missing.join(", ")
+            ));
+        }
+    }
+    lines
 }
 
 pub(crate) fn write(folder: &Path, descriptor: Option<&[u8]>) -> Result<Value, Refusal> {

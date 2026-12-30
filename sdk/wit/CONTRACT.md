@@ -22,11 +22,11 @@ Current version: **`aomi:package@2.4.0`** (major 2). The host serves the version
 5. A signature continuation is stored with the exact signature request in the host's commit
    stage. The follow-up call gets the state and the signature in `ctx.continuation`.
 6. Host functions: `secrets` (has, hmac-sha256, reveal), `chain` (evm-read with an explicit
-   view, svm-read), `simulation.run` (stateless), `log.emit`, (1.2) `trace.set`, plus WASI
+   view, svm-read), `simulation.run` (stateless), `log.emit`, `trace.set`, plus WASI
    HTTP, clocks and random.
 7. Chain reads are allowlisted read-only JSON-RPC methods, so the SDK's alloy provider is a
    pass-through transport.
-8. Secret values never enter the sandbox unless a builder slot says `reveal = true`. The host
+8. Secret values never enter the sandbox unless a builder slot says `reveal: true`. The host
    injects them into requests to the hosts the slot lists.
 9. The host records every HTTP reply. Evidence counts only as a reference to that record.
 10. Per-host pacing (`rate`, `burst`) is declared in the manifest and shared by all calls of
@@ -46,7 +46,7 @@ Current version: **`aomi:package@2.4.0`** (major 2). The host serves the version
 `describe() -> manifest { contract, tools: [tool-def { name, description, schema, audience,
 continuation }] }`. The host runs it at publish, stores the tools on the release row, and runs
 it again at load. `contract` is the major the component was built for and must equal the
-host's (`WORLD`, 1); otherwise `contract_mismatch`. The host adds `wallet_id` to every tool
+host's (`WORLD`, 2); otherwise `contract_mismatch`. The host adds `wallet_id` to every tool
 schema, and a required `commit_id` (plus an optional `source_tx_id`) to tools that set
 `continuation`, then normalizes the schema for strict model providers.
 
@@ -157,7 +157,7 @@ on a transaction staging lane (`prepared_field_forbidden`); a family not declare
 
 **`sign { summary, request, then }`** (SDK: `Outcome::sign(summary, request).then(tool, note,
 &state)`). `request` is EIP-712 typed data, an EVM personal message or a Solana message, each
-with a description. The host checks it against `[[capabilities.signatures]]`
+with a description. The host checks it against `permissions.signatures`
 (`sign_not_declared` otherwise) and runs its own message-commit path: signer from the scoped
 wallet, signing chain rules, signature guards. The model gets a `commit_id` and, once signed,
 calls `<package>_<then.tool>` with it.
@@ -188,14 +188,14 @@ One mechanism for `sign` outcomes and for transaction follow-ups.
 | Function | Parameters → result | Host checks | Limit per call |
 |---|---|---|---|
 | `secrets.has` | slot → bool | declared; person slots false for guests and when `public` | — |
-| `secrets.hmac-sha256` | slot, message → 32-byte MAC | slot has `hmac = true`; key decoded per `encoding` | 64 KiB message |
-| `secrets.reveal` | slot → string | `owner = "builder"` and `reveal = true`; the value joins redaction | — |
+| `secrets.hmac-sha256` | slot, message → 32-byte MAC | slot has `hmac: true`; key decoded per `encoding` | 64 KiB message |
+| `secrets.reveal` | slot → string | `owner: builder` and `reveal: true`; the value joins redaction | — |
 | `chain.evm-read` | chain-id, view, method, params → { result, at } | method allowlist (WIT); chain in `ctx.chains`; block parameter `latest` or absent; `staged` ids exist, are unique, on this chain, of a wallet in scope | 32 reads, 1 MiB each |
 | `chain.svm-read` | cluster, method, params → { result, at } | method allowlist; cluster in `ctx.chains`; latest only | shares the 32 |
 | `simulation.run` | { chain-id, from, prefix, calls ≤ 16, reads ≤ 16 } → { block, block-hash, calls, reads } | chain allowed; `from` an EVM wallet in scope; prefix as `staged`; isolated fork, no faucet, nothing kept | 4 runs |
 | `log.emit` | level, message | redacted; tagged with package, release and call | 64 lines × 1 KiB |
 | `continuation.signed-transaction` | — → `option<string>` | call has a resolved continuation; returns signed tx payload only for a venue-broadcast commit awaiting broadcast | — |
-| `trace.set` (1.2) | summary | redacted against every secret the call touched; the last one is kept, none on an error (§18) | 8 tags, 16 details, 256-byte strings |
+| `trace.set` | summary | redacted against every secret the call touched; the last one is kept, none on an error (§18) | 8 tags, 16 details, 256-byte strings |
 | `wasi:http` | standard | §6 | 16 requests, 8 MiB of replies |
 | clocks, random | standard WASI | real wall and monotonic clocks, host CSPRNG | — |
 
@@ -210,10 +210,10 @@ serving 1.x links exactly that set (§15).
 
 ## 6. Secrets and HTTP
 
-**Slots** (`permissions.secrets`): `name`, `owner = "builder" | "person"`, `description`, `required`,
+**Slots** (`permissions.secrets`): `name`, `owner: builder | person`, `description`, `required`,
 `hosts` (the hosts it may reach), and exactly one use: `header` (with an optional
-`format = "Bearer {}"`), `query`, `hmac = true` (with `encoding = "utf8" | "base64"`), or
-`reveal = true` (builder slots only). Injection happens on every request to a listed host when
+`format: "Bearer {}"`), `query`, `hmac: true` (with `encoding: utf8 | base64`), or
+`reveal: true` (builder slots only). Injection happens on every request to a listed host when
 the slot has a value, after the HTTP record is taken, so values never enter the record. A
 required person slot in a `public` chat fails the call with `continue_in_dm`.
 
@@ -247,7 +247,7 @@ values of at least one body field. The package's own headers are dropped. A pack
 and no `readers` keeps its readers for the host's own portfolio; an agent's own code cannot
 run them. The list is part of the capability envelope.
 
-**Pacing** (`[[network.pace]]`): `host`, `rate = "<n>/<duration>"`, `burst`, `weights`
+**Pacing** (a `permissions.http` entry written as a map): `host`, `rate: <n>/<duration>`, `burst`, `weights`
 (path-prefix cost), `max_wait` (default 4 s, at most 10 s), `skip_with` (no pacing when that
 slot has a value). A token bucket per (package, host) per host process, shared by all calls. A
 request waits up to `max_wait`, then fails with `http_paced`. A 429 empties the bucket for
@@ -282,18 +282,39 @@ list of paths) and `agents:` (each agent: `name`, `display_name`, `voice`, `chai
 under it in one pass (a package: its `onchain.toml`, the `contracts!()` line and
 `[tools.<name>]` into each Tool's `WRITES` and `ICON`), and proves the parsed project
 identical and each compiled `descriptor.json` byte-identical. The JSON Schema
-is `spec/aomi.schema.json`. YAML rules: one document; addresses are quoted strings (an unquoted
+is `spec/aomi.schema.json`, and `docs/aomi-yaml-reference.mdx` is every field of it as a page. YAML rules: one document; addresses are quoted strings (an unquoted
 `0x…` is refused); keys are unique; no anchors, aliases or tags.
 
 | Section | Req. | Holds |
 |---|---|---|
 | `package` | yes | `name` (`[a-z0-9-]`, the tool prefix), `display_name`, `description`, `version` (semver, the same version is never published twice), `engine` (a Cargo range over `aomi:package` versions, `^2.0`); optional `chains`, `icon`, `tags`, `skills` (`{ id, path, description }`), `guards` (path of `guards.json`, until guards move into `calls`) |
-| `contracts` | no | per label (`[a-z0-9-]`): `name`, `abi` or `idl` (path; `abi/<label>.json` / `idl/<label>.json` when left out), `icon`, and either `addresses` (by chain name) or `claim` (exactly one of `address` (a `label.function` returning `address[]`, or addresses by chain), `parent` (+ `confirm`, a function of the parent taking an address and returning bool), `nft`, `account { program, type, owner }`, `api: rust`); `uses` is reserved |
+| `contracts` | no | per label (`[a-z0-9-]`): `name`, `abi` or `idl` (path; `abi/<label>.json` / `idl/<label>.json` when left out), `icon`, and either `addresses` (by chain name) or `claim` (exactly one of `address` (a `label.function` returning `address[]`, or addresses by chain), `parent` (+ `confirm`, a function of the parent taking an address and returning bool), `nft`, `account { program, type, owner }`, `api: rust`), whose `uses` (`publisher/package@range`) lets another package's reader read it |
 | `tokens` | no | per label: a reference (`publisher/package:name`; a bare `publisher/package` only for a contract label of the same name, matched by address) or a definition (`address` unless a contract of the same label has it, `symbol`, `name`, `decimals` (one number or one per chain; required, held to the chain when the release is approved), `underlying`, `price`: `market` \| `{ market: id }` \| `{ rate }` (needs `underlying`) \| `{ oracle }`, `icon`, `tags`, `alias`). Every token fact compiles into its label's `descriptor.json` entry (`token`), so the release's envelope binds it. A native coin is a label whose every address is `native` (below) |
-| `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a builtin id) |
+| `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a builtin id); or `same_as: <label>` alone, which takes all of these from another label under `calls` |
 | `portfolio` | no | `watch`: contract label → event → exactly one of `position`, `holder`, `range: [a, b]`, each an argument of the event |
 | `permissions` | no | `http` (host names, or `{ host, rate, burst, weights, max_wait, skip_with }`), `secrets` (§6), `limits` (§9), `transactions` (`evm`, `svm`), `signatures` |
-| `uses`, `parts` | no | reserved: refused until resolving a part to one release at publish is built |
+| `parts` | no | named versions of a protocol: `name`, `skill`, `contracts`, `tokens`, `calls`, `portfolio`, read into the sections above; labels stay unique across parts |
+| `uses` | no | `publisher/package:part@range`: that part's reader reads this package's claimed contracts |
+| `wallet` | no | the managed wallet (§16, 2.3.0) |
+
+**`calls` and `claim`.** `calls` cannot guard a contract found by a `claim` rule. A guard row belongs
+to a chain and an address, and a claimed contract has none in the file: its `calls` compile and give
+call types, but produce no row and no line in the agent's guidance. Give the contract `addresses` to
+guard it.
+
+**One rule for similar contracts.** `calls.<label>: { same_as: <other label> }` gives a contract
+every rule of another one. It is resolved while `aomi.yaml` is read, so the descriptor, the guards
+and the envelope hold the rules under both labels as if written twice. No other key goes beside it,
+the label it names must have an entry under `calls` with its own `functions`, and each contract's
+own interface must have those functions. It needs no `engine` minor (nothing of `aomi:package`
+changes); a host built before it refuses the key.
+
+```yaml
+calls:
+  core:
+    functions: { supply: { onBehalfOf: $wallet }, withdraw: { to: $wallet } }
+  prime: { same_as: core }
+```
 
 **Native coins.** The token registry (`aomi/tokens`) declares every served chain's native coin
 as data: a `contracts` label whose addresses are all the literal `native` (the asset key
@@ -332,10 +353,11 @@ permissions:
 
 The build refuses (each with the key path): an unknown key (naming where a 1.x key went); an
 unquoted address; a contract with neither or both of `addresses` and `claim`, or two claim
-rules; a claim function missing from the named contract's ABI or of the wrong shape, or on a
+rules; `same_as` beside another key, or naming a label without
+`functions` of its own; a claim function missing from the named contract's ABI or of the wrong shape, or on a
 contract without a fixed address; a token definition without an address; a price with zero
 or two methods, or `rate` without `underlying`; a watched event or argument not in the ABI;
-`api: rust` without an `http` host; `uses`/`parts` (not yet resolved); a `native` address
+`api: rust` without an `http` host; `uses` without a claimed contract or a version range; a `native` address
 beside a real one, or on an entry with an interface, writes or no token definition; a native
 coin without an icon, priced other than by `{ market: id }`, or with an `alias` that is not a
 token at an address on each of its chains, and an `alias` on any other token; a chain of a
@@ -419,7 +441,7 @@ impl Tool for Quote {
 }
 // Outcome::data(..).image(Image::png(bytes)), Outcome::stage(summary).tx(StageTx::evm(..)).then(..),
 // Outcome::sign(summary, SignRequest::typed_data(..)).then(tool, note, &state).
-// Feature `trace` (1.2, §18): Outcome::data(..).trace(Trace::new().chain("base").token("USDC")).
+// §18: Outcome::data(..).trace(Trace::new().chain("base").token("USDC")).
 // A continuation tool sets `const CONTINUATION: bool = true` and reads `ctx.continuation::<State>()`.
 aomi_sdk::package!(Quote);
 ```
@@ -454,7 +476,7 @@ Dropped: it described porting the apps that preceded packages.
 
 Settled for 1.0.0: guests get no account id; routed returns are gone (staging only stages);
 per-person package settings are not in the call context; a swap fee key is a builder slot with
-`reveal = true`, not a host function.
+`reveal: true`, not a host function.
 
 ## 13. Not verified
 
@@ -530,8 +552,8 @@ Nothing listed for 1.0.0.
   The package manifest and the project root are `aomi.yaml` (§8; `package:` vs `project:`).
   `chain.evm-read-many`, tried in the spike, is not
   in 2.0.
-  It also carries the `trace` interface (§18) of the 1.2 line; a component imports it only
-  when it sets a summary.
+  It also carries the `trace` interface (§18) of the 1.2 line; every component with a tool
+  imports it.
 - **1.1.0** (7 Dec 2026): added `continuation.signed-transaction` for venue-broadcast continuations, and permitted `"broadcaster": "venue"` on prepared transaction legs that carry a `follow-up`.
 - **1.0.0** (2 Dec 2026): the first frozen version.
 - **1.1.0** (7 Dec 2026): `continuation.signed-transaction` for venue-broadcast continuations,
@@ -546,62 +568,39 @@ Nothing listed for 1.0.0.
 ## 17. Names, interfaces and tokens
 
 The model words every title a person sees: a trace row is its tool call's topic, a signing card
-the staged transaction's description. A package declares no title; it names its contracts and
-tokens, which the host shows beside them and falls back to (the contract's `name`, else the
-package's). A skill may guide the wording in prose.
+the staged transaction's description. A package names its contracts and tokens, which the host
+shows beside those titles and falls back to (the contract's `name`, else the package's). A skill
+may guide the wording in prose.
 
-| Key on `[onchain.<label>]` | Meaning |
+| Key | Meaning |
 |---|---|
-| `name` | the contract's name a person sees, 1 to 32 characters on one line without surrounding spaces, control, separator, direction or invisible characters (`"Aave pool"`) |
-| `icon` | path of a monochrome SVG (icons, below); the package icon when unset |
-| `interface` | the ABI or IDL file when not `abi/<label>.json` (`idl/<label>.json` on Solana): a `.json` path in the package, which entries may share (`"abi/atoken.json"`) |
-| `token = "aomi/tokens"` | a token Aomi's token registry package names; symbol, name, decimals, icon and tags come from there |
-| `token = { symbol, name, decimals, icon?, underlying?, tags? }` | a token the package's protocol issues: symbol 1 to 16 ASCII letters, digits or `. _ + $ -`, name at most 40 characters as `name` above, `decimals` one number or one per chain of `address` (at most 36), `underlying` the label of the token it is a receipt for, `tags` any of `usd-stable`, `policy`, `wrapped`, `bridged` |
+| `contracts.<label>.name` | the contract's name a person sees (`"Aave pool"`); without it a package with several contracts shows their addresses |
+| `contracts.<label>.icon` | path of an SVG (icons, below); the package icon when unset |
+| `contracts.<label>.abi`, `contracts.<label>.idl` | the ABI or IDL when not `abi/<label>.json` (`idl/<label>.json` on Solana): a `.json` path in the package, which entries may share |
+| `calls.<label>.titles` | function → at most 48 characters on one line that start with a word; `{arg}` names an address argument. Checked when the package is built and kept in `descriptor.json`; the host shows the model's title, not this one |
+| `tokens.<label>: aomi/tokens` | a token Aomi's token registry package names, matched by the address of the contract with this label; symbol, name, decimals, icon and tags come from there |
+| `tokens.<label>: { symbol, name, decimals, … }` | a token the package's protocol issues (the other keys are in §8): symbol 1 to 16 ASCII letters, digits or `. _ + $ -`; name 1 to 40 characters on one line without surrounding spaces or control characters; `decimals` one number or one per chain of its addresses, at most 36; `underlying` the label of the token it is a claim on; `tags` any of `usd-stable`, `policy`, `wrapped`, `bridged`, or `debt` alone with `underlying` |
 
-Under 1.1 no two labels share an address on a chain. Whether a declared token shows as a ticker
-is the host's decision: a verified release's declarations, Aomi's registry first. The release
-check always holds token entries against the live verified `aomi/tokens` release, one symbol,
-name and decimals per chain and address, and each chain's native coins as the SDK lists them
-(`aomi_spec::NATIVE_COINS`, the same for the host and locally `aomi-build-core check --tokens
-<folder>`, required for a package with token entries). It refuses a `token =
-"aomi/tokens"` entry at an address the registry does not have, an own token at a registry
-token's address unless its symbol, name and decimals there are the registry's, and an own token
-whose symbol or name reads as a registry token's symbol or name, or the native coin's (case,
-`0`/O, `l`/`1`/I, `rn`/m and the like), on that chain. The registry's own release is not held
-against itself.
+Whether a declared token shows as a ticker is the host's decision: Aomi's registry first, then a
+verified release's own declarations, of whose tags only `debt` counts. The release check holds
+token entries against the live verified `aomi/tokens` release (locally `aomi-build-core check
+--registry <bundle>`). It refuses a `tokens.<label>: aomi/tokens` entry at an address the registry
+does not have, and an own token at an address it does have: refer to that one instead. The
+registry's own release is not held against itself.
 
 **Signing review.** `Descriptor::review` (EVM) and `review_ix` (Solana) give the host the
 decoded call for the review card's details: the function with its named arguments, addresses as
 their labels or `wallet`, integers in base units, any native value; a Solana instruction whose
-arguments do not decode shows their raw bytes. A new release holds every Solana write's argument
-types to resolving as the decoder resolves them (through `defined` references and `option`, at
-most 16 references in a row; the encoder and decoder hold values to 64 deep and 65 536 elements
-of no width), whatever the engine; a stored 1.0 release, which never checked, still opens.
+arguments do not decode shows their raw bytes.
 
-**Icons.** Every icon of a 1.1 release (package, contract, token, tool) is a square monochrome SVG
-(§8) of static shapes only: `svg g defs symbol use path rect circle ellipse line polyline polygon
-clipPath mask linearGradient radialGradient stop title desc`, with geometry, paint, opacity,
-clip, mask, gradient and `href` (`#id`) attributes, `mask` and `clip-path` only `none` or
-`url(#id)`; no animation, filter, text or foreign
-element or attribute. A token icon is at most 8 KB, any other 32 KB. The release envelope binds
-each contract and token icon's sha256, so changing an icon's bytes needs approval again. A 1.0
-release's package icon keeps §8's rule.
-
-**`[package] onchain = "onchain.toml"`.** A file of `[onchain.<label>]` sections in the same
-schema, read as if written in `aomi.toml`; a label in both is refused. The file is a bundle
-member; the release row's manifest holds the merged sections.
-
-**1.1 keys.** Any key above (`[package] onchain`; `name`, `icon`, `interface` or `token` on
-`[onchain]`; `icon` on `[tools]`) needs an engine no 1.0 host could run: `^1.1`, not `^1.0` or
-`^1.0.1`.
-
-**1.0 titles.** 1.0 had `[onchain.<label>.title]` for writes. A package whose engine a 1.0 host
-could run may still carry them, and a stored 1.0 release (its `descriptor.json` with each
-write's `title`) still opens; nothing reads them. Under 1.1 they are refused.
+**Icons.** Every icon (package, contract, token, tool) is an `.svg` of at most 32 KB with a square
+`viewBox` that draws in `currentColor` or `none` only. `script`, `foreignObject`, `image` and
+`style` elements, event attributes, CSS escapes, DOCTYPE and ENTITY declarations, and an `href` or
+`url()` that leaves the file are refused.
 
 ## 18. Trace summaries
 
-`trace.set(summary)` (1.2) lets a package describe its call in the person's trace: a glyph,
+`trace.set(summary)` lets a package describe its call in the person's trace: a glyph,
 up to 8 tags (`chain`, `token`, `quoted`, `text`, `market`, `count`, `address`, `status`) and
 up to 16 detail lines. It is a hint the host checks, never a result:
 
@@ -620,9 +619,7 @@ first redacted against every secret the call touched (injected, signed with or r
 cut to 256 bytes; a `quoted` amount longer than that drops its tag instead. A call that ends in
 an error or a refusal has none.
 
-In the SDK it is `Outcome::trace(Trace)` behind the `trace` feature, set only when the tool
-returns the outcome without an error. Without the feature the SDK builds against the frozen
-1.1.0 contract (`sdk/wit-1.1/`), so a package keeps running on 1.1 hosts; with it the
-component imports `trace@1.2.0`, whether or not a tool sets one, and needs `engine = "^1.2"`.
-A fixture's `trace` field is the summary a case must set (the host's JSON form, after the
-caps); absent, the case must set none.
+In the SDK it is `Outcome::trace(Trace)`, set only when the tool returns the outcome without an
+error. A component with tools imports `trace`, whether or not one sets a summary. A fixture's
+`trace` field is the summary a case must set (the host's JSON form, after the caps); absent, the
+case must set none.

@@ -1,22 +1,41 @@
 package:
   name: evm-lend
   display_name: "Lend on Base"
-  description: "Supply to or withdraw from Aave V3 on Base, and read a position."
+  description: "Supply USDC to Aave V3 on Base, withdraw it, and read a position."
   version: 1.0.0
   engine: ^2.0
+  icon: icon.svg
   tags: [lending]
   skills:
-    - description: "Supply to or withdraw from Aave V3 on Base, and read a position."
+    - description: "Supply USDC to Aave V3 on Base, withdraw it, and read a position."
       id: evm-lend
       path: skills/evm-lend.md
 contracts:
   pool:
+    name: "Aave V3 Pool"
     abi: abi/pool.json
     addresses: { base: "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5" }
+  data-provider:
+    name: "Aave V3 Data Provider"
+    abi: abi/data-provider.json
+    addresses: { base: "0x0F43731EB8d45A581f4a36DD74F5f358bc90C73A" }
+  # What the portfolio reader in src/lib.rs reports for a wallet.
+  account:
+    name: "Aave V3 account"
+    claim: { api: rust }
+  usdc:
+    addresses: { base: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }
+  abasusdc:
+    name: "Aave Base USDC"
+    addresses: { base: "0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB" }
+tokens:
+  usdc: aomi/tokens
+  # The receipt the pool mints for supplied USDC, one for one.
+  abasusdc: { symbol: aBasUSDC, name: "Aave Base USDC", decimals: 6, underlying: usdc, icon: icon.svg }
 calls:
   pool:
-    spender: true
+    spender: [usdc]
     functions:
-      supply: { onBehalfOf: $wallet }
-      withdraw: { to: $wallet }
+      supply: { asset: $usdc, onBehalfOf: $wallet }
+      withdraw: { asset: $usdc, to: $wallet }
     titles: { supply: "Supply {asset}", withdraw: "Withdraw {asset}" }
