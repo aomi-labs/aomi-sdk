@@ -407,8 +407,9 @@ pub struct Permissions {
     #[schemars(with = "Option<aomi_sandbox::LimitsConfig>")]
     pub limits: Option<Value>,
     /// The exact HTTP requests each position reader may send, by reader name.
-    /// Once written, a reader left out sends none. Agents' own code can run
-    /// readers only with it.
+    /// With at least one entry, a reader left out sends none, like one with
+    /// `[]`; an empty map limits nothing. Agents' own code can run readers only
+    /// with it.
     #[serde(default)]
     #[schemars(with = "BTreeMap<String, Vec<aomi_sandbox::HttpGrant>>")]
     pub readers: Option<Value>,

@@ -1,11 +1,11 @@
 //! `record`: one live tool call written as a fixture case. The component runs
 //! in the same sandbox as `test`; the local upstream passes each request on to
-//! the real host and each chain read goes to the RPC given for its chain. What
-//! the tool sees is what the case will replay, and the case is replayed before
-//! it is written, so a call that depends on the clock, on chance or on a
-//! signature is refused rather than saved as a case that fails later.
+//! the real host and each chain read goes to the RPC given for its chain. The
+//! case is replayed before it is written, so a call that depends on the clock,
+//! on chance, on a signature or on a part of a reply that a case does not keep
+//! is refused rather than saved as a case that fails later or checks less.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -63,6 +63,16 @@ const KEPT: [&str; 6] = [
     "link",
     "location",
     "retry-after",
+];
+
+/// The headers that belong to one connection, and the one that asks for a
+/// compressed reply, which a case cannot hold.
+const CONNECTION: [&str; 5] = [
+    "host",
+    "connection",
+    "content-length",
+    "transfer-encoding",
+    "accept-encoding",
 ];
 
 fn rpc(text: &str) -> Result<(AgentChain, String), String> {
@@ -157,6 +167,7 @@ impl Record {
             return Err(refused(problem));
         }
         case.exchanges = seen.exchanges;
+        let sent = seen.headers;
         case.evm_reads = seen.evm;
         case.svm_reads = seen.svm;
         case.trace = trace;
@@ -173,7 +184,7 @@ impl Record {
                 return Err(refused(format!("[{code}] {message}{hint}")));
             }
         };
-        let text = masked(&case, config);
+        let text = masked(&case, config).map_err(refused)?;
         let replay: Value = serde_json::from_str(&text).map_err(|e| refused(e.to_string()))?;
         let expect = replay["expect"].clone();
 
@@ -189,6 +200,26 @@ impl Record {
                 "a staged transaction fails the package's own rules: {}",
                 json!(legs)
             )));
+        }
+        // A case names only the headers that carry a secret. Any other must
+        // still be the same on each run, or the case would pass without it.
+        for name in sent
+            .iter()
+            .flat_map(BTreeMap::keys)
+            .collect::<BTreeSet<_>>()
+        {
+            let mut strict = case.clone();
+            for (exchange, sent) in strict.exchanges.iter_mut().zip(&sent) {
+                let headers = &mut exchange.request.headers;
+                headers.insert(name.clone(), sent.get(name).cloned());
+            }
+            let strict = masked(&strict, config).map_err(refused)?;
+            let strict = serde_json::from_str(&strict).map_err(|e| refused(e.to_string()))?;
+            if package.run(strict).await.is_err() {
+                return Err(refused(format!(
+                    "the request header {name} changes with the time or the secret's value, so the case was not saved; write it by hand"
+                )));
+            }
         }
 
         let dir = self.folder.join("fixtures");
@@ -207,8 +238,8 @@ impl Record {
 }
 
 /// The case as text, each secret value replaced by a made-up one wherever it
-/// was sent or came back.
-fn masked(case: &Fixture, config: &PackageConfig) -> String {
+/// was sent or came back. Refused when a reply still spells one out in escapes.
+fn masked(case: &Fixture, config: &PackageConfig) -> Result<String, String> {
     let mut text = serde_json::to_string_pretty(case).expect("a fixture is JSON") + "\n";
     let quoted = |text: &str| {
         let json = Value::from(text).to_string();
@@ -222,8 +253,30 @@ fn masked(case: &Fixture, config: &PackageConfig) -> String {
         }
         text = text.replace(&quoted(value), &quoted(&dummy));
         text = text.replace(&encoded(value), &encoded(&dummy));
+        let saved = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        if !dummy.contains(value) && spells(&saved, value) {
+            return Err(format!(
+                "a reply holds the value of {slot} in an escaped form, so the case was not saved"
+            ));
+        }
     }
-    text
+    Ok(text)
+}
+
+/// Whether `secret` is in one of the value's strings, or in the JSON that a
+/// string itself holds.
+fn spells(value: &Value, secret: &str) -> bool {
+    match value {
+        Value::String(text) => {
+            text.contains(secret)
+                || serde_json::from_str(text).is_ok_and(|inner| spells(&inner, secret))
+        }
+        Value::Array(items) => items.iter().any(|item| spells(item, secret)),
+        Value::Object(fields) => {
+            (fields.iter()).any(|(name, item)| name.contains(secret) || spells(item, secret))
+        }
+        _ => false,
+    }
 }
 
 /// The live services of one call, and all they answered.
@@ -238,6 +291,8 @@ pub(crate) struct Live {
 #[derive(Default)]
 struct Answers {
     exchanges: Vec<Exchange>,
+    /// What each exchange's request sent in its headers.
+    headers: Vec<BTreeMap<String, String>>,
     evm: Vec<EvmRead>,
     svm: Vec<SvmRead>,
     /// Why this call cannot become a case.
@@ -274,9 +329,12 @@ impl Live {
     /// Sends the package's request on; `None` when it cannot be recorded.
     pub(crate) async fn answer(&self, seen: &Seen) -> Option<Reply> {
         match self.exchange(seen).await {
-            Ok(exchange) => {
-                let reply = exchange.reply.clone();
-                self.seen.lock().unwrap().exchanges.push(exchange);
+            Ok((exchange, reply)) => {
+                let mut answers = self.seen.lock().unwrap();
+                answers.exchanges.push(exchange);
+                let mut sent = seen.headers.clone();
+                sent.retain(|name, _| !CONNECTION.contains(&name.as_str()));
+                answers.headers.push(sent);
                 Some(reply)
             }
             Err(message) => {
@@ -286,7 +344,9 @@ impl Live {
         }
     }
 
-    async fn exchange(&self, seen: &Seen) -> Result<Exchange, String> {
+    /// The exchange as a case keeps it, and the whole reply for the tool: one
+    /// that reads what a case drops then fails the replay.
+    async fn exchange(&self, seen: &Seen) -> Result<(Exchange, Reply), String> {
         let at = format!("{} {}{}", seen.method, seen.host, seen.path);
         let body = match seen.body.as_slice() {
             [] => None,
@@ -303,19 +363,15 @@ impl Live {
         let method = seen.method.parse().map_err(|_| format!("{at}: method"))?;
         let mut request = self.http.request(method, url).body(seen.body.clone());
         for (name, value) in &seen.headers {
-            // The connection's own, and a compressed reply a case cannot hold.
-            if !matches!(
-                name.as_str(),
-                "host" | "connection" | "content-length" | "transfer-encoding" | "accept-encoding"
-            ) {
+            if !CONNECTION.contains(&name.as_str()) {
                 request = request.header(name, value);
             }
         }
         let lost = |e: reqwest::Error| format!("{at} got no answer: {}", e.without_url());
         let reply = request.send().await.map_err(lost)?;
         let status = reply.status().as_u16();
-        let headers = (reply.headers().iter())
-            .filter(|(name, _)| KEPT.contains(&name.as_str()))
+        let headers: BTreeMap<_, _> = (reply.headers().iter())
+            .filter(|(name, _)| !CONNECTION.contains(&name.as_str()))
             .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
             .collect();
         let text = String::from_utf8(reply.bytes().await.map_err(lost)?.into())
@@ -329,7 +385,14 @@ impl Live {
                 .values()
                 .any(|v| !v.is_empty() && sent.contains(v))
         };
-        Ok(Exchange {
+        let mut kept = headers.clone();
+        kept.retain(|name, _| KEPT.contains(&name.as_str()));
+        let whole_reply = Reply {
+            status,
+            headers,
+            body: Value::String(text.clone()),
+        };
+        let exchange = Exchange {
             request: Request {
                 method: seen.method.clone(),
                 host: seen.host.clone(),
@@ -347,10 +410,11 @@ impl Live {
             },
             reply: Reply {
                 status,
-                headers,
+                headers: kept,
                 body: readable(text),
             },
-        })
+        };
+        Ok((exchange, whole_reply))
     }
 
     /// One JSON-RPC call: its result, or the node's own error.
@@ -592,6 +656,51 @@ mod tests {
         assert_eq!(
             case.exchanges[0].request.headers["x-api-key"].as_deref(),
             Some("test-JUPITER_API_KEY")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_secret_spelled_in_escapes_leaves_no_case() {
+        // The escapes keep the reply as text, which the package reads as JSON.
+        let origin = server("", r#"{"mint":{"usdPrice":1.5,"note":"\u0072eal-key"}}"#).await;
+        let origins = BTreeMap::from([("api.jup.ag".to_owned(), origin)]);
+        let (dir, mut record) = example("keyed-header", r#"{"ids":["mint"]}"#);
+        record.secret = vec![("JUPITER_API_KEY".into(), "real-key".into())];
+        let refusal = record.record(origins).await.unwrap_err();
+        assert!(refusal.message.contains("escaped form"), "{refusal:?}");
+        assert!(!dir.path().join("fixtures").exists());
+
+        let nested = json!({"body": r#"{"note":"\u0072eal-key"}"#});
+        assert!(spells(&nested, "real-key") && !spells(&nested, "other"));
+    }
+
+    #[tokio::test]
+    async fn the_tool_gets_the_whole_reply_and_the_case_the_kept_part() {
+        let origin = server("x-next-page: 2\r\nset-cookie: s=1\r\n", r#"{ "a": 1 }"#).await;
+        let origins = BTreeMap::from([("api.test".to_owned(), origin)]);
+        let live = Live::new(vec![], BTreeMap::new(), origins).unwrap();
+        let seen = Seen {
+            method: "GET".into(),
+            host: "api.test".into(),
+            path: "/".into(),
+            raw_query: String::new(),
+            headers: BTreeMap::from([
+                ("host".into(), "api.test".into()),
+                ("x-timestamp".into(), "1".into()),
+            ]),
+            body: vec![],
+        };
+        let reply = live.answer(&seen).await.unwrap();
+        assert_eq!(reply.headers["x-next-page"], "2");
+        assert_eq!(reply.body, json!(r#"{ "a": 1 }"#));
+        assert!(!reply.headers.contains_key("content-length"));
+        let answers = live.seen.lock().unwrap();
+        let kept = &answers.exchanges[0].reply;
+        assert_eq!(kept.headers.keys().collect::<Vec<_>>(), ["content-type"]);
+        assert_eq!(kept.body, json!({"a": 1}));
+        assert_eq!(
+            answers.headers[0].keys().collect::<Vec<_>>(),
+            ["x-timestamp"]
         );
     }
 

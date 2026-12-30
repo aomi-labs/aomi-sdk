@@ -239,13 +239,21 @@ package's `[contracts]` rows).
 
 ```sh
 aomi-build-core record packages/evm-lend position-live --tool position --args '{}' \
-  --evm-wallet 0x… --rpc base=https://… --secret API_KEY=MY_API_KEY
+  --evm-wallet 0x… --rpc base=https://…
 ```
 
-`--secret <slot>=<environment variable>` gives a slot's value; the case holds
-`test-<slot>` instead. Replies are kept as they came, so read the file before
-committing it. A call that simulates, reads staged state, needs a continuation
-or sends a new time or signature on each run is refused: write those by hand.
+A package with a secret slot gets its value from an environment variable, and
+the case holds `test-<slot>` instead:
+
+```sh
+aomi-build-core record sdk/examples/keyed-header price-live --tool price \
+  --args '{"ids":["<mint>"]}' --secret JUPITER_API_KEY=MY_API_KEY
+```
+
+A case keeps a reply's body and its common headers, so read the file before
+committing it. A call is refused when it simulates, reads staged state, needs a
+continuation, sends a new time or signature on each run or depends on another
+reply header: write those by hand.
 
 With feature `testing` in the package's dev-dependencies, a case is one line:
 

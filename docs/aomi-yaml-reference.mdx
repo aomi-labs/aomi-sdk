@@ -334,7 +334,7 @@ What a package's code may reach and ask for.
 | --- | --- | --- |
 | `permissions.http` | no | The hosts its code may call over HTTPS, by exact name. Write `{ host, rate, ... }` to slow requests to one down. |
 | `permissions.limits` | no | Higher limits for each tool call. A value above its maximum is refused. |
-| `permissions.readers` | no | The exact HTTP requests each position reader may send, by reader name. Once written, a reader left out sends none. Agents' own code can run readers only with it. |
+| `permissions.readers` | no | The exact HTTP requests each position reader may send, by reader name. With at least one entry, a reader left out sends none, like one with `[]`; an empty map limits nothing. Agents' own code can run readers only with it. |
 | `permissions.secrets` | no | The keys its requests need. Aomi adds each to requests to its `hosts`; the code sees the value only with `reveal`. |
 | `permissions.signatures` | no | The messages its tools may ask a person to sign. Any other is refused. |
 | `permissions.transactions` | no | The kinds of transaction its tools may prepare: `evm`, `svm`. |
