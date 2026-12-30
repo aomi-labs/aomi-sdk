@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Output schemas (breaking for package code)
+
+- `Tool` has a new required method, `fn output_schema() -> serde_json::Value`: the JSON Schema of
+  the `data` value, or of the summary of a `stage` or `sign`. For a type the tool serializes it is
+  `aomi_sdk::output_schema::<T>()`. `aomi build tool add` and `aomi-openapi gen-tool` write it.
+  A generated tool whose spec leaves the reply untyped now returns it in a `data` field.
+- The WIT signatures do not change: the schema travels in the tool's argument schema under the
+  reserved root key `x-aomi-output`. `aomi_spec::split_tool_schema` takes it out, `aomi_spec::Tool`
+  stores it as `output_schema`, and neither `Tool::parameters` nor `normalize_tool_schema` ever
+  returns it. Update a host before it loads packages built with this SDK.
+  SDK and sandbox 8.5.0, spec 8.2.0.
+- Publishing refuses an output schema that is invalid, refers outside itself or leaves the whole
+  value untyped. Components without one, and their stored releases, load and compare as before.
+- Fixture runs, native and in the sandbox, check what a tool returned against its schema.
+
+### Other changes
+
 - `doctor` warns about `approve` and `transfer` rules on a token Aomi lists,
   which publishing refuses, and the refusal names the `aomi.yaml` keys.
 

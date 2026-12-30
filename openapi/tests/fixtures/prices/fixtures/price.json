@@ -8,5 +8,5 @@
     },
     "reply": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "price": 42 } }
   }],
-  "expect": { "data": { "price": 42 } }
+  "expect": { "data": { "data": { "price": 42 } } }
 }

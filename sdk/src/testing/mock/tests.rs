@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use super::{Case, run_dir};
 use crate::bindings::Guest;
-use crate::bindings::aomi::package::types::{Manifest as WitManifest, Outcome as WitOutcome};
+use crate::bindings::aomi::package::types::{
+    Manifest as WitManifest, Outcome as WitOutcome, ToolDef,
+};
 use crate::simulation::{self, Call, Read, Status};
 use crate::{
     Ctx, Family, Outcome, Result, SignRequest, StageTx, Tool, chain, err, http, log, secrets,
@@ -59,6 +61,12 @@ fn managed_wallet_permission_is_checked_even_if_the_guest_catches_a_refusal() {
     );
 }
 
+/// An object that has `names`, each of any type.
+fn fields(names: &[&str]) -> Value {
+    let properties: Value = names.iter().map(|n| (n.to_string(), json!({}))).collect();
+    json!({ "type": "object", "properties": properties, "required": names })
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 struct QuoteArgs {
     amount: String,
@@ -70,6 +78,11 @@ impl Tool for Quote {
     const NAME: &'static str = "quote";
     const DESCRIPTION: &'static str = "A keyed quote.";
     type Args = QuoteArgs;
+
+    fn output_schema() -> Value {
+        json!({ "type": "object", "required": ["price", "record"],
+            "properties": { "price": {}, "record": { "type": "integer" } } })
+    }
 
     async fn run(args: QuoteArgs, _: &Ctx) -> Result<Outcome> {
         if !secrets::has("API_KEY") {
@@ -101,6 +114,10 @@ impl Tool for Balances {
     const DESCRIPTION: &'static str = "An EVM and a Solana balance.";
     type Args = BalancesArgs;
 
+    fn output_schema() -> Value {
+        fields(&["evm", "svm"])
+    }
+
     async fn run(args: BalancesArgs, _: &Ctx) -> Result<Outcome> {
         let svm = chain::svm(&args.cluster).balance(&args.key).await?;
         let evm = chain::evm(args.chain_id).balance(&args.address).await?;
@@ -119,6 +136,10 @@ impl Tool for Approve {
     const NAME: &'static str = "approve";
     const DESCRIPTION: &'static str = "A simulated approval.";
     type Args = ApproveArgs;
+
+    fn output_schema() -> Value {
+        fields(&["action", "gas", "logs"])
+    }
 
     async fn run(args: ApproveArgs, ctx: &Ctx) -> Result<Outcome> {
         let from = ctx
@@ -156,6 +177,10 @@ impl Tool for StatusTool {
     const CONTINUATION: bool = true;
     type Args = NoArgs;
 
+    fn output_schema() -> Value {
+        fields(&["commit_state", "state", "tx_hash"])
+    }
+
     async fn run(_: NoArgs, ctx: &Ctx) -> Result<Outcome> {
         let c = ctx.continuation::<Value>()?;
         let signed_tx = ctx.signed_transaction()?;
@@ -175,6 +200,10 @@ impl Tool for Sign {
     const NAME: &'static str = "sign";
     const DESCRIPTION: &'static str = "A signed order, then a signature request.";
     type Args = NoArgs;
+
+    fn output_schema() -> Value {
+        fields(&["order"])
+    }
 
     async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
         let now = std::time::SystemTime::now()
@@ -208,6 +237,10 @@ impl Tool for Ping {
     const DESCRIPTION: &'static str = "One request to the second host.";
     type Args = NoArgs;
 
+    fn output_schema() -> Value {
+        fields(&["status"])
+    }
+
     async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
         // A refused request: the package swallows the error, the refusal still wins.
         let status = match http::get("https://other.example.com/ping").send().await {
@@ -225,6 +258,10 @@ impl Tool for Reveal {
     const DESCRIPTION: &'static str = "Leaks a revealed key into its error.";
     type Args = NoArgs;
 
+    fn output_schema() -> Value {
+        json!({ "type": "null" })
+    }
+
     async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
         let key = secrets::reveal("PRIVATE")?;
         Err(err("leak", format!("the key is {key}")))
@@ -237,6 +274,10 @@ impl Tool for Panics {
     const NAME: &'static str = "panics";
     const DESCRIPTION: &'static str = "Traps.";
     type Args = NoArgs;
+
+    fn output_schema() -> Value {
+        json!({ "type": "null" })
+    }
 
     async fn run(_: NoArgs, _: &Ctx) -> Result<Outcome> {
         panic!("boom")
@@ -255,6 +296,10 @@ impl Tool for Traced {
     const NAME: &'static str = "traced";
     const DESCRIPTION: &'static str = "A data outcome with a trace.";
     type Args = TracedArgs;
+
+    fn output_schema() -> Value {
+        fields(&["ok"])
+    }
 
     async fn run(args: TracedArgs, _: &Ctx) -> Result<Outcome> {
         use crate::Trace;
@@ -299,6 +344,10 @@ impl Tool for Echoed {
     const DESCRIPTION: &'static str = "A data outcome whose trace repeats an upstream echo.";
     type Args = EchoedArgs;
 
+    fn output_schema() -> Value {
+        fields(&["ok"])
+    }
+
     async fn run(args: EchoedArgs, _: &Ctx) -> Result<Outcome> {
         let body: Value = http::get("https://api.example.com/v1/echo")
             .send()
@@ -317,7 +366,22 @@ struct TestPackage;
 
 impl Guest for TestPackage {
     fn describe() -> WitManifest {
-        unreachable!("the mock host does not call describe")
+        WitManifest {
+            contract: crate::WORLD,
+            tools: vec![
+                ToolDef::of::<Quote>(),
+                ToolDef::of::<Balances>(),
+                ToolDef::of::<Approve>(),
+                ToolDef::of::<StatusTool>(),
+                ToolDef::of::<Sign>(),
+                ToolDef::of::<Ping>(),
+                ToolDef::of::<Reveal>(),
+                ToolDef::of::<Panics>(),
+                ToolDef::of::<Traced>(),
+                ToolDef::of::<Echoed>(),
+            ],
+            readers: Vec::new(),
+        }
     }
 
     fn call_tool(name: String, args: String, ctx: Ctx) -> Result<WitOutcome> {
@@ -354,6 +418,52 @@ fn run(name: &str, vary: impl FnOnce(&mut Value)) -> std::result::Result<(), Str
 #[test]
 fn every_case_in_the_directory_passes() {
     assert_eq!(run_dir::<TestPackage>(DIR, "fixtures").unwrap(), 7);
+}
+
+/// A returned value is held against the schema the tool declares: `data` and
+/// summaries, not errors, and nothing for a component that declares none.
+#[test]
+fn an_output_is_checked_against_the_declared_schema() {
+    use crate::fixture::{Observed, check_output};
+    let schema = ToolDef::of::<Quote>().schema;
+    let good = json!({ "price": "1", "record": 0 });
+    let bad = json!({ "price": "1", "record": "first" });
+    assert_eq!(check_output(&schema, &Observed::Data(good.clone())), Ok(()));
+    let prepared = json!({ "summary": good, "txs": [] });
+    assert_eq!(check_output(&schema, &Observed::Prepared(prepared)), Ok(()));
+    for observed in [
+        Observed::Data(bad.clone()),
+        Observed::Sign(json!({ "summary": bad })),
+    ] {
+        let refused = check_output(&schema, &observed).unwrap_err();
+        assert!(
+            refused.starts_with("the output is not what output_schema() declares: /record: "),
+            "{refused}"
+        );
+    }
+    let error = Observed::Error {
+        code: "x".into(),
+        message: String::new(),
+    };
+    assert_eq!(check_output(&schema, &error), Ok(()));
+
+    let legacy = r#"{"type":"object"}"#;
+    assert_eq!(check_output(legacy, &Observed::Data(bad)), Ok(()));
+    let untyped = r#"{"type":"object","x-aomi-output":{"type":"object"}}"#;
+    assert!(
+        check_output(untyped, &error)
+            .unwrap_err()
+            .contains("untyped")
+    );
+}
+
+/// The SDK writes the key the host reads.
+#[test]
+fn the_output_schema_key_is_the_hosts() {
+    let schema = serde_json::from_str(&ToolDef::of::<Quote>().schema).unwrap();
+    let (arguments, output) = aomi_sandbox::split_tool_schema(schema);
+    assert_eq!(output, Some(Quote::output_schema()));
+    assert!(!arguments.to_string().contains("x-aomi-output"));
 }
 
 #[test]

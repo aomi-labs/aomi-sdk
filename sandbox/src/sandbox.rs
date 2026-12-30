@@ -24,7 +24,7 @@ use crate::grant::{Holder, HttpGrant};
 use crate::http::{Egress, HttpLedger, Pacer, Resolver};
 use crate::{
     CallContext, Error, ErrorCode, HostServices, HttpRecord, Limits, Manifest, PackageConfig,
-    ReadReply, SecretOwner, SimRequest, SimResult, ToolError, View, WORLD,
+    ReadReply, SecretOwner, SimRequest, SimResult, ToolError, View, WORLD, split_tool_schema,
 };
 
 /// The longest exposed tool name, `<package>_<tool>`.
@@ -979,7 +979,7 @@ impl Call {
 impl Manifest {
     /// The `describe()` checks of the WIT: the world version, unique
     /// `[a-z0-9_]` short names at most 64 bytes after the `<package>_` prefix,
-    /// and schemas that are JSON objects.
+    /// and argument and output schemas that are JSON objects.
     fn check(&self, package: &str) -> Result<(), Error> {
         let fail = |message: String| {
             Err(Error::new(
@@ -1008,9 +1008,13 @@ impl Manifest {
             if self.tools[..i].iter().any(|t| t.name == *name) {
                 return fail(format!("tool {name} is declared twice"));
             }
-            if !serde_json::from_str::<serde_json::Value>(&tool.schema).is_ok_and(|s| s.is_object())
-            {
+            let schema = serde_json::from_str(&tool.schema).unwrap_or_default();
+            let (arguments, output) = split_tool_schema(schema);
+            if !arguments.is_object() {
                 return fail(format!("tool {name} schema is not a JSON object"));
+            }
+            if output.is_some_and(|output| !output.is_object()) {
+                return fail(format!("tool {name} output schema is not a JSON object"));
             }
         }
         for (i, reader) in self.readers.iter().enumerate() {

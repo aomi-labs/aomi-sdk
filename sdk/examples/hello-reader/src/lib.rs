@@ -1,13 +1,30 @@
 //! A keyless reader: current token prices from DefiLlama.
 
-use aomi_sdk::{Ctx, Outcome, Result, Tool, err, http};
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+use aomi_sdk::{Ctx, Outcome, Result, Tool, err, http, output_schema};
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct PriceArgs {
     /// DefiLlama coin ids, e.g. `coingecko:ethereum` or `ethereum:0xA0b8…`.
     coins: Vec<String>,
+}
+
+/// What the tool returns, and all it reads of DefiLlama's reply.
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+pub struct Prices {
+    /// By coin id; a coin DefiLlama does not know is left out.
+    coins: BTreeMap<String, Coin>,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+pub struct Coin {
+    symbol: String,
+    /// US dollars.
+    price: f64,
+    /// DefiLlama's confidence in the price, 0 to 1.
+    confidence: Option<f64>,
 }
 
 pub struct Price;
@@ -16,6 +33,10 @@ impl Tool for Price {
     const NAME: &'static str = "price";
     const DESCRIPTION: &'static str = "Current USD price of one or more coins from DefiLlama.";
     type Args = PriceArgs;
+
+    fn output_schema() -> serde_json::Value {
+        output_schema::<Prices>()
+    }
 
     async fn run(args: PriceArgs, _ctx: &Ctx) -> Result<Outcome> {
         if args.coins.is_empty() {
@@ -32,27 +53,8 @@ impl Tool for Price {
                 format!("DefiLlama answered {}", reply.status()),
             ));
         }
-        let body: Value = reply.json()?;
-        Ok(Outcome::data(trim(&body)))
+        Ok(Outcome::data(reply.json::<Prices>()?))
     }
-}
-
-/// Keeps symbol, price and confidence per coin.
-fn trim(body: &Value) -> Value {
-    let coins: Map<String, Value> = body["coins"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(id, coin)| {
-            let coin = json!({
-                "symbol": coin["symbol"],
-                "price": coin["price"],
-                "confidence": coin["confidence"],
-            });
-            (id.clone(), coin)
-        })
-        .collect();
-    json!({ "coins": coins })
 }
 
 aomi_sdk::package!(Price);

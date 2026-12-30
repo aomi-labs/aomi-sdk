@@ -52,4 +52,6 @@ cargo build -p sandbox-wallet-guest --target wasm32-wasip2 --release
 
 `../fixtures/hello_reader.wasm` and `keyed_header.wasm` (with their `*.aomi.toml`) are the
 aomi-sdk examples `sdk/examples/hello-reader` and `keyed-header` as of the reader door with `discover` (contract 2.0).
+`hello_reader.wasm` predates output schemas and stands for the components already published: leave it.
+`keyed_header.wasm` reports one.
 Rebuild: `cargo build -p <example> --target wasm32-wasip2 --release`, then copy `<example>.wasm` and the example's `aomi.toml`.

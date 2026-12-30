@@ -11,7 +11,7 @@ use crate::guards::{
 };
 use crate::tool_schema::{normalize_tool_schema, tool_schema_provider_error, with_wallet_arg};
 use aomi_sandbox::bindings::aomi::package::types::{ToolAudience as WitAudience, ToolDef};
-use aomi_sandbox::{ErrorCode, PackageModule, Sandbox};
+use aomi_sandbox::{ErrorCode, PackageModule, Sandbox, output_schema_error, split_tool_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -110,7 +110,13 @@ pub struct Tool {
     /// Short name; the host exposes `<package>_<name>`.
     pub name: String,
     pub description: String,
+    /// The arguments, without the output schema.
     pub schema: Value,
+    /// The JSON Schema of what the tool returns: its `data` value, or the
+    /// summary of a `stage` or `sign`. `None` for a component built before
+    /// output schemas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
     pub audience: ToolAudience,
     pub continuation: bool,
     /// The tool's `WRITES`: `None` is unclassified.
@@ -123,13 +129,30 @@ pub struct Tool {
 
 impl Tool {
     /// The stored form of a `describe()` tool. A provider schema no model
-    /// provider takes is refused here, as registration would refuse it.
+    /// provider takes is refused here, as registration would refuse it, and so
+    /// is an output schema that is invalid or states no structure.
     pub fn new(def: &ToolDef) -> Result<Self, ReleaseRejection> {
+        let invalid = |reason: String| {
+            ReleaseRejection::new(
+                RejectionCode::ToolsInvalid,
+                format!("tool {} schema: {reason}", def.name),
+            )
+        };
+        // `PackageModule` has checked it is a JSON object.
+        let schema = serde_json::from_str(&def.schema).unwrap_or_default();
+        let (schema, output_schema) = split_tool_schema(schema);
+        if let Some(output) = &output_schema {
+            if let Some(reason) = output_schema_error(output) {
+                return Err(invalid(reason));
+            }
+            jsonschema::validator_for(output)
+                .map_err(|e| invalid(format!("the output schema: {e}")))?;
+        }
         let tool = Self {
             name: def.name.clone(),
             description: def.description.clone(),
-            // `PackageModule` has checked it is a JSON object.
-            schema: serde_json::from_str(&def.schema).unwrap_or_default(),
+            schema,
+            output_schema,
             audience: match def.audience {
                 WitAudience::Model => ToolAudience::Model,
                 WitAudience::Direct => ToolAudience::Direct,
@@ -139,10 +162,7 @@ impl Tool {
             icon: def.icon.clone(),
         };
         if let Some(reason) = tool_schema_provider_error(&tool.parameters()) {
-            return Err(ReleaseRejection::new(
-                RejectionCode::ToolsInvalid,
-                format!("tool {} schema: {reason}", def.name),
-            ));
+            return Err(invalid(reason));
         }
         Ok(tool)
     }
@@ -989,6 +1009,52 @@ mod tests {
 
         let schema = r#"{"type":"object","properties":{"arguments":{"type":"array","items":{"type":"string"}}}}"#;
         assert!(Tool::new(&def(schema)).is_ok());
+    }
+
+    /// The output schema is stored beside the argument schema, never in it, and
+    /// a component without one stores and reads back as it always did.
+    #[test]
+    fn a_tool_stores_its_output_schema_apart_from_its_arguments() {
+        let arguments = r#"{"type":"object","properties":{"id":{"type":"string"}}"#;
+        let legacy = Tool::new(&def(&format!("{arguments}}}"))).unwrap();
+        assert_eq!(legacy.output_schema, None);
+        let row = serde_json::to_value(&legacy).unwrap();
+        assert!(row.get("output_schema").is_none());
+        assert_eq!(serde_json::from_value::<Tool>(row).unwrap(), legacy);
+
+        let with =
+            |output: &str| Tool::new(&def(&format!(r#"{arguments},"x-aomi-output":{output}}}"#)));
+        let output = json!({
+            "$ref": "#/$defs/Order",
+            "$defs": { "Order": { "type": "object", "properties": { "raw": true } } },
+        });
+        let tool = with(&output.to_string()).unwrap();
+        assert_eq!(tool.output_schema, Some(output));
+        assert_eq!(tool.schema, legacy.schema);
+        assert_eq!(tool.parameters(), legacy.parameters());
+        let row = serde_json::to_value(&tool).unwrap();
+        assert_eq!(serde_json::from_value::<Tool>(row).unwrap(), tool);
+
+        for refused in [
+            "null",
+            "{}",
+            r#"{"type":"object","additionalProperties":true}"#,
+            // Untyped below the root is fine; an invalid schema is not.
+            r##"{"type":"object","properties":{"a":{"$ref":"#/$defs/Gone"}}}"##,
+            r#"{"type":"object","properties":{"a":{"$ref":"https://example.com/a.json"}}}"#,
+            r#"{"type":"object","properties":{"a":{"$ref":"file:///etc/hostname"}}}"#,
+            r#"{"type":"object","properties":{"a":{"type":"text"}}}"#,
+        ] {
+            let rejection = with(refused).err().unwrap_or_else(|| panic!("{refused}"));
+            assert_eq!(rejection.code, RejectionCode::ToolsInvalid);
+            assert!(
+                rejection
+                    .message
+                    .starts_with("tool swap schema: the output schema"),
+                "{}",
+                rejection.message
+            );
+        }
     }
 
     /// The runtime reads the manifest and metadata from the row, as the

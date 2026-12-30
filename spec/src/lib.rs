@@ -47,6 +47,9 @@ use std::fmt;
 pub use aomi_sandbox::SERVED;
 /// The `aomi:package` major this host runs: `contract` in `describe()`.
 pub use aomi_sandbox::WORLD;
+/// A `describe()` schema as its argument and output schemas, the key the output
+/// schema travels under, and the rule that it states a structure.
+pub use aomi_sandbox::{OUTPUT_SCHEMA_KEY, output_schema_error, split_tool_schema};
 pub use guards::{Catalogue, EvaluatorIds};
 pub use semver;
 pub use vocabulary::{CHAINS, TAGS};

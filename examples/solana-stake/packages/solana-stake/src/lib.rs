@@ -3,7 +3,7 @@
 //! code: the skill stages `deposit` against `[contracts.staking]`.
 
 use aomi_sdk::svm::{Pubkey, Transaction};
-use aomi_sdk::{Ctx, Family, Outcome, Result, StageTx, Tool, chain, err};
+use aomi_sdk::{Ctx, Family, Outcome, Result, StageTx, Tool, chain, err, output_schema};
 use serde_json::json;
 
 // One module per `[contracts.<label>]`, from `generated/descriptor.json`:
@@ -24,6 +24,14 @@ pub struct StageStakeArgs {
     transaction: String,
 }
 
+/// The summary returned with the staged transaction.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Staged {
+    action: &'static str,
+    /// How many instructions the staged transaction holds.
+    instructions: usize,
+}
+
 pub struct StageStake;
 
 impl Tool for StageStake {
@@ -31,6 +39,10 @@ impl Tool for StageStake {
     const DESCRIPTION: &'static str =
         "Check an unsigned Marinade staking transaction from a venue and stage it for review.";
     type Args = StageStakeArgs;
+
+    fn output_schema() -> serde_json::Value {
+        output_schema::<Staged>()
+    }
 
     async fn run(args: StageStakeArgs, ctx: &Ctx) -> Result<Outcome> {
         let wallet = ctx
@@ -82,8 +94,11 @@ impl Tool for StageStake {
             }
         }
 
-        let count = instructions.len();
-        Ok(Outcome::stage(json!({ "action": "stake", "instructions": count })).tx(StageTx::svm_ix(json!({
+        let staged = Staged {
+            action: "stake",
+            instructions: instructions.len(),
+        };
+        Ok(Outcome::stage(staged).tx(StageTx::svm_ix(json!({
             "instructions": instructions,
             "description": "Stake SOL with Marinade",
             "kind": "stake",

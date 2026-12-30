@@ -30,6 +30,10 @@ impl Tool for Connect {
     const DESCRIPTION: &'static str = "Tries one managed-wallet import.";
     type Args = Value;
 
+    fn output_schema() -> Value {
+        aomi_sdk::output_schema::<Value>()
+    }
+
     async fn run(args: Value, _: &Ctx) -> Result<Outcome> {
         let what = args["try"].as_str().unwrap_or_default();
         Ok(Outcome::data(attempt(what).await))

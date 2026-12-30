@@ -43,6 +43,8 @@ aomi-sdk = { path = "sdk" }
 base64 = "0.22"
 chrono = "0.4"
 eyre = "0.6.12"
+# No resolvers: a `$ref` never reads a file or the network.
+jsonschema = { version = "0.33", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "http2", "json", "query", "rustls"] }
 schemars = "1.0.4"
 serde = { version = "1.0.219", features = ["derive"] }

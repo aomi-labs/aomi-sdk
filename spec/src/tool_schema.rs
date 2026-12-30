@@ -43,6 +43,8 @@ fn strip_unsupported_provider_schema_keywords(schema: &mut Value, is_root: bool)
             // `maxItems` for arrays, but reject `uniqueItems`.
             object.remove("uniqueItems");
             if is_root {
+                // The tool's output schema, for a caller that did not split it off.
+                object.remove(aomi_sandbox::OUTPUT_SCHEMA_KEY);
                 // OpenAI strict tool schemas and Anthropic tool schemas reject
                 // top-level composition. Runtime validators enforce these
                 // cross-field invariants after the provider emits arguments.
@@ -482,6 +484,17 @@ mod tests {
         );
         let own = json!({"type": "object", "properties": {"wallet_id": {"type": "integer"}}});
         assert_eq!(with_wallet_arg(own.clone()), own);
+    }
+
+    #[test]
+    fn a_provider_never_sees_the_output_schema() {
+        let arguments = json!({ "type": "object", "properties": { "to": { "type": "string" } } });
+        let mut described = arguments.clone();
+        described[aomi_sandbox::OUTPUT_SCHEMA_KEY] = json!({ "oneOf": [{ "type": "string" }] });
+        assert_eq!(
+            normalize_tool_schema(described),
+            normalize_tool_schema(arguments)
+        );
     }
 
     #[test]

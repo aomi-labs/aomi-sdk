@@ -22,6 +22,9 @@
 //!     const NAME: &'static str = "both";
 //!     const DESCRIPTION: &'static str = "Both.";
 //!     type Args = aomi_sdk::serde_json::Value;
+//!     fn output_schema() -> aomi_sdk::serde_json::Value {
+//!         aomi_sdk::output_schema::<String>()
+//!     }
 //!     async fn run(_: Self::Args, _: &aomi_sdk::Ctx) -> aomi_sdk::Result<aomi_sdk::Outcome> {
 //!         unimplemented!()
 //!     }

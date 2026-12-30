@@ -174,7 +174,8 @@ impl Case {
 
     /// Runs the case through `P` (the type `package!` defines, `AomiPackage`)
     /// and judges it: every request, read and simulation used exactly as
-    /// recorded, and the exact outcome.
+    /// recorded, the exact outcome, and that outcome as the tool's
+    /// `output_schema` declares it.
     pub fn run<P: Guest>(self) -> Result<(), String> {
         let fixture = Fixture::from_value(self.json)?;
         let manifest = Manifest::read(&self.dir)?;
@@ -200,7 +201,11 @@ impl Case {
             &state.replies,
             &state.exchanges,
             state.records,
-        )
+        )?;
+        match P::describe().tools.iter().find(|t| t.name == fixture.tool) {
+            Some(tool) => fixture::check_output(&tool.schema, &observed),
+            None => Ok(()),
+        }
     }
 }
 

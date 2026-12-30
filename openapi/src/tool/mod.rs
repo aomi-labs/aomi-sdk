@@ -7,6 +7,7 @@ use crate::client::{Deps, Mode, detect_generated_deps, ensure_deps};
 use crate::spec_load;
 use crate::specs::{package_dir, project_root};
 
+mod output;
 mod render;
 
 #[derive(Args, Debug)]

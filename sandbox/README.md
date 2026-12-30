@@ -15,7 +15,8 @@ config types, limits and error codes.
   real file) and the `describe()` manifest. Loading refuses (`contract_mismatch`)
   a manifest whose `contract` is not 1, whose short names are not unique
   `[a-z0-9_]` or exceed 64 bytes as `<package>_<tool>`, or whose schemas are not
-  JSON objects.
+  JSON objects. A tool's `schema` there is as the component reports it, with its
+  output schema inside; `split_tool_schema` separates the two.
 - `HostServices` supplies secret values (lazily, once per slot per call), chain
   reads and simulations after the sandbox's own checks.
 

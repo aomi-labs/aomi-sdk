@@ -1,0 +1,18 @@
+{
+  "tool": "get_coin",
+  "args": { "coin": "eth" },
+  "exchanges": [{
+    "request": { "method": "GET", "host": "api.demo.test", "path": "/v1/coins/eth" },
+    "reply": {
+      "status": 200, "headers": { "content-type": "application/json" },
+      "body": {
+        "id": "eth", "price": 42.5, "kind": "native", "issuer": null, "rank": 2,
+        "related": [{ "id": "weth", "price": 42.5, "issuer": "weth9" }]
+      }
+    }
+  }],
+  "expect": { "data": {
+    "id": "eth", "price": 42.5, "kind": "native", "issuer": null,
+    "related": [{ "id": "weth", "price": 42.5, "issuer": "weth9" }]
+  } }
+}

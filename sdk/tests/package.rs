@@ -5,7 +5,8 @@ use aomi_sdk::bindings::aomi::package::types::{
     ContinuationData, Outcome as WitOutcome, SignRequest as WitSign, StageKind,
 };
 use aomi_sdk::{
-    Ctx, Erc191Domain, Image, Outcome, Result, SignRequest, StageTx, Tool, ToolAudience, testing,
+    Ctx, Erc191Domain, Image, Outcome, Result, SignRequest, StageTx, Tool, ToolAudience,
+    output_schema, testing,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,6 +16,14 @@ pub struct EchoArgs {
     text: String,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Echoed {
+    text: String,
+    call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
 pub struct Echo;
 
 impl Tool for Echo {
@@ -22,10 +31,16 @@ impl Tool for Echo {
     const DESCRIPTION: &'static str = "Echo the text.";
     type Args = EchoArgs;
 
+    fn output_schema() -> Value {
+        output_schema::<Echoed>()
+    }
+
     async fn run(args: EchoArgs, ctx: &Ctx) -> Result<Outcome> {
-        Ok(Outcome::data(
-            json!({ "text": args.text, "call": ctx.call_id }),
-        ))
+        Ok(Outcome::data(Echoed {
+            text: args.text,
+            call: Some(ctx.call_id.clone()),
+            note: None,
+        }))
     }
 }
 
@@ -45,6 +60,10 @@ impl Tool for Submit {
     const AUDIENCE: ToolAudience = ToolAudience::Direct;
     const CONTINUATION: bool = true;
     type Args = NoArgs;
+
+    fn output_schema() -> Value {
+        json!({ "type": "object", "properties": { "order": {}, "signature": {} } })
+    }
 
     async fn run(_args: NoArgs, ctx: &Ctx) -> Result<Outcome> {
         let c = ctx.continuation::<State>()?;
@@ -82,6 +101,16 @@ fn describe_lists_both_tools() {
     let schema: Value = serde_json::from_str(&echo.schema).unwrap();
     assert_eq!(schema["properties"]["text"]["type"], "string");
     assert_eq!(schema["required"], json!(["text"]));
+    // As serde writes it: a skipped `None` is optional, a kept one is null.
+    let output = &schema["x-aomi-output"];
+    assert_eq!(output["title"], "Echoed");
+    assert_eq!(output["required"], json!(["text", "call"]));
+    assert_eq!(
+        output["properties"]["call"]["type"],
+        json!(["string", "null"])
+    );
+    let submit: Value = serde_json::from_str(&submit.schema).unwrap();
+    assert_eq!(submit["x-aomi-output"], Submit::output_schema());
 }
 
 #[test]

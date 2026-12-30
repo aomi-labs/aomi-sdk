@@ -275,6 +275,12 @@ pub struct {ty}Args {
     query: String,
 }
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct {ty}Reply {
+    /// TODO: what the tool returns.
+    query: String,
+}
+
 pub struct {ty};
 
 impl aomi_sdk::Tool for {ty} {
@@ -282,8 +288,12 @@ impl aomi_sdk::Tool for {ty} {
     const DESCRIPTION: &'static str = "TODO: what this tool does, for the model.";
     type Args = {ty}Args;
 
+    fn output_schema() -> serde_json::Value {
+        aomi_sdk::output_schema::<{ty}Reply>()
+    }
+
     async fn run(args: {ty}Args, _ctx: &aomi_sdk::Ctx) -> aomi_sdk::Result<aomi_sdk::Outcome> {
-        Ok(aomi_sdk::Outcome::data(serde_json::json!({ "query": args.query })))
+        Ok(aomi_sdk::Outcome::data({ty}Reply { query: args.query }))
     }
 }
 "#;

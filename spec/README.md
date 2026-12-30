@@ -8,6 +8,10 @@ opens a release) and `aomi build` (through `aomi-build-core`) run this same code
   tables, writes, instructions, spenders), the EVM and Solana rows, and their checks.
   Evaluating a transaction against them is the host's.
 - `tool_schema`: the tool parameter schema grammar model providers accept.
+- `split_tool_schema(schema) -> (arguments, Option<output>)`: takes a tool's output schema out of the
+  schema `describe()` reports (`OUTPUT_SCHEMA_KEY`, `x-aomi-output`). `output_schema_error` is the rule
+  that an output schema states a structure. A stored `Tool` has them apart already, as `schema` and
+  `output_schema` (`None` for a component built before output schemas).
 - `vocabulary`: the chain and tag words an `aomi.yaml` may use.
 - Default feature `release`: the package and project root `aomi.yaml` validators, the deterministic
   bundle (`Bundle::pack`, `Bundle::open`), the release check (`Bundle::check`, which loads the
