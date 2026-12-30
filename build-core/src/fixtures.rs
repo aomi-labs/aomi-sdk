@@ -5,7 +5,8 @@
 //! exchanges by a local mock, each chain read and simulation from its
 //! recorded replies; nothing reaches the network. A case passes when
 //! [`aomi_sdk::fixture::verdict`] holds, the same judgment the native mock
-//! host in `aomi_sdk::testing` makes, and the transactions a `prepared`
+//! host in `aomi_sdk::testing` makes, what it returned holds against the tool's
+//! output schema ([`aomi_sdk::fixture::check_output`]), and the transactions a `prepared`
 //! outcome stages meet the package's own `[contracts]` rows ([`crate::legs`]).
 //!
 //! A file in `fixtures/` without both `tool` and `expect` is not a case
@@ -31,7 +32,8 @@ use aomi_sandbox::{
     View,
 };
 use aomi_sdk::fixture::{
-    self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
+    self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, check_output, hex, unhex,
+    verdict,
 };
 use aomi_spec::guards::PackageGuards;
 use aomi_spec::{Bundle, EvaluatorIds, Release};
@@ -273,7 +275,12 @@ impl Package {
             )
             .await;
         mock.task.abort();
-        observe(output, &self.config.capabilities)
+        let (observed, records, traced) = observe(output, &self.config.capabilities)?;
+        let tools = &module.manifest().tools;
+        if let Some(tool) = tools.iter().find(|t| t.name == fixture.tool) {
+            check_output(&tool.schema, &observed)?;
+        }
+        Ok((observed, records, traced))
     }
 }
 

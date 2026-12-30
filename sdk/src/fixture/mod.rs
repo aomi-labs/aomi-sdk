@@ -5,8 +5,8 @@
 //! with their recorded replies, and its exact outcome. The same file runs two
 //! ways: natively under `cargo test` through [`crate::testing`], and as the
 //! compiled component in the real sandbox (`aomi build test`). Both read it
-//! with these types and judge it with [`Replies`], [`Exchanges`] and
-//! [`verdict`], so the two runs agree on what a case means.
+//! with these types and judge it with [`Replies`], [`Exchanges`],
+//! [`verdict`] and [`check_output`], so the two runs agree on what a case means.
 //!
 //! Matching is strict. Each recorded reply answers one call and is consumed by
 //! it; a call no unused reply matches, or a reply left unused, fails the case.
@@ -34,6 +34,7 @@ use std::fmt;
 use std::path::Path;
 
 use aomi_sandbox::trace::Summary;
+use aomi_sandbox::{output_schema_error, split_tool_schema};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -290,6 +291,42 @@ pub fn verdict(
         ));
     }
     Ok(())
+}
+
+/// Whether what the case returned is what the tool declares: `schema` is the
+/// one `describe()` reports for it, and the output schema in it must be valid
+/// ([`output_schema_error`]) and hold for the `data` value or the summary of a
+/// `prepared` or `sign` outcome. An error or a refusal returns nothing to
+/// check, and a component built before output schemas declares none.
+pub fn check_output(schema: &str, observed: &Observed) -> Result<(), String> {
+    let schema = serde_json::from_str(schema).map_err(|e| e.to_string())?;
+    let (_, Some(output)) = split_tool_schema(schema) else {
+        return Ok(());
+    };
+    if let Some(reason) = output_schema_error(&output) {
+        return Err(reason);
+    }
+    let validator =
+        jsonschema::validator_for(&output).map_err(|e| format!("the output schema: {e}"))?;
+    let value = match observed {
+        Observed::Data(value) => value,
+        Observed::Prepared(value) | Observed::Sign(value) => &value["summary"],
+        Observed::Error { .. } | Observed::Refused { .. } => return Ok(()),
+    };
+    let mismatches: Vec<String> = (validator.iter_errors(value))
+        .map(|e| match e.instance_path.to_string() {
+            path if path.is_empty() => e.to_string(),
+            path => format!("{path}: {e}"),
+        })
+        .collect();
+    if mismatches.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the output is not what output_schema() declares: {}",
+            mismatches.join("; ")
+        ))
+    }
 }
 
 /// The fixture format's JSON Schema (draft 2020-12).

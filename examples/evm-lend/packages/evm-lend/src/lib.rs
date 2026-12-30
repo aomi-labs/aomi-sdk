@@ -5,7 +5,7 @@
 use aomi_sdk::alloy::primitives::{Address, U256, hex};
 use aomi_sdk::alloy::sol_types::SolCall;
 use aomi_sdk::portfolio::{self, Lending, Portfolio, ReadCtx, Wallet};
-use aomi_sdk::{Ctx, Family, Outcome, Result, Tool, chain, err};
+use aomi_sdk::{Ctx, Family, Outcome, Result, Tool, chain, err, output_schema};
 use serde_json::json;
 
 // `package!` below makes one module per contract, with its `ADDRESS` and the
@@ -21,6 +21,19 @@ pub struct PositionArgs {
     wallet: Option<String>,
 }
 
+/// What the tool returns. Its doc comments are the output schema's descriptions.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct AccountSummary {
+    wallet: String,
+    collateral_usd: String,
+    debt_usd: String,
+    available_borrows_usd: String,
+    ltv_bps: u64,
+    liquidation_threshold_bps: u64,
+    /// Below 1 the position can be liquidated; `none` with no debt.
+    health_factor: String,
+}
+
 pub struct Position;
 
 impl Tool for Position {
@@ -28,6 +41,10 @@ impl Tool for Position {
     const DESCRIPTION: &'static str =
         "A wallet's Aave V3 position on Base: collateral, debt, borrowing room and health factor.";
     type Args = PositionArgs;
+
+    fn output_schema() -> serde_json::Value {
+        output_schema::<AccountSummary>()
+    }
 
     async fn run(args: PositionArgs, ctx: &Ctx) -> Result<Outcome> {
         let wallet = match args.wallet {
@@ -55,15 +72,15 @@ impl Tool for Position {
         let account = pool::getUserAccountDataCall::abi_decode_returns(&bytes)
             .map_err(|e| err("bad_reply", e.to_string()))?;
 
-        Ok(Outcome::data(json!({
-            "wallet": format!("{user:#x}"),
-            "collateral_usd": usd(account.totalCollateralBase),
-            "debt_usd": usd(account.totalDebtBase),
-            "available_borrows_usd": usd(account.availableBorrowsBase),
-            "ltv_bps": account.ltv.saturating_to::<u64>(),
-            "liquidation_threshold_bps": account.currentLiquidationThreshold.saturating_to::<u64>(),
-            "health_factor": health(account.healthFactor, account.totalDebtBase),
-        })))
+        Ok(Outcome::data(AccountSummary {
+            wallet: format!("{user:#x}"),
+            collateral_usd: usd(account.totalCollateralBase),
+            debt_usd: usd(account.totalDebtBase),
+            available_borrows_usd: usd(account.availableBorrowsBase),
+            ltv_bps: account.ltv.saturating_to::<u64>(),
+            liquidation_threshold_bps: account.currentLiquidationThreshold.saturating_to::<u64>(),
+            health_factor: health(account.healthFactor, account.totalDebtBase),
+        }))
     }
 }
 

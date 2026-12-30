@@ -135,6 +135,14 @@ cargo build -p <name> --target wasm32-wasip2 --release
 # target/wasm32-wasip2/release/<name>.wasm
 ```
 
+## Output schemas
+
+`gen-tool` writes each tool's `output_schema()` from the operation's success response, with the
+components it uses. When the spec leaves the reply untyped (`additionalProperties: true`, no schema),
+the tool returns it as `{ "data": <reply> }`, because a release needs a structure at the root; tighten
+the spec as below and regenerate to name the fields. If you reshape the reply in `src/tool.rs`, change
+`output_schema()` with it, or return a type and use `aomi_sdk::output_schema::<T>()`.
+
 ## Optional: `tighten-spec` and `test-schema`
 
 Many specs declare reply bodies as `additionalProperties: true`, which gives an untyped

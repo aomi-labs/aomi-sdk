@@ -5,20 +5,28 @@
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
-//! use aomi_sdk::{Ctx, Outcome, Result, Tool, http};
+//! use std::collections::BTreeMap;
+//! use aomi_sdk::{Ctx, Outcome, Result, Tool, http, output_schema};
 //!
 //! #[derive(serde::Deserialize, schemars::JsonSchema)]
 //! pub struct PriceArgs { coins: String }
+//!
+//! #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+//! pub struct Prices { coins: BTreeMap<String, Coin> }
+//!
+//! #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+//! pub struct Coin { symbol: String, price: f64 }
 //!
 //! pub struct Price;
 //! impl Tool for Price {
 //!     const NAME: &'static str = "price";
 //!     const DESCRIPTION: &'static str = "Current USD price of coins.";
 //!     type Args = PriceArgs;
+//!     fn output_schema() -> serde_json::Value { output_schema::<Prices>() }
 //!     async fn run(args: PriceArgs, _ctx: &Ctx) -> Result<Outcome> {
 //!         let url = format!("https://coins.llama.fi/prices/current/{}", args.coins);
-//!         let body: serde_json::Value = http::get(url).send().await?.json()?;
-//!         Ok(Outcome::data(body))
+//!         let prices: Prices = http::get(url).send().await?.json()?;
+//!         Ok(Outcome::data(prices))
 //!     }
 //! }
 //!
@@ -95,7 +103,7 @@ pub mod log {
 pub use bindings::aomi::package::managed_wallet::{Binding, BindingStatus, Purpose};
 pub use ctx::Continuation;
 pub use outcome::Outcome;
-pub use tool::Tool;
+pub use tool::{Tool, output_schema};
 pub use trace::Trace;
 pub use types::{Chain, Erc191Domain, SignRequest, SvmMessageDomain, Wallet, WalletKind};
 

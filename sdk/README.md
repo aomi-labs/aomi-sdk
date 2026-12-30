@@ -26,20 +26,28 @@ For new projects, keep the git revision written by `aomi build tool add`.
 Add `features = ["evm"]` for typed EVM calls and position readers or `["svm"]` for Solana.
 
 ```rust
-use aomi_sdk::{Ctx, Outcome, Result, Tool, http};
+use std::collections::BTreeMap;
+use aomi_sdk::{Ctx, Outcome, Result, Tool, http, output_schema};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct PriceArgs { coins: Vec<String> }
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct Prices { coins: BTreeMap<String, Coin> }
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct Coin { symbol: String, price: f64 }
 
 pub struct Price;                          // exposed as `<package>_price`
 impl Tool for Price {
     const NAME: &'static str = "price";
     const DESCRIPTION: &'static str = "Current USD price of coins.";
     type Args = PriceArgs;                 // AUDIENCE / CONTINUATION default to Model / false
+    fn output_schema() -> serde_json::Value { output_schema::<Prices>() }
     async fn run(args: PriceArgs, _ctx: &Ctx) -> Result<Outcome> {
         let url = format!("https://coins.llama.fi/prices/current/{}", args.coins.join(","));
-        let body: serde_json::Value = http::get(url).send().await?.json()?;
-        Ok(Outcome::data(body))
+        let prices: Prices = http::get(url).send().await?.json()?;
+        Ok(Outcome::data(prices))
     }
 }
 
@@ -75,7 +83,8 @@ read-only account discovery without requiring an active delegation.
 
 | Item | What it does |
 |---|---|
-| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `async fn run(args, &Ctx)` |
+| `Tool` | `NAME`, `DESCRIPTION`, `type Args` (schema from schemars), `AUDIENCE` (a `ToolAudience`: `Model` or `Direct`), `CONTINUATION`, `fn output_schema()`, `async fn run(args, &Ctx)` |
+| `output_schema::<T>()` | the JSON Schema of `T` as serde serializes it, for `Tool::output_schema`; below |
 | `package!(A, B, …)` | exports `describe` and `call-tool`; dispatches by short name and runs the tool to completion |
 | `Ctx` | call id, thread id, account id, agent id, wallets, chains, `public`; `ctx.wallet(Family::Evm)`, `ctx.continuation::<T>()` |
 | `Outcome::data(json).image(Image::png(bytes).caption(..))` | JSON for the model, up to two images |
@@ -93,6 +102,35 @@ read-only account discovery without requiring an active delegation.
 | `svm::Instruction::decode(&schemas)` (feature `svm-idl`) | decode one resolved instruction against canonical `ProgramSchema` layouts (imported from Anchor/Shank/Native IDLs or JSON) |
 | `log::emit(Level, msg)` | to the backend's log, tagged with the package and call |
 | `Outcome::trace(Trace::new().chain(..).token(..).detail(..))` (feature `trace`) | the package's own description of the call for the person's trace; below |
+
+## Output schemas
+
+`Tool::output_schema` tells callers what a tool returns: the JSON Schema of the value passed to
+`Outcome::data`, or of the summary passed to `Outcome::stage` or `Outcome::sign`. The staged
+transactions, the signature request, images and what the host adds are not part of it. Derive it
+from the type the tool serializes, so the two cannot drift:
+
+```rust
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Order {
+    id: String,
+    /// The venue's own record, passed through.
+    raw: serde_json::Value,
+}
+
+fn output_schema() -> serde_json::Value { aomi_sdk::output_schema::<Order>() }
+```
+
+- State the structure at the root: named fields, a typed list or map, or a scalar. A release whose
+  whole output is untyped (`serde_json::Value`, `Vec<Value>`, a map of `Value`, an object with no
+  fields) is refused with `tools_invalid`. A field inside may be a `Value`, as `raw` is.
+- A tool that returns one of several shapes returns an enum, or writes the schema by hand with
+  `json!`. A hand-written schema may refer only to itself (`#/$defs/..`).
+- `#[serde(skip_serializing_if = "Option::is_none")]` makes a field optional. Without it a `None`
+  is written, and declared, as `null`.
+- `testing::run_fixture!` and `aomi build test` check each case's output against the schema.
+
+The host stores the output schema apart from the arguments' schema the model gets.
 
 ## Names and tokens
 

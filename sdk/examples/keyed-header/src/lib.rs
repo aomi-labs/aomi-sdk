@@ -1,9 +1,11 @@
 //! A keyed reader: Jupiter prices. The host injects the builder's
 //! `JUPITER_API_KEY` as the `x-api-key` header; the package never sees it.
 
-use aomi_sdk::{Ctx, Outcome, Result, Tool, err, http, secrets};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+use aomi_sdk::{Ctx, Outcome, Result, Tool, err, http, output_schema, secrets};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const KEY: &str = "JUPITER_API_KEY";
 
@@ -13,12 +15,24 @@ pub struct PriceArgs {
     ids: Vec<String>,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+pub struct Prices {
+    /// Jupiter's price entry by mint, as Jupiter sends it.
+    prices: BTreeMap<String, Value>,
+    /// The number of the HTTP record the prices come from.
+    record: u32,
+}
+
 pub struct Price;
 
 impl Tool for Price {
     const NAME: &'static str = "price";
     const DESCRIPTION: &'static str = "Current USD price of Solana tokens from Jupiter.";
     type Args = PriceArgs;
+
+    fn output_schema() -> Value {
+        output_schema::<Prices>()
+    }
 
     async fn run(args: PriceArgs, _ctx: &Ctx) -> Result<Outcome> {
         if !secrets::has(KEY) {
@@ -41,8 +55,8 @@ impl Tool for Price {
                 format!("Jupiter answered {} (record {record})", reply.status()),
             ));
         }
-        let prices: Value = reply.json()?;
-        Ok(Outcome::data(json!({ "prices": prices, "record": record })))
+        let prices = reply.json()?;
+        Ok(Outcome::data(Prices { prices, record }))
     }
 }
 

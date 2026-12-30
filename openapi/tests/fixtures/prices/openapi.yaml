@@ -23,3 +23,26 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "204": { description: subscribed }
+  /coins/{coin}:
+    get:
+      operationId: getCoin
+      summary: One coin
+      parameters:
+        - { name: coin, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Coin" }
+components:
+  schemas:
+    Coin:
+      type: object
+      required: [id, price, issuer]
+      properties:
+        id: { type: string }
+        price: { type: number, minimum: 0 }
+        kind: { type: string, enum: [native, token] }
+        issuer: { type: string, nullable: true }
+        related: { type: array, items: { $ref: "#/components/schemas/Coin" } }

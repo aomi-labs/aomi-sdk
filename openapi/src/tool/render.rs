@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use crate::client::{Deps, Mode};
 
-use super::{Op, ParamKind, ResponseSummary};
+use super::{Op, ParamKind};
 
 pub fn cargo_toml(name: &str, mode: Mode, sdk: Deps) -> String {
     let sdk = sdk.sdk();
@@ -138,6 +138,13 @@ fn emit_tool(out: &mut String, name: &str, op: &Op) {
     );
     let _ = writeln!(out, "    type Args = {args_struct};");
     let _ = writeln!(out);
+    let schema = raw_string(&format!("{:#}", op.output.schema));
+    let _ = writeln!(
+        out,
+        "    fn output_schema() -> aomi_sdk::serde_json::Value {{\n        \
+         aomi_sdk::serde_json::from_str(\n            {schema},\n        )\n        \
+         .expect(\"the generated schema is JSON\")\n    }}\n"
+    );
     let _ = writeln!(
         out,
         "    async fn run(args: Self::Args, _ctx: &Ctx) -> Result<Outcome> {{"
@@ -168,27 +175,19 @@ fn emit_tool(out: &mut String, name: &str, op: &Op) {
         out,
         "            .map_err(|e| err(\"request_failed\", format!(\"[{name}] {method}: {{e}}\")))?;"
     );
-    match &op.response_summary {
-        ResponseSummary::Typed { rust_type } => {
-            let _ = writeln!(
-                out,
-                "        // Reply: `{rust_type}` goes to the model as-is; drop fields it does not act on from the spec and regenerate."
-            );
-        }
-        ResponseSummary::Loose => {
-            let _ = writeln!(
-                out,
-                "        // Reply: loose JSON (`additionalProperties: true`); tighten the spec with `aomi-openapi tighten-spec`."
-            );
-        }
-        ResponseSummary::Bytes => {
-            let _ = writeln!(
-                out,
-                "        // Reply: bytes (non-JSON content type); decode and summarise as needed."
-            );
-        }
-    }
-    let _ = writeln!(out, "        Ok(Outcome::data(reply.into_inner()))");
+    let _ = if op.output.untyped {
+        writeln!(
+            out,
+            "        // The spec does not say what is in the reply; tighten it with `aomi-openapi tighten-spec` and regenerate.\n        \
+             Ok(Outcome::data(aomi_sdk::serde_json::json!({{ \"data\": reply.into_inner() }})))"
+        )
+    } else {
+        writeln!(
+            out,
+            "        // The reply goes to the model as it is; drop fields it does not act on here and in `output_schema`.\n        \
+             Ok(Outcome::data(reply.into_inner()))"
+        )
+    };
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
@@ -205,6 +204,15 @@ fn rust_type(k: ParamKind) -> &'static str {
         // but fall back to String defensively.
         ParamKind::EnumString | ParamKind::Other => "String",
     }
+}
+
+/// `text` as a raw string literal, with as many `#` as it needs.
+fn raw_string(text: &str) -> String {
+    let mut hashes = "#".to_owned();
+    while text.contains(&format!("\"{hashes}")) {
+        hashes.push('#');
+    }
+    format!("r{hashes}\"{text}\"{hashes}")
 }
 
 fn sanitize_one_liner(s: &str) -> String {

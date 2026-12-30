@@ -1388,6 +1388,22 @@ fn unserved() -> aomi_sandbox::Error {
     aomi_sandbox::Error::new(aomi_sandbox::ErrorCode::ChainReadFailed, "unused")
 }
 
+/// `check` stores the output schema a component reports apart from its
+/// arguments, and `test` holds each case's output against it.
+#[test]
+fn check_lists_the_output_schema_of_a_tool() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sdk/examples/keyed-header");
+    let wasm = Path::new(FIXTURES).join("keyed_header.wasm");
+    let (checked, ok) = core(&["check", path(&folder), "--wasm", path(&wasm)]);
+    assert!(ok, "{checked}");
+    let tool = &checked["release"]["tools"][0];
+    let output = &tool["output_schema"];
+    assert_eq!(output["required"], json!(["prices", "record"]));
+    assert_eq!(output["properties"]["prices"]["type"], "object");
+    assert!(tool["schema"]["properties"]["ids"].is_object());
+    assert!(!tool["schema"].to_string().contains("x-aomi-output"));
+}
+
 /// A package an author builds with aomi-sdk 8 (`tests/fixtures/sdk8`) packs
 /// and checks with this binary, then loads and runs in this checkout's
 /// sandbox as the runtime loads a live release.
@@ -1414,6 +1430,9 @@ async fn public_build_loads_on_this_host() {
     let (checked, ok) = core(&["check", path(&out)]);
     assert!(ok, "{checked}");
     assert_eq!(checked["release"]["tools"][0]["name"], "price", "{checked}");
+    // Built before output schemas: it reports none, and its row has no key.
+    let tool = &checked["release"]["tools"][0];
+    assert!(tool["schema"].is_object() && tool.get("output_schema").is_none());
     // Built with this SDK: its mark is in the provenance.
     assert_eq!(checked["release"]["version"], "1.0.0", "{checked}");
     assert_eq!(

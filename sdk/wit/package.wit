@@ -73,8 +73,10 @@ interface types {
     /// Short name, `[a-z0-9_]`. The host exposes `<package>_<name>`, at most 64 bytes.
     name: string,
     description: string,
-    /// JSON Schema of the arguments (schemars). The host adds `wallet_id`, and
-    /// `commit_id` when `continuation` is true, then normalizes for strict providers.
+    /// JSON Schema of the arguments (schemars). Its root key `x-aomi-output`, when
+    /// present, holds the JSON Schema of the output: the `data` value, or the summary
+    /// of a `prepared` or `sign` outcome. The host takes that key out, adds `wallet_id`,
+    /// and `commit_id` when `continuation` is true, then normalizes for strict providers.
     schema: json,
     audience: tool-audience,
     continuation: bool,

@@ -1,6 +1,7 @@
 //! The `Tool` trait and the glue `package!` uses to describe and call tools.
 
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
 
 use crate::bindings::aomi::package::types::{Outcome as WitOutcome, ToolDef};
@@ -27,16 +28,42 @@ pub trait Tool {
     /// The arguments; their JSON Schema is what `describe` reports.
     type Args: DeserializeOwned + JsonSchema;
 
+    /// The JSON Schema of what [`Tool::run`] returns: the value of an
+    /// [`Outcome::data`], or the summary of an [`Outcome::stage`] or
+    /// [`Outcome::sign`] (not the transactions or the request). For a type the
+    /// tool serializes, that is [`output_schema::<T>()`](crate::output_schema).
+    /// Name the fields at the root: a release whose output is untyped as a
+    /// whole is refused. A field that passes an upstream reply through may be a
+    /// `serde_json::Value`.
+    fn output_schema() -> serde_json::Value;
+
     async fn run(args: Self::Args, ctx: &Ctx) -> Result<Outcome>;
 }
+
+/// The JSON Schema (draft 2020-12) of `T` as serde serializes it, for
+/// [`Tool::output_schema`].
+pub fn output_schema<T: JsonSchema + ?Sized>() -> serde_json::Value {
+    SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>()
+        .to_value()
+}
+
+/// The reserved key of a `describe()` schema that holds the output schema. The
+/// host takes it out (`aomi_spec::split_tool_schema`) before it reads the
+/// arguments' schema.
+const OUTPUT_SCHEMA_KEY: &str = "x-aomi-output";
 
 impl ToolDef {
     /// The definition `describe` reports for `T`.
     pub fn of<T: Tool>() -> Self {
+        let mut schema = schemars::schema_for!(T::Args);
+        schema.insert(OUTPUT_SCHEMA_KEY.into(), T::output_schema());
         Self {
             name: T::NAME.into(),
             description: T::DESCRIPTION.into(),
-            schema: schemars::schema_for!(T::Args).as_value().to_string(),
+            schema: schema.as_value().to_string(),
             audience: T::AUDIENCE,
             continuation: T::CONTINUATION,
             writes: T::WRITES,

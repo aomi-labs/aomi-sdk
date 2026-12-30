@@ -50,6 +50,16 @@ host's (`WORLD`, 2); otherwise `contract_mismatch`. The host adds `wallet_id` to
 schema, and a required `commit_id` (plus an optional `source_tx_id`) to tools that set
 `continuation`, then normalizes the schema for strict model providers.
 
+A tool's output schema travels in the same `schema` string, under the reserved root key
+`x-aomi-output`: the JSON Schema (draft 2020-12) of the value a `data` outcome returns, or of
+the `summary` of a `prepared` or `sign` outcome. It never covers the transactions, the request or
+what the host adds around the value. The host takes the key out before it reads, extends or
+validates the argument schema, and stores the output schema beside it (`output_schema` on the
+release row), so a model provider never sees it. `$ref`s inside start at the output schema's own
+root. At publish the output schema must be valid, refer only to itself and state a structure at
+its root (`tools_invalid` otherwise); a field inside may be untyped. The key is optional in the
+contract: a component built before it has no output schema and loads as before.
+
 `call-tool(name, args, ctx) -> result<outcome, tool-error>`. `name` is the short name; the host
 exposes `<package>_<name>` (`-` becomes `_`), at most 64 bytes. `args` is the model's or the
 channel's JSON with the host's own fields (`wallet_id`, `commit_id`) removed.
@@ -423,20 +433,27 @@ is cancelled on timeout or turn cancel, and its in-flight HTTP is aborted.
 ## 10. The SDK surface
 
 ```rust
-use aomi_sdk::{chain, http, secrets, Ctx, Family, Image, Outcome, Result, SignRequest, StageTx, Tool};
+use std::collections::BTreeMap;
+use aomi_sdk::{chain, http, output_schema, secrets, Ctx, Family, Image, Outcome, Result, SignRequest, StageTx, Tool};
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct QuoteArgs { token: String }
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct Prices { coins: BTreeMap<String, Coin> }
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct Coin { symbol: String, price: f64 }
 
 pub struct Quote;                                    // exposed as `price_quote`
 impl Tool for Quote {
     const NAME: &'static str = "quote";
     const DESCRIPTION: &'static str = "The USD price of a token.";
     type Args = QuoteArgs;                           // AUDIENCE / CONTINUATION default to Model / false
+    fn output_schema() -> serde_json::Value { output_schema::<Prices>() }
     async fn run(args: QuoteArgs, ctx: &Ctx) -> Result<Outcome> {
-        let reply: serde_json::Value = http::get(&format!("https://coins.llama.fi/prices/current/{}", args.token))
+        let prices: Prices = http::get(&format!("https://coins.llama.fi/prices/current/{}", args.token))
             .send().await?.json()?;
-        Ok(Outcome::data(reply))
+        Ok(Outcome::data(prices))
     }
 }
 // Outcome::data(..).image(Image::png(bytes)), Outcome::stage(summary).tx(StageTx::evm(..)).then(..),

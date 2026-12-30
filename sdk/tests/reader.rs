@@ -26,6 +26,9 @@ impl Tool for Ping {
     const WRITES: Option<bool> = Some(false);
     const ICON: Option<&'static str> = Some("icon.svg");
     type Args = serde_json::Value;
+    fn output_schema() -> serde_json::Value {
+        aomi_sdk::output_schema::<String>()
+    }
     async fn run(_: Self::Args, _: &Ctx) -> Result<Outcome> {
         Ok(Outcome::data(serde_json::json!("pong")))
     }

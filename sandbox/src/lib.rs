@@ -4,7 +4,7 @@
 //! secret values, chain reads and simulations through [`HostServices`].
 //!
 //! Without the default `runtime` feature the crate holds only the `aomi.toml`
-//! config types, the limits and the error codes.
+//! config types, the limits, the error codes and [`split_tool_schema`].
 
 mod capabilities;
 mod config;
@@ -19,6 +19,7 @@ mod http;
 mod limits;
 #[cfg(feature = "runtime")]
 mod sandbox;
+mod tool_schema;
 pub mod trace;
 pub mod yaml;
 
@@ -30,6 +31,7 @@ pub use config::{
 };
 pub use error::{Error, ErrorCode};
 pub use grant::{AsOf, FieldRule, GrantField, GrantMethod, HttpGrant};
+pub use tool_schema::{OUTPUT_SCHEMA_KEY, output_schema_error, split_tool_schema};
 
 /// The `aomi:package` major this host runs: `contract` in the manifest a
 /// component's `describe()` returns.

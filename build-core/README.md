@@ -34,7 +34,8 @@ does, then runs each `fixtures/<case>.json` (the format in `aomi_sdk::fixture`; 
 including when the package has zero cases. During each case, HTTP goes to a local mock
 answering from the case's exchanges (the sandbox's `test-resolve`, enabled in this binary only);
 chain reads and simulations are answered from its recorded replies; the verdict is
-`aomi_sdk::fixture::verdict`, as in `aomi_sdk::testing`. The transactions a `prepared` outcome
+`aomi_sdk::fixture::verdict`, as in `aomi_sdk::testing`, and what the tool returned must match its
+output schema (`aomi_sdk::fixture::check_output`). `check` prints each tool's `output_schema`. The transactions a `prepared` outcome
 stages are checked against the package's own `[contracts]` rows. For Solana instructions,
 set the fixture's `svm_cluster` to the wallet's active cluster. Omitting it gives the leg a
 `host` result. The report:
