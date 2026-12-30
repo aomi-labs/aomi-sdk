@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@2.4.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@2.5.0`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].
@@ -40,16 +40,20 @@ pub const WORLD: u32 = 2;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["2.4.0"];
+pub const SERVED: &[&str] = &["2.5.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;
 pub use limits::Limits;
 #[cfg(feature = "runtime")]
-pub use sandbox::{CallOutput, PackageModule, ReadError, ReadOutput, Sandbox, VenueFacts};
+pub use sandbox::{
+    CallOutput, PackageModule, PositionFact, ReadError, ReadOutput, Sandbox, VenueFacts,
+};
 
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::chain::{ReadReply, View};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::facts::{Depth, Fact};
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::managed_wallet::{Binding, BindingStatus, Purpose};
 #[cfg(feature = "runtime")]
@@ -92,6 +96,11 @@ pub mod bindings {
 #[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 pub trait HostServices: Send + Sync {
+    /// How much a position read should answer.
+    fn depth(&self) -> Depth {
+        Depth::Position
+    }
+
     /// Only the host's isolated service invocation implements this import.
     async fn service_request(&self, _command: &str) -> Result<String, Error> {
         Err(Error::new(ErrorCode::SignNotDeclared, "no service context"))

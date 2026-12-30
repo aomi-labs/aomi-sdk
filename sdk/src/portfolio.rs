@@ -35,6 +35,7 @@ use crate::bindings::aomi::package::types::{ReadContext, ReaderDef};
 use crate::export::{Export, IsReader};
 use crate::{Result, err};
 
+pub use crate::bindings::aomi::package::facts::{Amount, Backing, Depth, Fact, Rate};
 pub use crate::bindings::aomi::package::quotes::RangeState;
 /// What a venue says in its own terms, reported beside the positions a read
 /// returns: `Holding::report` and `Account::report`. A perp position takes
@@ -141,6 +142,15 @@ impl ReadCtx {
         }
     }
 
+    /// How much the host wants from this read. A native build is asked for
+    /// positions.
+    pub fn depth(&self) -> Depth {
+        #[cfg(target_arch = "wasm32")]
+        return crate::bindings::aomi::package::facts::wanted();
+        #[cfg(not(target_arch = "wasm32"))]
+        Depth::Position
+    }
+
     /// EVM reads at this context's block (latest when unpinned).
     pub fn evm(&self) -> Result<crate::chain::Evm> {
         let view = match self.block {
@@ -149,6 +159,24 @@ impl ReadCtx {
         };
         Ok(crate::chain::evm(self.chain_id()?).at(view))
     }
+}
+
+/// States `fact` about the position with this contract and id, returned by
+/// this read or, past [`Depth::Position`], asked about. On native builds
+/// nothing checks or keeps it.
+pub fn state(contract: impl AssetId, id: Option<&str>, fact: Fact) -> Result<()> {
+    let contract = contract.id();
+    #[cfg(target_arch = "wasm32")]
+    let accepted = crate::bindings::aomi::package::facts::set(&contract, id, &fact);
+    #[cfg(not(target_arch = "wasm32"))]
+    let accepted = {
+        let _ = (contract, id, fact);
+        true
+    };
+    if accepted {
+        return Ok(());
+    }
+    Err(err("invalid_fact", "position fact refused"))
 }
 
 /// One of the four item shapes a reader takes ([`Item`] in the WIT).
@@ -363,6 +391,12 @@ macro_rules! kinds {
             pub fn leg(mut self, role: LegRole, asset: impl AssetId, amount: impl ToString) -> Self {
                 self.0.legs.push(Leg { role, asset: asset.id(), amount: amount.to_string() });
                 self
+            }
+
+            /// Something more about it ([`state`]). Name its id first.
+            pub fn fact(self, fact: Fact) -> Result<Self> {
+                state(self.0.contract.as_str(), self.0.id.as_deref(), fact)?;
+                Ok(self)
             }
 
             pub fn is_empty(&self) -> bool {
