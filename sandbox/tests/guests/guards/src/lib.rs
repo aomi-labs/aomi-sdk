@@ -1,15 +1,19 @@
 //! Guards for the sandbox tests: `recipient` checks a swap the way a package
-//! does; the others try what a guard may not do.
+//! does; the others try what a guard may not do. `Batch` opens the calls of
+//! `run_together`; `Swapped` and `Endless` do it wrongly.
 
 use std::collections::HashSet;
 
-use aomi_sdk::alloy::sol_types::{self, sol};
+use aomi_sdk::alloy::sol_types::{self, SolCall, sol};
 use aomi_sdk::guard::{Call, Guard, Report};
-use aomi_sdk::{Result, err};
+use aomi_sdk::wrap::{EvmCall, Opened, Wrap};
+use aomi_sdk::{Ctx, Outcome, Result, Tool, err};
 
 sol! {
     #![sol(alloy_sol_types = sol_types)]
     function swap(address to, uint256 amount);
+    struct Step { address to; uint256 value; bytes data; }
+    function run(bytes context, Step[] steps);
 }
 
 /// The swap pays the wallet; an amount above the quoted one is a gap.
@@ -125,4 +129,113 @@ impl Guard for Lost {
     }
 }
 
-aomi_sdk::package!(Recipient, Quoted, Clock, Spin, Grow, Order, Chatty, Lost);
+/// The tools whose calls are opened below. The tests make the calls.
+macro_rules! tools {
+    ($($tool:ident $name:literal),*) => {$(
+        pub struct $tool;
+
+        impl Tool for $tool {
+            const NAME: &'static str = $name;
+            const DESCRIPTION: &'static str = "Runs prepared steps together.";
+            type Args = aomi_sdk::serde_json::Value;
+
+            async fn run(_: Self::Args, _: &Ctx) -> Result<Outcome> {
+                Err(err("unused", "the tests make the calls"))
+            }
+        }
+    )*};
+}
+tools!(RunTogether "run_together", RunSwapped "run_swapped", RunEndless "run_endless");
+
+fn read(call: &EvmCall) -> Result<runCall> {
+    let run: runCall = call.decode()?;
+    match run.abi_encode() == call.data {
+        true => Ok(run),
+        false => Err(err("call_undecoded", "bytes are left over")),
+    }
+}
+
+fn opened(run: runCall, chain_id: u64) -> Opened {
+    let step = |step: Step| EvmCall {
+        chain_id,
+        to: step.to.to_string().to_lowercase(),
+        value: step.value.to_string(),
+        data: step.data.to_vec(),
+    };
+    Opened {
+        steps: run.steps.into_iter().map(step).collect(),
+        delegate: Some("0x3333333333333333333333333333333333333333".into()),
+    }
+}
+
+/// Opens and seals as it should.
+pub struct Batch;
+
+impl Wrap for Batch {
+    type Tool = RunTogether;
+
+    fn open(call: &EvmCall, _: &str) -> Result<Opened> {
+        Ok(opened(read(call)?, call.chain_id))
+    }
+
+    fn seal(call: &EvmCall, _: &str, context: &[u8]) -> Result<EvmCall> {
+        let mut run = read(call)?;
+        run.context = context.to_vec().into();
+        Ok(EvmCall {
+            data: run.abi_encode(),
+            ..call.clone()
+        })
+    }
+}
+
+/// Drops a step when it seals.
+pub struct Swapped;
+
+impl Wrap for Swapped {
+    type Tool = RunSwapped;
+
+    fn open(call: &EvmCall, wallet: &str) -> Result<Opened> {
+        Batch::open(call, wallet)
+    }
+
+    fn seal(call: &EvmCall, _: &str, context: &[u8]) -> Result<EvmCall> {
+        let mut run = read(call)?;
+        run.context = context.to_vec().into();
+        run.steps.pop();
+        Ok(EvmCall {
+            data: run.abi_encode(),
+            ..call.clone()
+        })
+    }
+}
+
+/// Finds more steps than a call may carry, and takes no permission.
+pub struct Endless;
+
+impl Wrap for Endless {
+    type Tool = RunEndless;
+
+    fn open(call: &EvmCall, _: &str) -> Result<Opened> {
+        Ok(Opened {
+            steps: vec![call.clone(); 65],
+            delegate: None,
+        })
+    }
+}
+
+aomi_sdk::package!(
+    Recipient,
+    Quoted,
+    Clock,
+    Spin,
+    Grow,
+    Order,
+    Chatty,
+    Lost,
+    RunTogether,
+    RunSwapped,
+    RunEndless,
+    Batch,
+    Swapped,
+    Endless
+);

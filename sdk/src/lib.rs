@@ -1,7 +1,7 @@
 //! # aomi-sdk
 //!
 //! The guest SDK for Aomi packages. A package is a WebAssembly component for
-//! the `aomi:package@2.6.0` world (contract version 2), built for
+//! the `aomi:package@2.7.0` world (contract version 2), built for
 //! `wasm32-wasip2`. The backend loads it into a sandbox and calls its tools.
 //!
 //! ```rust,ignore
@@ -66,8 +66,9 @@ pub mod svm;
 pub mod testing;
 mod tool;
 pub mod trace;
+pub mod wrap;
 
-/// The WIT bindings of `wit/` (aomi:package 2.6.0).
+/// The WIT bindings of `wit/` (aomi:package 2.7.0).
 #[doc(hidden)]
 pub mod bindings {
     wit_bindgen::generate!({
@@ -192,10 +193,10 @@ pub mod __private {
 }
 
 /// Exports the package: one flat list of its tools ([`Tool`]), position
-/// readers ([`portfolio::Portfolio`]) and guards ([`guard::Guard`]), told
-/// apart by the trait each implements. `describe` reports the tools and
-/// readers, the guard interface its own names; every call dispatches by
-/// short name. It also brings in the contract types of
+/// readers ([`portfolio::Portfolio`]), guards ([`guard::Guard`]) and wraps
+/// ([`wrap::Wrap`]), told apart by the trait each implements. `describe`
+/// reports the tools and readers, the guard and wrap interfaces their own
+/// names; every call dispatches by short name. It also brings in the contract types of
 /// `generated/descriptor.json` when the crate has one (what `contracts!()`
 /// does). Use it once per package crate. With an empty list (a text-only
 /// package) `describe` lists nothing and every call is unknown.
@@ -323,6 +324,51 @@ macro_rules! package {
                     }
                 )*
                 Err($crate::err("unknown_guard", format!("no guard named `{guard}`")))
+            }
+        }
+
+        impl $crate::bindings::exports::aomi::package::wrap::Guest for AomiPackage {
+            fn tools() -> Vec<String> {
+                let mut tools = ::std::vec::Vec::new();
+                $(
+                    tools.extend(
+                        <$item as $crate::__private::Export<_>>::wraps().map(String::from),
+                    );
+                )*
+                tools
+            }
+
+            fn open(
+                tool: String,
+                call: $crate::wrap::EvmCall,
+                wallet: String,
+            ) -> $crate::Result<$crate::wrap::Opened> {
+                let _ = (&call, &wallet);
+                $(
+                    if let Some(r) =
+                        <$item as $crate::__private::Export<_>>::open(&tool, &call, &wallet)
+                    {
+                        return r;
+                    }
+                )*
+                Err($crate::err("unknown_wrap", format!("`{tool}` carries no other calls")))
+            }
+
+            fn seal(
+                tool: String,
+                call: $crate::wrap::EvmCall,
+                wallet: String,
+                context: Vec<u8>,
+            ) -> $crate::Result<$crate::wrap::EvmCall> {
+                let _ = (&call, &wallet, &context);
+                $(
+                    if let Some(r) =
+                        <$item as $crate::__private::Export<_>>::seal(&tool, &call, &wallet, &context)
+                    {
+                        return r;
+                    }
+                )*
+                Err($crate::err("unknown_wrap", format!("`{tool}` carries no other calls")))
             }
         }
 

@@ -1,7 +1,7 @@
 // aomi:package — the frozen contract between a sandboxed package and the Aomi backend.
 // Contract version 2. Design: CONTRACT.md in this folder. Every host check named below
 // fails the call with one named error line (CONTRACT.md §9) unless it says otherwise.
-package aomi:%package@2.6.0;
+package aomi:%package@2.7.0;
 
 interface types {
   /// A JSON document as UTF-8 text. The host parses it and refuses invalid JSON.
@@ -783,6 +783,36 @@ interface guard {
   check: func(guard: string, call: call) -> result<report, tool-error>;
 }
 
+/// Calls that carry other calls: a tool puts steps that other packages
+/// prepared into one call. `open` gives them back, so each is checked by its
+/// own package's rules. Pure functions, run like a guard: no HTTP, no chain
+/// reads, no clock. The same input always gives the same answer, and a call
+/// that cannot be read completely is an error, never a partial list.
+interface wrap {
+  use types.{tool-error};
+  use guard.{evm-call};
+
+  record opened {
+    /// Every call the wallet itself makes inside, in order.
+    steps: list<evm-call>,
+    /// Who brings these steps to the wallet, when that needs the wallet's
+    /// signed permission. None when the wallet's own transaction is enough.
+    delegate: option<string>,
+  }
+
+  /// The tools whose EVM calls the package opens, by short name. The host
+  /// fills their `steps` and `route` arguments (CONTRACT.md §2c).
+  tools: func() -> list<string>;
+
+  /// What `wallet` does in `call`, which `tool` prepared for it.
+  open: func(tool: string, call: evm-call, wallet: string) -> result<opened, tool-error>;
+
+  /// The same call with `context`, the host's finished permission for the
+  /// opened steps, in its place. Nothing else changes, and a call that
+  /// already has one takes another. An error when `delegate` is none.
+  seal: func(tool: string, call: evm-call, wallet: string, context: list<u8>) -> result<evm-call, tool-error>;
+}
+
 world %package {
   // HTTP. Host checks: HTTPS, host listed in [network], public IP, pacing; injects
   // declared secret slots; refuses redirects; records every reply (CONTRACT.md §6).
@@ -833,8 +863,10 @@ world %package {
 }
 
 /// The package as the SDK builds it. The host links `%package`; it asks for
-/// `guard` only when `aomi.yaml` names one, so a component without it loads.
+/// `guard` only when `aomi.yaml` names one and for `wrap` only where the
+/// component has it, so a component without them loads.
 world guarded-package {
   include %package;
   export guard;
+  export wrap;
 }

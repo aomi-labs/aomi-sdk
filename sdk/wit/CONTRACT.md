@@ -4,14 +4,14 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.6.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.6.0`, including 2.0 to 2.5 imports (§15).
+Current version: **`aomi:package@2.7.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.7.0`, including 2.0 to 2.6 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.6.0`. Exports: `describe()` (at publish and load only),
+1. One world, `aomi:package@2.7.0`. Exports: `describe()` (at publish and load only),
    `call-tool(name, args, ctx)`, the `reader` interface for position readers (§2a) and,
-   in `guarded-package`, the `guard` interface (§2b).
+   in `guarded-package`, the `guard` (§2b) and `wrap` (§2c) interfaces.
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
    bag, no secret values.
@@ -152,8 +152,8 @@ is read alone. Measured on the spike's fixtures: every wallet read in at most 3 
 ### 2b. Guards
 
 A guard is the package's own check of a call to its contracts, for what the rules in
-`aomi.yaml` cannot say. The world `guarded-package` is `package` plus the exported interface
-`guard`; `package!` always builds it. A component built before 2.6 has no guards and still
+`aomi.yaml` cannot say. The world `guarded-package` is `package` plus the exported interfaces
+`guard` and `wrap` (§2c); `package!` always builds it. A component built before 2.6 has no guards and still
 loads. `calls.<label>.guard` names the guard of a contract, and packing and publishing refuse a
 name the component does not export.
 
@@ -181,6 +181,40 @@ seed is fixed. It has 64 MiB of memory and about a tenth of a second of work (co
 instructions, so the same everywhere); a report has at most 64 findings, 64 gaps and 64 known
 positions, 300 characters a line and 80 for `says`. The host runs it when the transaction is
 prepared, so an agent can fix its mistake, and again right before signing.
+
+### 2c. Calls that carry other calls
+
+A tool can put steps that other packages prepared into one EVM call. Its package exports `wrap`, so
+the host can open that call and check each step with the rules of the package it belongs to. In the
+SDK: `aomi_sdk::wrap::Wrap`, listed in `package!`. A component built before 2.7 has no `wrap` and
+still loads.
+
+`wrap.tools() -> list<string>`: the tools whose calls the package opens. Nothing else marks them.
+For these tools the host fills two arguments, whatever the caller wrote there:
+
+- `steps`: the caller names prepared steps in order (`["call:1", "call:2"]`). The host replaces each
+  EVM name with the prepared call, `{ chain_id, to, value, data }` (`value` a decimal string, `data`
+  hex). Names of Solana instructions (`ix:1`) stay: the tool puts them in its own instruction list,
+  the host resolves them there and reads the list as it is, so Solana needs no `wrap`.
+- `route`: how this wallet can make such a call. The host decides it; the tool leaves it out of its
+  schema. `{ "general": { "manager": address } }`: the wallet is a contract, and `manager` carries
+  out its signed permissions. `{ "app": name }`: the helper of that app acts for the wallet.
+  `{ "solana": { "borrower": address } }`: the key that signs first. `{ "none": reason }`: not
+  possible; the tool returns the reason and stages nothing.
+
+`wrap.open(tool, call, wallet) -> result<opened, tool-error>`. `steps` are the calls `wallet` itself
+makes inside, all of them and in order. `delegate` is who brings them, when that needs the wallet's
+signed permission. The host makes that permission from the opened steps; the package never says what
+is signed.
+
+`wrap.seal(tool, call, wallet, context) -> result<evm-call, tool-error>` puts the finished permission
+in its place and redoes what depends on it. The tool stages its call with an empty permission, and
+such a call must fail on chain. A sealed call takes another permission in place of the first. The
+host refuses a sealed call that goes elsewhere, sends another value or opens to anything else.
+
+Both are pure functions with a guard's limits (§2b), and a call carries at most 64 steps. A call that
+cannot be read completely is an error, bytes left over included, never a partial list. A call its
+host did not open counts as unchecked.
 
 ## 3. Outcomes
 
@@ -529,6 +563,17 @@ aomi_sdk::package!(Quote, Vaults, Router);
 
 `GuardExt::report(&call)` runs one in a package's own tests.
 
+```rust
+use aomi_sdk::wrap::{EvmCall, Opened, Wrap};
+pub struct Batch;
+impl Wrap for Batch {
+    type Tool = RunTogether;                         // its `steps` and `route` come from the host
+    fn open(call: &EvmCall, wallet: &str) -> Result<Opened> { /* .. */ }
+    fn seal(call: &EvmCall, wallet: &str, context: &[u8]) -> Result<EvmCall> { /* .. */ }
+}
+aomi_sdk::package!(RunTogether, Batch);
+```
+
 ## 11. Port check
 
 Dropped: it described porting the apps that preceded packages.
@@ -552,7 +597,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.6.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.7.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -581,6 +626,8 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.7.0** (31 Dec 2026) adds the exported `wrap` interface: calls that carry other calls (§2c).
+  Existing 2.0 to 2.6 imports and the 2.6 `guard` export remain served unchanged.
 - **2.6.0** (31 Dec 2026) adds the exported `guard` interface and the world `guarded-package` (§2b).
   Existing 2.0 to 2.5 imports remain served unchanged.
 - **2.5.0** (30 Dec 2026) adds the optional `facts` import (§2a). Existing 2.0 to 2.4 imports

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Contract `aomi:package@2.7.0` adds the exported `wrap` interface for calls that carry other calls:
+  a tool puts steps other packages prepared into one EVM call, and the host opens it to check each
+  step. Implement `aomi_sdk::wrap::Wrap` and list it in `package!` (CONTRACT.md §2c).
+  `aomi_sandbox::guard::GuardModule` has `wraps`, `open` and `seal`. Existing components work
+  unchanged.
+
 - Contract `aomi:package@2.6.0` adds the exported `guard` interface: a package checks calls to its
   own contracts in Rust. Implement `aomi_sdk::guard::Guard`, list it in `package!` and name it with
   `calls.<label>.guard` (CONTRACT.md §2b); existing components work unchanged. `aomi build check`

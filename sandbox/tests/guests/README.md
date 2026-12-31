@@ -51,7 +51,8 @@ cargo build -p sandbox-wallet-guest --target wasm32-wasip2 --release
 ```
 
 `guards/` (package `sandbox-guards-guest`) holds guards: one that checks a swap, and ones that try
-what a guard may not do.
+what a guard may not do. It also opens and seals calls that carry other calls, rightly and wrongly.
+`../fixtures/guards-2.6.wasm` is its contract 2.6 build and proves that one still runs; keep it.
 
 ```sh
 cargo build -p sandbox-guards-guest --target wasm32-wasip2 --release

@@ -1,10 +1,10 @@
 //! What `package!` lists: each entry is a [`Tool`], a position reader
-//! ([`crate::portfolio::Portfolio`]) or a guard ([`crate::guard::Guard`]),
-//! told apart by the trait it implements.
+//! ([`crate::portfolio::Portfolio`]), a guard ([`crate::guard::Guard`]) or a
+//! wrap ([`crate::wrap::Wrap`]), told apart by the trait it implements.
 //!
 //! [`Export`] is implemented for every `Tool` with the marker [`IsTool`], for
-//! every `Portfolio` with [`IsReader`] and for every `Guard` with
-//! [`IsGuard`]. `package!` names an entry as `<T as Export<_>>`, so the
+//! every `Portfolio` with [`IsReader`], for every `Guard` with [`IsGuard`]
+//! and for every `Wrap` with [`IsWrap`]. `package!` names an entry as `<T as Export<_>>`, so the
 //! compiler picks the one impl whose bound `T` meets. A type that is two of
 //! them is ambiguous and does not compile; a type that is none does not
 //! compile either:
@@ -41,8 +41,9 @@
 use crate::bindings::aomi::package::types::{
     Item, Outcome as WitOutcome, Position, ReaderDef, ToolDef,
 };
-use crate::guard::{Call, Report};
+use crate::guard::{Call, EvmCall, Report};
 use crate::portfolio::ReadCtx;
+use crate::wrap::Opened;
 use crate::{Ctx, Result, Tool};
 
 /// A service handler is deliberately absent from the model's tool list.
@@ -72,6 +73,8 @@ pub struct IsTool;
 pub struct IsReader;
 /// Marker for [`Export`] on a guard.
 pub struct IsGuard;
+/// Marker for [`Export`] on a wrap.
+pub struct IsWrap;
 
 /// One entry of `package!`. Every entry point answers `None` when the call is
 /// not for this entry (another kind, or another name).
@@ -89,6 +92,24 @@ pub trait Export<Marker> {
     }
 
     fn check(_guard: &str, _call: &Call) -> Option<Result<Report>> {
+        None
+    }
+
+    /// The tool whose calls it opens.
+    fn wraps() -> Option<&'static str> {
+        None
+    }
+
+    fn open(_tool: &str, _call: &EvmCall, _wallet: &str) -> Option<Result<Opened>> {
+        None
+    }
+
+    fn seal(
+        _tool: &str,
+        _call: &EvmCall,
+        _wallet: &str,
+        _context: &[u8],
+    ) -> Option<Result<EvmCall>> {
         None
     }
 
