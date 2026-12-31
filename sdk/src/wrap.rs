@@ -38,7 +38,7 @@ pub trait Wrap {
 
     /// Every call `wallet` itself makes inside `call`, in order, and who
     /// brings them. An error for a call that cannot be read completely, bytes
-    /// left over included.
+    /// left over included, and for one with no calls inside.
     fn open(call: &EvmCall, wallet: &str) -> Result<Opened>;
 
     /// `call` with the host's finished permission in its place, and nothing

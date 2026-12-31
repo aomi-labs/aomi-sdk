@@ -787,13 +787,14 @@ interface guard {
 /// prepared into one call. `open` gives them back, so each is checked by its
 /// own package's rules. Pure functions, run like a guard: no HTTP, no chain
 /// reads, no clock. The same input always gives the same answer, and a call
-/// that cannot be read completely is an error, never a partial list.
+/// that cannot be read completely is an error, never a partial or an empty
+/// list.
 interface wrap {
   use types.{tool-error};
   use guard.{evm-call};
 
   record opened {
-    /// Every call the wallet itself makes inside, in order.
+    /// Every call the wallet itself makes inside, in order. At least one.
     steps: list<evm-call>,
     /// Who brings these steps to the wallet, when that needs the wallet's
     /// signed permission. None when the wallet's own transaction is enough.

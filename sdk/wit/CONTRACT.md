@@ -212,8 +212,9 @@ in its place and redoes what depends on it. The tool stages its call with an emp
 such a call must fail on chain. A sealed call takes another permission in place of the first. The
 host refuses a sealed call that goes elsewhere, sends another value or opens to anything else.
 
-Both are pure functions with a guard's limits (§2b), and a call carries at most 64 steps. A call that
-cannot be read completely is an error, bytes left over included, never a partial list. A call its
+Both are pure functions with a guard's limits (§2b), and a call carries 1 to 64 steps. A call that
+cannot be read completely is an error, bytes left over included, never a partial list. An empty list
+is an error too, and the host refuses it: it does not mean that nothing is inside. A call its
 host did not open counts as unchecked.
 
 ## 3. Outcomes

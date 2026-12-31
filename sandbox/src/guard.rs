@@ -165,6 +165,12 @@ impl GuardModule {
         let opened = self
             .wrap(|wraps, store| wraps.call_open(store, tool, call, wallet))?
             .map_err(|e| refused(&e.code, &e.message))?;
+        if opened.steps.is_empty() {
+            return Err(Error::new(
+                ErrorCode::PackageTrap,
+                "the package found no calls inside".to_owned(),
+            ));
+        }
         if opened.steps.len() > STEPS {
             let message = format!("the call carries more than {STEPS} calls");
             return Err(Error::new(ErrorCode::ResultTooLarge, message));

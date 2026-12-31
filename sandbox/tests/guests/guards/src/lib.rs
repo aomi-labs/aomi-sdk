@@ -1,6 +1,6 @@
 //! Guards for the sandbox tests: `recipient` checks a swap the way a package
 //! does; the others try what a guard may not do. `Batch` opens the calls of
-//! `run_together`; `Swapped` and `Endless` do it wrongly.
+//! `run_together`; `Swapped`, `Endless` and `Empty` do it wrongly.
 
 use std::collections::HashSet;
 
@@ -145,7 +145,7 @@ macro_rules! tools {
         }
     )*};
 }
-tools!(RunTogether "run_together", RunSwapped "run_swapped", RunEndless "run_endless");
+tools!(RunTogether "run_together", RunSwapped "run_swapped", RunEndless "run_endless", RunEmpty "run_empty");
 
 fn read(call: &EvmCall) -> Result<runCall> {
     let run: runCall = call.decode()?;
@@ -223,6 +223,20 @@ impl Wrap for Endless {
     }
 }
 
+/// Finds nothing inside.
+pub struct Empty;
+
+impl Wrap for Empty {
+    type Tool = RunEmpty;
+
+    fn open(_: &EvmCall, _: &str) -> Result<Opened> {
+        Ok(Opened {
+            steps: vec![],
+            delegate: None,
+        })
+    }
+}
+
 aomi_sdk::package!(
     Recipient,
     Quoted,
@@ -235,7 +249,9 @@ aomi_sdk::package!(
     RunTogether,
     RunSwapped,
     RunEndless,
+    RunEmpty,
     Batch,
     Swapped,
-    Endless
+    Endless,
+    Empty
 );

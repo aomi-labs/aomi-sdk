@@ -143,7 +143,7 @@ fn a_call_opens_to_its_steps_and_takes_a_permission() {
     let module = load(GUARDS).unwrap();
     assert_eq!(
         module.wraps(),
-        ["run_together", "run_swapped", "run_endless"]
+        ["run_together", "run_swapped", "run_endless", "run_empty"]
     );
     let call = batch(&[]);
     let opened = module.open("run_together", &call, WALLET).unwrap();
@@ -165,7 +165,7 @@ fn a_call_opens_to_its_steps_and_takes_a_permission() {
 }
 
 #[test]
-fn a_call_that_is_not_read_completely_does_not_open() {
+fn a_call_that_is_not_read_completely_or_opens_to_nothing_is_refused() {
     let module = load(GUARDS).unwrap();
     let mut longer = batch(&[]);
     longer.data.push(0);
@@ -175,6 +175,7 @@ fn a_call_that_is_not_read_completely_does_not_open() {
         ("run_together", &longer, ErrorCode::PackageTrap),
         ("run_together", &shorter, ErrorCode::PackageTrap),
         ("run_endless", &batch(&[]), ErrorCode::ResultTooLarge),
+        ("run_empty", &batch(&[]), ErrorCode::PackageTrap),
         ("another_tool", &batch(&[]), ErrorCode::PackageTrap),
     ] {
         let error = module.open(tool, call, WALLET).expect_err(tool);
