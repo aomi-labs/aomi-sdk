@@ -15,7 +15,9 @@ use wasmtime::{
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use crate::bindings::aomi::package::types::{Item, Outcome, Position, ReadContext, SignRequest};
+use crate::bindings::aomi::package::types::{
+    Item, Outcome, Position, PositionKind, ReadContext, SignRequest,
+};
 use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace, venue};
 use crate::bindings::{Package, PackagePre};
 use crate::grant::{Holder, HttpGrant};
@@ -79,6 +81,8 @@ pub struct CallState {
     pub(crate) log_lines: u32,
     pub(crate) quotes: Option<Quotes>,
     pub(crate) venue: Option<VenueFacts>,
+    pub(crate) perps: Option<Perps>,
+    pub(crate) facts: Option<Vec<PositionFact>>,
 }
 
 /// What a read reported in a venue's own terms, in the order it was reported.
@@ -98,38 +102,55 @@ impl VenueFacts {
     }
 }
 
+/// One thing a read said about the position with this contract and id. It may
+/// be about one the wallet does not hold, when the host asked for more than
+/// positions.
+#[derive(Clone, Debug)]
+pub struct PositionFact {
+    pub contract: String,
+    pub id: Option<String>,
+    pub fact: crate::Fact,
+}
+
 type Quotes = HashMap<(String, String), crate::Quote>;
-/// Only attach a quote to a unique result of the right kind in this call.
-fn matching_quotes(rows: &[Position], mut quotes: Quotes) -> Quotes {
-    if quotes.is_empty() {
-        return quotes;
-    }
+type Perps = HashMap<(String, String), crate::VenueHolding>;
+
+/// Only attach a fact to a unique result of the right kind in this call.
+fn matching<T>(
+    rows: &[Position],
+    mut facts: HashMap<(String, String), T>,
+    fits: impl Fn(PositionKind, &T) -> bool,
+) -> HashMap<(String, String), T> {
     let mut matched = std::collections::HashSet::new();
     for row in rows {
         let Some(id) = &row.id else { continue };
         let key = (row.contract.clone(), id.clone());
-        let Some(quote) = quotes.get(&key) else {
+        let Some(fact) = facts.get(&key) else {
             continue;
         };
-        if !matched.insert(key.clone())
-            || !matches!(
-                (row.kind, quote),
-                (crate::PositionKind::Concentrated, crate::Quote::Range(_))
-                    | (crate::PositionKind::Perp, crate::Quote::Perp(_))
-            )
-        {
-            quotes.remove(&key);
+        if !matched.insert(key.clone()) || !fits(row.kind, fact) {
+            facts.remove(&key);
         }
     }
-    quotes.retain(|key, _| matched.contains(key));
-    quotes
+    facts.retain(|key, _| matched.contains(key));
+    facts
+}
+
+fn matching_quotes(rows: &[Position], quotes: Quotes) -> Quotes {
+    matching(rows, quotes, |kind, quote| {
+        matches!(
+            (kind, quote),
+            (PositionKind::Concentrated, crate::Quote::Range(_))
+                | (PositionKind::Perp, crate::Quote::Perp(_))
+        )
+    })
 }
 
 #[test]
 fn quotes_belong_to_one_matching_position() {
     let mut row = Position {
         id: Some("7".into()),
-        kind: crate::PositionKind::Concentrated,
+        kind: PositionKind::Concentrated,
         contract: "pool".into(),
         legs: vec![],
         range: None,
@@ -150,13 +171,14 @@ fn quotes_belong_to_one_matching_position() {
     );
     assert!(matching_quotes(&[row.clone(), row.clone()], quotes()).is_empty());
     assert!(matching_quotes(&[], quotes()).is_empty());
-    row.kind = crate::PositionKind::Lending;
+    row.kind = PositionKind::Lending;
     assert!(matching_quotes(&[row], quotes()).is_empty());
 }
 
 /// The part of a call that outlives a host function: HTTP futures run on their
 /// own tasks and reach it through an `Arc`.
 pub(crate) struct Call {
+    pub entry: Entry,
     pub config: Arc<PackageConfig>,
     /// The pacer's key for this package (see [`PackageModule::new`]).
     pub pace_key: String,
@@ -177,6 +199,16 @@ pub(crate) struct Call {
     pub block: Option<u64>,
     /// A reader call of a package that lists what its readers may send.
     pub reader: Option<ReaderHttp>,
+}
+
+/// The export a call runs. Only a tool or the service can see a managed
+/// wallet, and only the service can send requests through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Describe,
+    Tool,
+    Reader,
+    Service,
 }
 
 /// What one reader call may send over HTTP.
@@ -201,6 +233,10 @@ pub struct ReadOutput<T> {
     pub quotes: Quotes,
     /// Only returned by `read`.
     pub venue: VenueFacts,
+    /// The market behind each perp position, keyed like `quotes`.
+    pub perps: Perps,
+    /// Only returned by `read`, in the order they were set.
+    pub facts: Vec<PositionFact>,
 }
 
 impl<T> ReadOutput<T> {
@@ -217,6 +253,8 @@ impl<T> ReadOutput<T> {
             unanswered: ledger.unanswered,
             quotes: Quotes::new(),
             venue: VenueFacts::default(),
+            perps: Perps::new(),
+            facts: Vec::new(),
         }
     }
 }
@@ -316,7 +354,12 @@ impl Sandbox {
         simulation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         crate::bindings::aomi::package::quotes::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         venue::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::facts::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         log::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
+        crate::bindings::aomi::package::managed_wallet::add_to_linker::<_, HasSelf<_>>(
+            &mut l,
+            |s| s,
+        )?;
         continuation::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         trace::add_to_linker::<_, HasSelf<_>>(&mut l, |s| s)?;
         Ok(l)
@@ -364,6 +407,12 @@ impl Sandbox {
         ctx: CallContext,
         services: Arc<dyn HostServices>,
     ) -> Result<CallOutput, Error> {
+        if tool == "@service" {
+            return Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "reserved entry point",
+            ));
+        }
         if ctx.public
             && let Some(slot) = module
                 .config
@@ -379,14 +428,51 @@ impl Sandbox {
                 ),
             ));
         }
-        let call = Arc::new(self.scope(
+        let call = self.scope(
+            Entry::Tool,
             &module.pace_key,
             &module.config,
             &module.digest,
             module.limits,
             ctx,
             services,
-        ));
+        );
+        self.invoke(module, call, tool, args).await
+    }
+
+    /// The caller verifies the exact release and limits the request import
+    /// to the current operation. No secrets or ordinary HTTP for signing.
+    /// Public portfolio reads have their own HTTP budget and no credentials.
+    pub async fn service(
+        &self,
+        module: &PackageModule,
+        args: &str,
+        ctx: CallContext,
+        services: Arc<dyn HostServices>,
+        portfolio: bool,
+    ) -> Result<CallOutput, Error> {
+        let config = module.config.for_service(portfolio)?;
+        let pace_key = format!("service:{}", module.pace_key);
+        let call = self.scope(
+            Entry::Service,
+            &pace_key,
+            &Arc::new(config),
+            &module.digest,
+            module.limits,
+            ctx,
+            services,
+        );
+        self.invoke(module, call, "@service", args).await
+    }
+
+    async fn invoke(
+        &self,
+        module: &PackageModule,
+        call: Call,
+        tool: &str,
+        args: &str,
+    ) -> Result<CallOutput, Error> {
+        let call = Arc::new(call);
         let ctx = &call.ctx;
         let result = self
             .run(
@@ -419,8 +505,10 @@ impl Sandbox {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scope(
         &self,
+        entry: Entry,
         pace_key: &str,
         config: &Arc<PackageConfig>,
         digest: &str,
@@ -429,6 +517,7 @@ impl Sandbox {
         services: Arc<dyn HostServices>,
     ) -> Call {
         Call {
+            entry,
             config: config.clone(),
             pace_key: pace_key.to_owned(),
             digest: digest.to_owned(),
@@ -520,6 +609,8 @@ impl Sandbox {
                 async |package: &Package, store: &mut Store<CallState>| {
                     store.data_mut().quotes = Some(Quotes::new());
                     store.data_mut().venue = Some(VenueFacts::default());
+                    store.data_mut().perps = Some(Perps::new());
+                    store.data_mut().facts = Some(Vec::new());
                     let result = package
                         .aomi_package_reader()
                         .call_read(&mut *store, reader, items, wallet, &ctx)
@@ -527,22 +618,30 @@ impl Sandbox {
                     let state = store.data_mut();
                     let quotes = state.quotes.take().unwrap_or_default();
                     let venue = state.venue.take().unwrap_or_default();
-                    Ok(result.map(|rows| (rows, quotes, venue)))
+                    let perps = state.perps.take().unwrap_or_default();
+                    let facts = state.facts.take().unwrap_or_default();
+                    Ok(result.map(|rows| (rows, quotes, venue, perps, facts)))
                 },
             )
             .await;
         let mut quotes = Quotes::new();
         let mut venue = VenueFacts::default();
+        let mut perps = Perps::new();
+        let mut facts = Vec::new();
         let result = result.map(|r| {
-            r.map(|(rows, reported, facts)| {
+            r.map(|(rows, reported, accounts, held, said)| {
                 quotes = matching_quotes(&rows, reported);
-                venue = facts;
+                venue = accounts;
+                facts = said;
+                perps = matching(&rows, held, |kind, _| kind == PositionKind::Perp);
                 rows
             })
         });
         ReadOutput {
             quotes,
             venue,
+            perps,
+            facts,
             ..ReadOutput::finish(&call, result)
         }
     }
@@ -579,6 +678,7 @@ impl Sandbox {
             block,
             reader,
             ..self.scope(
+                Entry::Reader,
                 &module.pace_key,
                 &module.config,
                 &module.digest,
@@ -684,6 +784,7 @@ impl PackageModule {
             continuation: None,
         };
         let call = Arc::new(sandbox.scope(
+            Entry::Describe,
             &pace_key,
             &config,
             &digest,
@@ -761,6 +862,8 @@ impl CallState {
             log_lines: 0,
             quotes: None,
             venue: None,
+            perps: None,
+            facts: None,
         }
     }
 

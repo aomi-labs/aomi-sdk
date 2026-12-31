@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@2.3.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@2.6.0`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].
@@ -26,9 +26,9 @@ pub mod yaml;
 
 pub use capabilities::RequestedSignature;
 pub use config::{
-    Capabilities, Family, LimitsConfig, Network, Pace, PackageConfig, PackageInfo, Rate,
-    SecretEncoding, SecretOwner, SecretSlot, SignatureCapability, SignatureDomain, SignatureKind,
-    ToolConfig, permission_sections,
+    Capabilities, Family, InitialWalletMode, LimitsConfig, Network, Pace, PackageConfig,
+    PackageInfo, Rate, SecretEncoding, SecretOwner, SecretSlot, SignatureCapability,
+    SignatureDomain, SignatureKind, ToolConfig, WalletPolicy, permission_sections,
 };
 pub use error::{Error, ErrorCode};
 pub use grant::{AsOf, FieldRule, GrantField, GrantMethod, HttpGrant};
@@ -42,16 +42,22 @@ pub const WORLD: u32 = 2;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["2.3.0"];
+pub const SERVED: &[&str] = &["2.6.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;
 pub use limits::Limits;
 #[cfg(feature = "runtime")]
-pub use sandbox::{CallOutput, PackageModule, ReadError, ReadOutput, Sandbox, VenueFacts};
+pub use sandbox::{
+    CallOutput, PackageModule, PositionFact, ReadError, ReadOutput, Sandbox, VenueFacts,
+};
 
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::chain::{ReadReply, View};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::facts::{Depth, Fact};
+#[cfg(feature = "runtime")]
+pub use bindings::aomi::package::managed_wallet::{Binding, BindingStatus, Purpose};
 #[cfg(feature = "runtime")]
 pub use bindings::aomi::package::quotes::{PerpQuote, Quote, RangeState};
 #[cfg(feature = "runtime")]
@@ -92,6 +98,30 @@ pub mod bindings {
 #[cfg(feature = "runtime")]
 #[async_trait::async_trait]
 pub trait HostServices: Send + Sync {
+    /// How much a position read should answer.
+    fn depth(&self) -> Depth {
+        Depth::Position
+    }
+
+    /// Only the host's isolated service invocation implements this import.
+    async fn service_request(&self, _command: &str) -> Result<String, Error> {
+        Err(Error::new(ErrorCode::SignNotDeclared, "no service context"))
+    }
+
+    /// Resolve a public binding for this exact package call.
+    async fn managed_wallet(
+        &self,
+        _reason: Purpose,
+        _network: &str,
+        _account: Option<String>,
+        _options: String,
+    ) -> Result<Option<Binding>, Error> {
+        Err(Error::new(
+            ErrorCode::SignNotDeclared,
+            "managed wallet unavailable",
+        ))
+    }
+
     /// The slot's value, or `None` when it has none. Asked lazily, at most once
     /// per slot per call.
     async fn secret(

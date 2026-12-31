@@ -149,32 +149,34 @@ impl Decimals {
     }
 }
 
-/// How the host finds contracts a package has no fixed address for
-/// (`aomi.yaml` `claim`): exactly one rule. `confirm` goes with `parent`.
+/// How Aomi finds contracts that have no fixed address: exactly one of
+/// `address`, `parent`, `nft`, `account` and `api`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
-    /// A standard applies only after the protocol-specific rules have declined.
+    /// With `address` or `parent`: use this rule only after every more specific
+    /// one has said no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fallback: bool,
-    /// These exact contracts: a function `label.function` (no arguments,
-    /// returns `address[]`), or by chain the addresses.
+    /// These exact contracts: `label.function`, a function without arguments
+    /// that returns `address[]`, or a list of addresses by chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<AddressRule>,
-    /// Tokens the factory or registry with this label made.
+    /// The label of the factory or registry that made them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
-    /// With `parent`: its function that takes the address and returns
-    /// whether it is one of its own. Without it the reader's `confirm` decides.
+    /// With `parent`: its function that takes an address and returns whether it
+    /// made it. Without one, the package's reader decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
-    /// Each NFT the wallet owns in the manager with this label is a position.
+    /// The label of an NFT contract. Each NFT a person owns there is a
+    /// position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nft: Option<String>,
-    /// Solana accounts of an IDL type whose owner field is the wallet.
+    /// Solana accounts of one type that belong to the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<AccountRule>,
-    /// `rust`: the reader's `discover` asks an API for candidates.
+    /// `rust`: the package's reader asks an API which contracts there are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
 }
@@ -188,15 +190,16 @@ pub enum AddressRule {
     Listed(BTreeMap<String, Vec<String>>),
 }
 
+/// Solana accounts that belong to a person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AccountRule {
-    /// The label of the program.
+    /// The label of the program that owns the accounts.
     pub program: String,
-    /// The IDL account type.
+    /// The account's type in the program's IDL.
     #[serde(rename = "type")]
     pub kind: String,
-    /// The account field that holds the wallet.
+    /// The account's field that holds the person's wallet.
     pub owner: String,
 }
 
@@ -232,15 +235,17 @@ pub enum Approvals {
     Tokens(Tokens),
 }
 
-/// Token labels by standard. A token counts on the chains it has an address
-/// on.
+/// Token labels by standard. Each counts on the chains it has an address on.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Tokens {
+    /// Labels of ERC-20 tokens it may be approved for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub erc20: Vec<String>,
+    /// Labels of ERC-721 collections it may be approved for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub erc721: Vec<String>,
+    /// Labels of ERC-1155 collections it may be approved for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub erc1155: Vec<String>,
 }
@@ -271,15 +276,17 @@ impl Approvals {
 
 /// What a checked argument must be: `"$wallet"`, `"$<label>"` (that
 /// contract on the same chain), `"$package"` (any contract of this package
-/// on it), `"$nonzero"`, an exact value, a limit, or a list of these, any
-/// one of which will do.
+/// on it), `"$nonzero"`, an exact value, a range `min..=max` on an integer,
+/// `0x` hex with `$wallet` or `$any(n)` (any `n` bytes) in it on `bytes`, a
+/// limit, or a list of these, any one of which will do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Expect {
     Text(String),
     Integer(i64),
     Bool(bool),
-    /// Before `TokenOwner`, which serde would also read from a one-item list.
+    // Before `TokenOwner`, which serde would also read from a one-item list.
+    /// Any one of these.
     Any(Vec<Expect>),
     /// Solana: a token account whose owner is `$wallet` or `$<label>`.
     TokenOwner(TokenOwner),
@@ -292,6 +299,8 @@ pub enum Expect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Max {
+    /// The largest amount allowed, in base units. Quote a number above
+    /// 18446744073709551615.
     pub max: Amount,
 }
 
@@ -318,6 +327,7 @@ impl Amount {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Within {
+    /// How far ahead the deadline may be: a number and `s`, `m`, `h` or `d`.
     pub within: String,
 }
 
@@ -337,15 +347,18 @@ impl Within {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SameAs {
+    /// The other argument, by name or path, such as `order.token`.
     pub same_as: String,
 }
 
 /// Words a `$` reference uses, so no label may be one.
 pub(crate) const RESERVED: [&str; 3] = ["wallet", "nonzero", "package"];
 
+/// Who a Solana token account must belong to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TokenOwner {
+    /// `$wallet`, or `$<label>` for one of your programs.
     pub token_owner: String,
 }
 
@@ -930,7 +943,7 @@ impl Descriptor {
                     let blocks = checks.iter().any(|check| check.action.is_block());
                     if blocks && catalogue.shared_transfer(chain_id, address, selector) {
                         return Err(format!(
-                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse everyone's transfers of it; remove it",
+                            "calls.{label} {}: Aomi's catalogue has this token on {chain}, so a rule here would refuse everyone's transfers of it; remove it",
                             write.name
                         ));
                     }
@@ -939,7 +952,7 @@ impl Descriptor {
                         && catalogue.has_row(chain_id, address, selector)
                     {
                         return Err(format!(
-                            "[contracts.{label}] check {}: Aomi's catalogue has this token on {chain}, so a check here would refuse every other approval of it; remove it and declare the spender on its own entry: approval_spender = {{ erc20 = [\"{label}\"] }}",
+                            "calls.{label} {}: Aomi's catalogue has this token on {chain}, so a rule here would refuse every other approval of it; remove it and write spender: [{label}] under calls of the contract that spends it",
                             write.name
                         ));
                     }
@@ -2078,8 +2091,7 @@ impl Slot {
             Expect::Bool(b) => b.to_string(),
         };
         match (&self.kind, item) {
-            (_, Some(ty)) => ty
-                .coerce_str(&literal)
+            (_, Some(ty)) => ArgCheck::form(ty, &literal)
                 .map(drop)
                 .map_err(|e| format!("{literal:?} is not a {ty}: {e}")),
             (Kind::Account | Kind::Svm { pubkey: true }, _) => {

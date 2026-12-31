@@ -43,7 +43,7 @@ crates=()
 for dir in "${rust[@]}"; do crates+=(-p "$(basename "$dir")"); done
 cargo build --locked --release --target wasm32-wasip2 "${crates[@]}" -p hello-reader
 
-# The portfolio examples export readers. Replay the same cases as the
+# The portfolio examples and evm-lend export readers. Replay the same cases as the
 # native tests through the components built above, under their own permissions.
 cargo test --locked -p portfolio-examples --test readers -- --ignored
 
@@ -51,8 +51,8 @@ cargo test --locked -p portfolio-examples --test readers -- --ignored
 # imports, and the SDK version `aomi_sdk::package!` marks it with (none for
 # a text-only package).
 sdk="$(sed -n 's/^version = "\(.*\)"$/\1/p' sdk/Cargo.toml | head -1)"
-chain_reader="[\"^2.0\",[\"aomi:package/chain@2.3.0\",\"aomi:package/types@2.3.0\"],\"$sdk\"]"
-chain_tool="[\"^2.0\",[\"aomi:package/chain@2.3.0\",\"aomi:package/trace@2.3.0\",\"aomi:package/types@2.3.0\"],\"$sdk\"]"
+chain_reader="[\"^2.0\",[\"aomi:package/chain@2.6.0\",\"aomi:package/types@2.6.0\"],\"$sdk\"]"
+chain_tool="[\"^2.0\",[\"aomi:package/chain@2.6.0\",\"aomi:package/trace@2.6.0\",\"aomi:package/types@2.6.0\"],\"$sdk\"]"
 declare -A expected=(
   [evm-lend]="$chain_tool"
   [solana-stake]="$chain_tool"
@@ -60,7 +60,7 @@ declare -A expected=(
   [erc4626]="$chain_reader"
   [uniswap-v2]="$chain_reader"
   [savings-guide]='["^2.0",[],null]'
-  [hello-reader]="[\"^2.0\",[\"aomi:package/trace@2.3.0\",\"aomi:package/types@2.3.0\"],\"$sdk\"]"
+  [hello-reader]="[\"^2.0\",[\"aomi:package/trace@2.6.0\",\"aomi:package/types@2.6.0\"],\"$sdk\"]"
 )
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

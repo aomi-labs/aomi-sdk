@@ -1,6 +1,8 @@
 //! The world's own imports: `secrets`, `chain`, `simulation`, `log` and `trace`.
 //! Checks run here; values, reads and simulations come from [`crate::HostServices`].
 
+use std::collections::HashMap;
+
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use serde_json::Value;
@@ -8,7 +10,7 @@ use sha2::Sha256;
 
 use crate::bindings::aomi::package::types::{ChainFamily, HostError};
 use crate::bindings::aomi::package::{chain, continuation, log, secrets, simulation, trace, venue};
-use crate::sandbox::{Call, CallState};
+use crate::sandbox::{Call, CallState, Entry};
 use crate::{
     Chain, Error, ErrorCode, ReadReply, SecretEncoding, SecretOwner, SimRequest, SimResult, View,
 };
@@ -25,23 +27,27 @@ impl crate::bindings::aomi::package::quotes::Host for CallState {
         let Some(quotes) = &mut self.quotes else {
             return false;
         };
-        if quotes.len() >= 1024
-            || contract.is_empty()
-            || id.is_empty()
-            || contract.len() > 128
-            || id.len() > 256
-        {
-            return false;
-        }
-        let std::collections::hash_map::Entry::Vacant(slot) = quotes.entry((contract, id)) else {
-            return false;
-        };
-        slot.insert(value);
-        true
+        set_once(quotes, contract, id, value)
     }
 }
 
 const VENUE_FACTS: usize = 1024;
+
+/// Keeps one fact per (contract, position id).
+fn set_once<T>(
+    facts: &mut HashMap<(String, String), T>,
+    contract: String,
+    id: String,
+    value: T,
+) -> bool {
+    let named = !contract.is_empty() && !id.is_empty() && contract.len() <= 128 && id.len() <= 256;
+    let key = (contract, id);
+    let free = named && facts.len() < VENUE_FACTS && !facts.contains_key(&key);
+    if free {
+        facts.insert(key, value);
+    }
+    free
+}
 
 /// A venue's own name for something: short, printable and trimmed.
 fn name(text: &str) -> bool {
@@ -64,30 +70,79 @@ fn decimal(text: &str, signed: bool) -> bool {
         }
 }
 
+impl crate::Fact {
+    fn sound(&self) -> bool {
+        use crate::Fact as F;
+        let raw = |text: &str| decimal(text, false) && !text.contains('.');
+        match self {
+            F::Rate(r) => name(&r.asset) && decimal(&r.yearly, true),
+            F::Size(a) | F::Available(a) => name(&a.asset) && raw(&a.raw),
+            F::Backing(b) => name(&b.asset) && decimal(&b.share, false),
+            F::Share(worth) => raw(worth),
+            F::Fee(fee) => decimal(fee, false),
+            F::Manager(who) => name(who),
+            F::PoolFee(_) | F::Asked(_) => true,
+        }
+    }
+}
+
+impl crate::bindings::aomi::package::facts::Host for CallState {
+    async fn wanted(&mut self) -> crate::Depth {
+        self.call.services.depth()
+    }
+
+    async fn set(&mut self, contract: String, id: Option<String>, fact: crate::Fact) -> bool {
+        let Some(facts) = &mut self.facts else {
+            return false;
+        };
+        let named = name(&contract)
+            && id
+                .as_ref()
+                .is_none_or(|id| !id.is_empty() && id.len() <= 256);
+        let sound = named && facts.len() < VENUE_FACTS && fact.sound();
+        if sound {
+            facts.push(crate::PositionFact { contract, id, fact });
+        }
+        sound
+    }
+}
+
+impl venue::Holding {
+    fn sound(&self) -> bool {
+        let i = &self.instrument;
+        let unsigned = [
+            &self.entry,
+            &self.mark,
+            &self.liquidation,
+            &self.leverage,
+            &self.margin,
+        ];
+        [&i.venue, &i.symbol, &i.settlement, &self.account]
+            .into_iter()
+            .all(|text| name(text))
+            && decimal(&self.size, false)
+            && (unsigned.into_iter().flatten()).all(|text| decimal(text, false))
+            && self.unrealized_pnl.iter().all(|text| decimal(text, true))
+    }
+}
+
 impl venue::Host for CallState {
     async fn hold(&mut self, value: venue::Holding) -> bool {
         let Some(facts) = &mut self.venue else {
             return false;
         };
-        let i = &value.instrument;
-        let unsigned = [
-            &value.entry,
-            &value.mark,
-            &value.liquidation,
-            &value.leverage,
-            &value.margin,
-        ];
-        let sound = facts.len() < VENUE_FACTS
-            && [&i.venue, &i.symbol, &i.settlement, &value.account]
-                .into_iter()
-                .all(|text| name(text))
-            && decimal(&value.size, false)
-            && (unsigned.into_iter().flatten()).all(|text| decimal(text, false))
-            && value.unrealized_pnl.iter().all(|text| decimal(text, true));
+        let sound = facts.len() < VENUE_FACTS && value.sound();
         if sound {
             facts.holdings.push(value);
         }
         sound
+    }
+
+    async fn hold_position(&mut self, contract: String, id: String, value: venue::Holding) -> bool {
+        match &mut self.perps {
+            Some(perps) => value.sound() && set_once(perps, contract, id, value),
+            None => false,
+        }
     }
 
     async fn report(&mut self, value: venue::Account) -> bool {
@@ -479,6 +534,46 @@ impl log::Host for CallState {
             log::Level::Warn => tracing::warn!(package, release, call_id, "{line}"),
             log::Level::Error => tracing::error!(package, release, call_id, "{line}"),
         }
+    }
+}
+
+impl crate::bindings::aomi::package::managed_wallet::Host for CallState {
+    async fn request(&mut self, command: String) -> Result<String, HostError> {
+        let result = if self.call.entry != Entry::Service
+            || self.call.config.wallet.is_none()
+            || command.len() > 128 * 1024
+        {
+            Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "service request denied",
+            ))
+        } else {
+            self.call.services.service_request(&command).await
+        };
+        self.answer(result)
+    }
+
+    async fn resolve(
+        &mut self,
+        reason: crate::Purpose,
+        network: String,
+        account: Option<String>,
+        options: String,
+    ) -> Result<Option<crate::Binding>, HostError> {
+        let result = if self.call.config.wallet.is_none() {
+            Err(Error::new(ErrorCode::SignNotDeclared, "no wallet declared"))
+        } else if !matches!(self.call.entry, Entry::Tool | Entry::Service) {
+            Err(Error::new(
+                ErrorCode::SignNotDeclared,
+                "a reader has no managed wallet",
+            ))
+        } else {
+            self.call
+                .services
+                .managed_wallet(reason, &network, account, options)
+                .await
+        };
+        self.answer(result)
     }
 }
 

@@ -299,7 +299,7 @@ impl Legs<'_> {
         values: &[DynSolValue],
         check: &ArgCheck,
     ) {
-        let needs_wallet = check.expect.iter().any(|expect| expect == ArgCheck::WALLET);
+        let needs_wallet = (check.expect.iter()).any(|expect| expect.contains(ArgCheck::WALLET));
         let wallet = match self.evm_wallet.map(str::parse).transpose() {
             Ok(wallet) => wallet,
             Err(_) if needs_wallet => {

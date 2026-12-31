@@ -71,6 +71,7 @@ const SVM_METHODS: [&str; 11] = [
 /// The part of `aomi.yaml` (its `permissions`) the sandbox enforces per call.
 #[derive(Clone, Debug, Deserialize)]
 struct Manifest {
+    wallet: Option<aomi_sandbox::WalletPolicy>,
     #[serde(default)]
     capabilities: aomi_sandbox::Capabilities,
     #[serde(default)]
@@ -132,12 +133,15 @@ impl Manifest {
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let node =
             aomi_sandbox::yaml::load(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let permissions = (node.get("permissions"))
-            .map(aomi_sandbox::yaml::Node::json)
-            .unwrap_or_default();
-        let sections = aomi_sandbox::permission_sections(&permissions);
-        serde_json::from_value(Value::Object(sections))
-            .map_err(|e| format!("{}: {e}", path.display()))
+        let sections = aomi_sandbox::PackageConfig::permission_fields(&node);
+        let manifest: Self = serde_json::from_value(Value::Object(sections))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(policy) = &manifest.wallet {
+            policy
+                .validate()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(manifest)
     }
 
     fn slot(&self, name: &str) -> Option<&Slot> {
@@ -824,6 +828,32 @@ impl Host for Mock {
         }
         state.logs += 1;
         eprintln!("[{level:?}] {}", state.redact(message));
+    }
+
+    fn managed_wallet(
+        &self,
+        reason: crate::Purpose,
+        _: &str,
+        _: Option<String>,
+        _: String,
+    ) -> Result<Option<crate::Binding>, HostError> {
+        let mut state = self.state.borrow_mut();
+        let result = match (&state.manifest.wallet, reason) {
+            (None, _) => Err(host_error("sign_not_declared", "no wallet declared")),
+            (Some(_), crate::Purpose::Lookup) => Ok(None),
+            _ => Err(host_error(
+                "sign_not_declared",
+                "managed wallet unavailable",
+            )),
+        };
+        state.answer(result)
+    }
+
+    fn service_request(&self, _: &str) -> Result<String, HostError> {
+        Err(self
+            .state
+            .borrow_mut()
+            .refuse(host_error("sign_not_declared", "no service context")))
     }
 
     fn signed_transaction(&self) -> Result<Option<String>, HostError> {

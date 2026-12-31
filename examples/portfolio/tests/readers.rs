@@ -286,13 +286,15 @@ fn native<T: Guest>(reader: &str, json: &str) {
     }
 }
 
-async fn component(sandbox: &Sandbox, name: &str, reader: &str, json: &str) {
+/// `dir` is the package folder, relative to `packages/`.
+async fn component(sandbox: &Sandbox, dir: &str, reader: &str, json: &str) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let name = dir.rsplit('/').next().unwrap();
     let file = name.replace('-', "_");
     let wasm = std::fs::read(path.join(format!("../../target/wasm32-wasip2/release/{file}.wasm")))
         .unwrap();
     let config = PackageConfig::from_aomi_yaml(
-        &std::fs::read_to_string(path.join(format!("packages/{name}/aomi.yaml"))).unwrap(),
+        &std::fs::read_to_string(path.join(format!("packages/{dir}/aomi.yaml"))).unwrap(),
     )
     .unwrap();
     let module = PackageModule::new(sandbox, &wasm, config, name.into())
@@ -346,10 +348,11 @@ fn native_readers() {
     native::<erc4626::AomiPackage>("vaults", include_str!("erc4626.json"));
     native::<uniswap_v2::AomiPackage>("v2_pairs", include_str!("uniswap-v2.json"));
     native::<aave_v3::AomiPackage>("v3_accounts", include_str!("aave-v3.json"));
+    native::<evm_lend::AomiPackage>("account", include_str!("evm-lend.json"));
 }
 
 #[tokio::test]
-#[ignore = "scripts/examples.sh builds the three components before running this test"]
+#[ignore = "scripts/examples.sh builds the components before running this test"]
 async fn component_readers() {
     let sandbox = Sandbox::new().unwrap();
     component(&sandbox, "erc4626", "vaults", include_str!("erc4626.json")).await;
@@ -365,6 +368,13 @@ async fn component_readers() {
         "aave-v3",
         "v3_accounts",
         include_str!("aave-v3.json"),
+    )
+    .await;
+    component(
+        &sandbox,
+        "../../evm-lend/packages/evm-lend",
+        "account",
+        include_str!("evm-lend.json"),
     )
     .await;
 }

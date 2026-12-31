@@ -6,7 +6,8 @@
 //! `init`, `new` and `tool add` write the files an author starts from;
 //! `contracts add` writes an ABI or IDL into a package; `gen` writes what its
 //! code reads of its release. `doctor` checks a project locally. `test`
-//! runs a package's fixture cases on its component in the sandbox.
+//! runs a package's fixture cases on its component in the sandbox; `record`
+//! writes one from a live call.
 //!
 //! Every command prints one JSON object on stdout. A refusal prints
 //! `{"error":{"code","message"}}` and exits 1; so does a `test` report with
@@ -21,6 +22,7 @@ mod generate;
 mod legs;
 mod migrate;
 mod pipeline;
+mod record;
 mod scaffold;
 
 use std::path::{Path, PathBuf};
@@ -67,6 +69,9 @@ enum Command {
         #[arg(long = "case")]
         cases: Vec<String>,
     },
+    /// Run one tool call against live HTTP and RPC and write it as a new
+    /// fixture case, which `test` then replays.
+    Record(record::Record),
     /// Read a package folder's `package.name`, and nothing else of its
     /// `aomi.yaml`: `pack` checks the rest. On a project root: the
     /// publisher, each package's path, name and need for contract codegen
@@ -243,6 +248,7 @@ impl Command {
                 wasm,
                 cases,
             } => fixtures::run(&folder, wasm.as_deref(), &cases).await,
+            Self::Record(record) => record.run().await,
             Self::Migrate { folder, out } => migrate::run(&folder, out.as_deref()),
             Self::Manifest { folder } => {
                 let (kind, text) = read_manifest(&folder)?;

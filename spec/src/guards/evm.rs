@@ -3,6 +3,7 @@ use alloy_dyn_abi::{DynSolType, DynSolValue, Specifier};
 use alloy_json_abi::{Function, Param};
 use alloy_primitives::{Address, U256};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 
 use super::package::TableAction;
 
@@ -61,7 +62,10 @@ pub enum Wanted {
     /// `$same 3.0`: the value at another argument, by position, then the
     /// tuple fields below it.
     Same(usize, Vec<usize>),
-    /// An exact value of the checked type.
+    /// An exact value of the checked type, on an integer `min..=max` (both
+    /// included), or on `bytes` `0x<hex>$wallet$any(<n>)<hex>`: exactly those
+    /// bytes with the signer's 20 at each `$wallet` and any `n` bytes at each
+    /// `$any(n)`.
     Exact(String),
 }
 
@@ -122,7 +126,10 @@ impl Wanted {
                 "guard_check_same_as_other_type"
             ),
             Self::Exact(value) => {
-                anyhow::ensure!(item.coerce_str(value).is_ok(), "guard_check_value_invalid")
+                anyhow::ensure!(
+                    ArgCheck::form(item, value).is_ok(),
+                    "guard_check_value_invalid"
+                )
             }
         }
         Ok(())
@@ -147,6 +154,8 @@ fn dotted(function: &Function, arg: usize, path: &[usize]) -> String {
 impl ArgCheck {
     pub const WALLET: &'static str = "$wallet";
     pub const NONZERO: &'static str = "$nonzero";
+    /// In a `bytes` layout, `$any(<n>)` is `n` bytes of any value.
+    pub const ANY: &'static str = "$any(";
 
     /// The checked parameter in `function`.
     pub fn parameter<'f>(&self, function: &'f Function) -> Option<&'f Param> {
@@ -202,10 +211,40 @@ impl ArgCheck {
                 }
                 other == Some(leaf)
             }
-            Wanted::Exact(value) => leaf
-                .as_type()
-                .and_then(|ty| ty.coerce_str(&value).ok())
-                .is_some_and(|value| value == *leaf),
+            Wanted::Exact(text) => (leaf.as_type())
+                .and_then(|ty| Self::form(&ty, &text).ok())
+                .is_some_and(|form| match form {
+                    Form::Range(min, max) => {
+                        order(&min, leaf).is_some_and(Ordering::is_le)
+                            && order(leaf, &max).is_some_and(Ordering::is_le)
+                    }
+                    Form::Layout(parts) => match leaf {
+                        DynSolValue::Bytes(bytes) => laid_out(&parts, bytes, *wallet),
+                        _ => false,
+                    },
+                    Form::Value(value) => value == *leaf,
+                }),
+        })
+    }
+
+    /// What an exact `text` is on `ty`: `min..=max` on an integer, `0x`
+    /// hex with `$wallet` or `$any(n)` in it on `bytes`, else a value of `ty`.
+    pub(crate) fn form(ty: &DynSolType, text: &str) -> anyhow::Result<Form> {
+        let integer = matches!(ty, DynSolType::Uint(_) | DynSolType::Int(_));
+        let range = text.split_once("..=").filter(|_| integer);
+        let layout =
+            (text.strip_prefix("0x")).filter(|hex| *ty == DynSolType::Bytes && hex.contains('$'));
+        Ok(match (range, layout) {
+            (Some((min, max)), _) => {
+                let (min, max) = (ty.coerce_str(min)?, ty.coerce_str(max)?);
+                anyhow::ensure!(
+                    order(&min, &max).is_some_and(Ordering::is_le),
+                    "the range is empty"
+                );
+                Form::Range(min, max)
+            }
+            (_, Some(hex)) => Form::Layout(layout_parts(hex)?),
+            _ => Form::Value(ty.coerce_str(text)?),
         })
     }
 
@@ -257,6 +296,80 @@ pub(crate) fn span(seconds: u64) -> String {
         .map_or((seconds, "second"), |(size, unit)| (seconds / size, unit));
     let plural = if n == 1 { "" } else { "s" };
     format!("{n} {unit}{plural}")
+}
+
+/// An exact text read against its type ([`ArgCheck::form`]).
+pub(crate) enum Form {
+    Range(DynSolValue, DynSolValue),
+    /// Fixed bytes, the signer and gaps, in order.
+    Layout(Vec<Part>),
+    Value(DynSolValue),
+}
+
+/// A piece of a `bytes` layout.
+pub(crate) enum Part {
+    Fixed(Vec<u8>),
+    Wallet,
+    Any(usize),
+}
+
+/// The parts of a layout's hex: runs of hex, `$wallet` and `$any(n)` with
+/// `n` at least 1.
+fn layout_parts(mut hex: &str) -> anyhow::Result<Vec<Part>> {
+    let mut parts = Vec::new();
+    while !hex.is_empty() {
+        let fixed = hex.find('$').unwrap_or(hex.len());
+        if fixed > 0 {
+            parts.push(Part::Fixed(hex::decode(&hex[..fixed])?));
+        }
+        hex = &hex[fixed..];
+        if let Some(rest) = hex.strip_prefix(ArgCheck::WALLET) {
+            parts.push(Part::Wallet);
+            hex = rest;
+        } else if let Some(rest) = hex.strip_prefix(ArgCheck::ANY) {
+            let (n, rest) = rest
+                .split_once(')')
+                .ok_or_else(|| anyhow::anyhow!("an unclosed $any("))?;
+            let n: usize = n.parse()?;
+            anyhow::ensure!(n > 0, "an empty gap");
+            parts.push(Part::Any(n));
+            hex = rest;
+        } else if !hex.is_empty() {
+            anyhow::bail!("an unknown reference in a layout");
+        }
+    }
+    Ok(parts)
+}
+
+/// Whether `bytes` are exactly `parts`, the signer at each wallet.
+fn laid_out(parts: &[Part], bytes: &[u8], wallet: Option<Address>) -> bool {
+    let mut rest = bytes;
+    for part in parts {
+        let (expected, n) = match part {
+            Part::Fixed(fixed) => (Some(fixed.as_slice()), fixed.len()),
+            Part::Wallet => match &wallet {
+                Some(wallet) => (Some(wallet.as_slice()), 20),
+                None => return false,
+            },
+            Part::Any(n) => (None, *n),
+        };
+        let Some((head, tail)) = rest.split_at_checked(n) else {
+            return false;
+        };
+        if expected.is_some_and(|expected| expected != head) {
+            return false;
+        }
+        rest = tail;
+    }
+    rest.is_empty()
+}
+
+fn order(a: &DynSolValue, b: &DynSolValue) -> Option<Ordering> {
+    match (a, b) {
+        (DynSolValue::Uint(a, _), DynSolValue::Uint(b, _)) => Some(a.cmp(b)),
+        (DynSolValue::Int(a, _), DynSolValue::Int(b, _)) => Some(a.cmp(b)),
+        _ => None,
+    }
 }
 
 fn is_nonzero(value: &DynSolValue) -> bool {
@@ -373,6 +486,133 @@ mod tests {
             !check.holds(&[], Some(wallet), 0),
             "a missing argument fails"
         );
+    }
+
+    fn on(signature: &str, expect: &str) -> (ArgCheck, Function) {
+        let check = ArgCheck {
+            arg: 0,
+            path: Vec::new(),
+            expect: vec![expect.into()],
+            action: TableAction::Block,
+        };
+        (check, Function::parse(signature).unwrap())
+    }
+
+    #[test]
+    fn a_range_includes_both_ends_at_full_width() {
+        use alloy_primitives::{I256, U256};
+        let (check, function) = on("f(uint256)", "1200000..=10000000000000");
+        check.check(Some(&function)).unwrap();
+        let holds = |n: U256| check.holds(&[DynSolValue::Uint(n, 256)], None, 0);
+        for (n, ok) in [
+            (1_200_000u64, true),
+            (10_000_000_000_000, true),
+            (1_199_999, false),
+            (10_000_000_000_001, false),
+        ] {
+            assert_eq!(holds(U256::from(n)), ok, "{n}");
+        }
+        // In range in its low 64 bits only.
+        assert!(!holds((U256::from(1) << 64) + U256::from(1_200_000)));
+
+        let (check, function) = on("f(int256)", "-5..=5");
+        check.check(Some(&function)).unwrap();
+        let holds = |n: i64| {
+            check.holds(
+                &[DynSolValue::Int(I256::try_from(n).unwrap(), 256)],
+                None,
+                0,
+            )
+        };
+        assert!(holds(-5) && holds(5) && !holds(-6) && !holds(6));
+    }
+
+    #[test]
+    fn a_layout_is_exactly_its_bytes_with_the_wallet() {
+        let (check, function) = on(
+            "f(bytes)",
+            "0x636374702d666f7277617264000000000000000000000000000000000000001$wallet00000000",
+        );
+        assert!(check.check(Some(&function)).is_err(), "odd hex");
+        let (check, function) = on(
+            "f(bytes)",
+            "0x636374702d666f72776172640000000000000000000000000000000000000018$wallet00000000",
+        );
+        check.check(Some(&function)).unwrap();
+        let wallet = Address::repeat_byte(0x22);
+        let mut good =
+            hex::decode("636374702d666f72776172640000000000000000000000000000000000000018")
+                .unwrap();
+        good.extend_from_slice(wallet.as_slice());
+        good.extend_from_slice(&[0; 4]);
+        assert_eq!(good.len(), 56);
+        let holds =
+            |bytes: &[u8], wallet| check.holds(&[DynSolValue::Bytes(bytes.to_vec())], wallet, 0);
+        assert!(holds(&good, Some(wallet)));
+        assert!(!holds(&good, Some(Address::repeat_byte(0x33))));
+        assert!(!holds(&good, None));
+        assert!(!holds(&good[..55], Some(wallet)));
+        assert!(!holds(&[&good[..], &[0]].concat(), Some(wallet)));
+        for at in 0..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 1;
+            assert!(!holds(&bad, Some(wallet)), "byte {at}");
+        }
+    }
+
+    #[test]
+    fn a_gap_takes_any_bytes_of_its_length_only() {
+        let (check, function) = on("f(bytes)", "0x01$any(2)$wallet$any(1)02");
+        check.check(Some(&function)).unwrap();
+        let wallet = Address::repeat_byte(0x22);
+        let call =
+            |gap: [u8; 2], last: u8| [&[1][..], &gap, wallet.as_slice(), &[last, 2]].concat();
+        let holds =
+            |bytes: &[u8], wallet| check.holds(&[DynSolValue::Bytes(bytes.to_vec())], wallet, 0);
+        for (gap, last) in [([0, 0], 0), ([0xff, 7], 0x5c)] {
+            assert!(holds(&call(gap, last), Some(wallet)));
+        }
+        let good = call([0, 0], 0);
+        assert!(!holds(&good, None), "the wallet is still the signer");
+        assert!(!holds(&good[..good.len() - 1], Some(wallet)));
+        assert!(!holds(&[&good[..], &[2]].concat(), Some(wallet)));
+        for at in [0, 3, 22, 24] {
+            let mut bad = good.clone();
+            bad[at] ^= 1;
+            assert!(!holds(&bad, Some(wallet)), "byte {at}");
+        }
+        // Gaps alone: any bytes of exactly that length, no signer needed.
+        let (check, function) = on("f(bytes)", "0x$any(65)");
+        check.check(Some(&function)).unwrap();
+        let holds = |n: usize| check.holds(&[DynSolValue::Bytes(vec![0x5c; n])], None, 0);
+        assert!(holds(65) && !holds(64) && !holds(66));
+    }
+
+    #[test]
+    fn malformed_ranges_and_layouts_are_refused() {
+        for (signature, expect) in [
+            ("f(uint256)", "2..=1"),
+            ("f(uint256)", "-1..=1"),
+            ("f(uint256)", "1..=x"),
+            ("f(uint8)", "0..=256"),
+            ("f(bytes)", "1..=2"),
+            ("f(bytes)", "0xzz$wallet"),
+            ("f(bytes)", "0x00$wallet$other"),
+            ("f(bytes32)", "0x00$wallet"),
+            ("f(bytes)", "0x00$any(0)"),
+            ("f(bytes)", "0x00$any(x)"),
+            ("f(bytes)", "0x00$any(2"),
+            ("f(bytes)", "0x00$anything"),
+            ("f(bytes)", "0x0$any(2)0"),
+        ] {
+            let (check, function) = on(signature, expect);
+            let refused = check.check(Some(&function)).map(|()| "accepted".to_owned());
+            assert_eq!(
+                refused.map_err(|e| e.to_string()),
+                Err("guard_check_value_invalid".to_owned()),
+                "{signature} {expect}"
+            );
+        }
     }
 
     #[test]

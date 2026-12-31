@@ -1,0 +1,472 @@
+---
+title: "aomi.yaml reference"
+sidebarTitle: "aomi.yaml"
+description: "Every field of the files that control your project, your agents and your packages."
+---
+
+{/* Generated from aomi.schema.json by spec/tests/reference.rs in aomi-sdk; do not edit. */}
+
+A project has one `aomi.yaml` at its root, which starts with `project:`. Each package folder has its own, which starts with `package:`.
+
+Quote every address. Anchors, aliases and unknown keys are refused. `aomi build doctor` checks both files.
+
+# Project file
+
+## Project
+
+```yaml
+project:
+  publisher: alice
+packages: [packages/vaults]
+```
+
+A project root: who publishes, its package folders and its agents.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `project` | yes | Who publishes this project. |
+| `agents` | no | The agents this project publishes. Each needs its own `name`. |
+| `packages` | no | The package folders, each a path relative to this file. None twice. |
+
+Who publishes a project.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `project.publisher` | yes | Your publisher name, lowercase `[a-z0-9-]`: the first half of every id, as in `alice/prices`. |
+
+## Agents
+
+```yaml
+agents:
+  - name: saver
+    display_name: Saver
+    voice: agents/saver.md
+    packages: [alice/vaults]
+    defaults: [aomi/aave@^1]
+    model_cost: person
+    audience: signed-in
+    wallet_rules: { default: ask }
+```
+
+One agent.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `audience` | yes | Who may use the agent: `public` for anyone, `signed-in` for people with an account, `partner` for requests with the agent's access key or a user token its partner signed. |
+| `display_name` | yes | The name people see for the agent. Not empty. |
+| `model_cost` | yes | Who pays for the model: `builder` or `person`, the one chatting. |
+| `name` | yes | The agent's id under your publisher, lowercase `[a-z0-9-]`. |
+| `allowed_origins` | no | Websites that may embed the agent, each `https://host` with an optional port and no path. Empty means none, except that anyone may embed a `public` agent. Aomi's own chat always may. |
+| `chains` | no | Chain names or family wildcards (`evm:*`, `svm:*`) the agent works on. Left out, it is every chain of its packages. Not an empty list. |
+| `defaults` | no | Packages that start on in the agent's chats and that a person can turn off, written as in `packages`. |
+| `exclude` | no | Packages to leave out of what `packages`, `defaults` and `extends` bring in: `publisher/name` or `tag:<tag>`, without a range. It always wins. |
+| `extends` | no | Start from another agent's packages and defaults: `publisher/name`, or `publisher/name@<number>` for one published config. Without a number, its live one when you publish. |
+| `packages` | no | The packages the agent always has: `publisher/name`, with an optional `@range`, or `tag:<tag>` for every package with that tag. |
+| `read_only` | no | Whether the agent only reads. It then never prepares, signs or places anything, and cannot list a package that does. |
+| `shortcuts` | no | Chat commands that run one tool directly, without the model. |
+| `subagents` | no | Whether the agent may hand parts of a task to helper agents. Off unless `true`. |
+| `telegram` | no | How the agent answers on Telegram. |
+| `user_token_key` | no | For a `partner` agent, the Ed25519 public key (base64url, 43 characters) that its users' tokens are signed with. |
+| `voice` | no | Path of a `.md` file that tells the agent how to act and speak. It guides the model; it enforces nothing. |
+| `wallet_rules` | no | How the agent connects to and creates wallets. Left out, it asks before every transaction. |
+
+How an agent connects to and creates wallets.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `wallet_rules.agent` | no | Whether each person gets a wallet made for this agent on first use. |
+| `wallet_rules.ask_only` | no | Whether the agent can never sign instantly, whatever `default` says. |
+| `wallet_rules.create` | no | Whether the agent's chats may create more wallets. Left out, it is `others`. |
+| `wallet_rules.default` | no | Whether the agent's own wallet connections start in `ask` (the person approves each transaction) or `instant`. |
+| `wallet_rules.others` | no | Sets only the default of `create`. Left out, it is the opposite of `agent`. |
+
+How an agent answers on Telegram.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `telegram.group` | no | Whether and with which tools the agent answers in group chats. |
+| `telegram.show_tool_calls` | no | Whether replies list the tools the agent used. Off unless `true`. |
+
+Answering in group chats, off unless enabled.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `telegram.group.enabled` | no | Whether the agent answers in groups. `true` needs `tools`. |
+| `telegram.group.tools` | no | The tools safe to use in front of a group: full tool names, `"web"`, `"evm-reads"`, `"svm-reads"`, or `"*"` for all. |
+
+A chat command that runs one tool.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `shortcuts[].command` | yes | The command people type, without the slash: `[a-z0-9_]`, at most 32 characters, each once. |
+| `shortcuts[].tool` | yes | The full name of the direct tool it runs, `<package>_<tool>`. |
+
+# Package file
+
+Only `package` is required. The examples below are parts of one file.
+
+## Package
+
+```yaml
+package:
+  name: vaults
+  display_name: Alice Vaults
+  description: Deposit USDC in Alice's vaults on Base.
+  version: 0.1.0
+  engine: ^2.0
+  icon: icon.svg
+  tags: [yield]
+  skills:
+    - id: vaults
+      path: skills/vaults.md
+      description: Use when someone wants to earn on USDC.
+```
+
+A package: what it is, the contracts and tokens it uses, what the agent may send and what its code may reach.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `package` | yes | The package's identity, looks and skills. |
+| `calls` | no | The functions the agent may send, by contract label, and what their arguments must be. A broken rule refuses the transaction. |
+| `contracts` | no | The contracts the package works with, each under a label (`[a-z0-9-]`, not `wallet`, `nonzero` or `package`) that the rest of the file uses. |
+| `parts` | no | Named versions of a protocol, each with its own contracts, tokens, calls and skill. Labels stay unique across parts. |
+| `permissions` | no | What the package's code may reach and ask for. Nothing is allowed unless listed. |
+| `portfolio` | no | Events that tell Aomi when to read a person's positions again. |
+| `tokens` | no | The tokens the package touches, each under a label: that of its contract, or its own with an `address`. People then see symbols and logos, not addresses. |
+| `uses` | no | The part of another package that reads this one's contracts: `publisher/package:part@range`. The contracts here need a `claim`. |
+| `wallet` | no | A wallet this package's service manages for each person, for venues that need their own key. |
+
+The package's identity, looks and skills.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `package.description` | yes | One sentence on what the package does, for the Library and the model. |
+| `package.display_name` | yes | The name people see, 1 to 40 characters on one line. |
+| `package.engine` | yes | The range of Aomi's package interface it works with, such as `^2.0`. |
+| `package.name` | yes | The package's id under your publisher, lowercase `[a-z0-9-]`, and the prefix of its tools. |
+| `package.version` | yes | The release's semantic version, such as `1.4.0`. Each can be published once. |
+| `package.chains` | no | Chain names or family wildcards (`evm:*`, `svm:*`) it works on. Left out, the chains of its contract addresses. |
+| `package.guards` | no | Path of a `guards.json` with checks that `calls` cannot express. Most packages need none. |
+| `package.icon` | no | Path of the package's logo: a square, single-color `.svg` of at most 32 KB, drawn in `currentColor`. |
+| `package.skills` | no | Instructions the model loads when they fit the request. |
+| `package.tags` | no | What the package is for, each once: `lending`, `dex`, `bridge`, `staking`, `perps`, `prediction`, `payments`, `yield`, `rwa`, `nft`, `data`, `social` or `wallet`. |
+
+## Contracts
+
+```yaml
+contracts:
+  router:
+    name: Vault router
+    abi: abi/router.json
+    addresses: { base: "0x0000000000000000000000000000000000000001" }
+  usdc:
+    addresses: { base: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" }
+  avusdc:
+    abi: abi/share.json
+    addresses: { base: "0x0000000000000000000000000000000000000002" }
+  market:
+    name: Market
+    abi: abi/market.json
+    claim: { parent: router, confirm: isMarket }
+```
+
+A contract or program: `addresses`, or a `claim` rule that finds it.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `contracts.<label>.abi` | no | Path of its ABI, for an EVM contract. `abi/<label>.json` when left out. |
+| `contracts.<label>.addresses` | no | Its address on each chain, by chain name, always in quotes. `native` on every chain makes it the chain's own coin. |
+| `contracts.<label>.claim` | no | The rule that finds the contract, when it has no fixed address. Positions are read from it; `calls` need fixed `addresses`. |
+| `contracts.<label>.icon` | no | Path of its own `.svg` logo, held to the package icon's rules. The package's logo when left out. |
+| `contracts.<label>.idl` | no | Path of its IDL, for a Solana program. `idl/<label>.json` when left out. |
+| `contracts.<label>.name` | no | The name people see, such as `Aave pool`. Without one, a package with several contracts shows their addresses. |
+| `contracts.<label>.uses` | no | The package whose reader reads this claimed contract: `publisher/package@range`. |
+
+How Aomi finds contracts that have no fixed address: exactly one of `address`, `parent`, `nft`, `account` and `api`.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `contracts.<label>.claim.account` | no | Solana accounts of one type that belong to the person. |
+| `contracts.<label>.claim.address` | no | These exact contracts: `label.function`, a function without arguments that returns `address[]`, or a list of addresses by chain. |
+| `contracts.<label>.claim.api` | no | `rust`: the package's reader asks an API which contracts there are. |
+| `contracts.<label>.claim.confirm` | no | With `parent`: its function that takes an address and returns whether it made it. Without one, the package's reader decides. |
+| `contracts.<label>.claim.fallback` | no | With `address` or `parent`: use this rule only after every more specific one has said no. |
+| `contracts.<label>.claim.nft` | no | The label of an NFT contract. Each NFT a person owns there is a position. |
+| `contracts.<label>.claim.parent` | no | The label of the factory or registry that made them. |
+
+Solana accounts that belong to a person.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `contracts.<label>.claim.account.owner` | yes | The account's field that holds the person's wallet. |
+| `contracts.<label>.claim.account.program` | yes | The label of the program that owns the accounts. |
+| `contracts.<label>.claim.account.type` | yes | The account's type in the program's IDL. |
+
+## Tokens
+
+```yaml
+tokens:
+  usdc: aomi/tokens
+  avusdc: { symbol: avUSDC, name: Alice Vault USDC, decimals: 18, underlying: usdc }
+```
+
+A token your protocol issues, exactly as it is on chain.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `tokens.<label>.decimals` | yes | Its decimals, one number or one per chain, at most 36. Compared with the chain before the release is approved. |
+| `tokens.<label>.name` | yes | The token's full name, exactly as on chain: 1 to 40 characters on one line. |
+| `tokens.<label>.symbol` | yes | The ticker people see, exactly as on chain: 1 to 16 ASCII letters, digits or `. _ + $ -`. |
+| `tokens.<label>.address` | no | Its address on each chain, by chain name. Left out, those of the contract with the same label. |
+| `tokens.<label>.alias` | no | For a chain's native coin only: the label of the token whose addresses hold the same balance, such as Arc's USDC. |
+| `tokens.<label>.icon` | no | Path of its `.svg` logo, held to the package icon's rules. |
+| `tokens.<label>.price` | no | How it is priced: `market`, or one of `market`, `rate` and `oracle` with a value. The market price when left out. |
+| `tokens.<label>.tags` | no | What kind of token it is, each once: `usd-stable`, `policy`, `wrapped`, `bridged` or `debt`. `debt` stands alone and needs `underlying`; the others count only in Aomi's own token list. |
+| `tokens.<label>.underlying` | no | The token it stands for, by label or reference, when it is a wrapper, receipt, vault share or debt. People see that token's logo with yours in the corner. |
+
+Exactly one way to price a token.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `tokens.<label>.price.market` | no | The market price under this id, such as `coingecko:ethereum`. |
+| `tokens.<label>.price.oracle` | no | The address of its price feed on each chain, by chain name. |
+| `tokens.<label>.price.rate` | no | A view function of the token's own ABI that returns how much `underlying` one token is worth. Needs `underlying`. |
+
+For a token in Aomi's own list, write `aomi/tokens` instead of these fields. It is matched by the address of the contract with the same label. `aomi/tokens:<name>` refers to one without a contract entry.
+
+## Calls
+
+```yaml
+calls:
+  router:
+    spender: [usdc]
+    functions:
+      deposit: { asset: $usdc, amount: $nonzero, receiver: $wallet }
+      withdraw: { receiver: $wallet, mode: [1, 2] }
+    titles: { deposit: "Deposit {asset}" }
+```
+
+The functions the agent may send on one contract, each with its rule: written out in `functions`, or taken whole from another label by `same_as`.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `calls.<label>.functions` | one of these | The functions the agent may send, each with what its arguments must be. `{}` allows any arguments. An overloaded function is written with its types. |
+| `calls.<label>.same_as` | one of these | Another label under `calls` whose rules this contract has too, all of them. Written alone. |
+| `calls.<label>.guard` | no | A Rust guard of this package, by its `NAME`, for what the rules cannot say. It judges every EVM call to the contract, listed or not. |
+| `calls.<label>.payable` | no | The functions that may carry the chain's native coin. Each must be payable in the ABI. |
+| `calls.<label>.spender` | no | What this contract may be approved to spend: `true` for any ERC-20 Aomi knows, a list of token labels, or labels by standard. EVM only. |
+| `calls.<label>.titles` | no | A few words for a function, at most 48 characters, such as `Supply {asset}`, where `{asset}` names an address argument. Kept with the release; the agent words the titles people see in chat. |
+| `calls.<label>.warn` | no | Arguments that only raise a warning when they differ, by function. EVM only. |
+
+Token labels by standard. Each counts on the chains it has an address on.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `calls.<label>.spender.erc1155` | no | Labels of ERC-1155 collections it may be approved for. |
+| `calls.<label>.spender.erc20` | no | Labels of ERC-20 tokens it may be approved for. |
+| `calls.<label>.spender.erc721` | no | Labels of ERC-721 collections it may be approved for. |
+
+### What an argument must be
+
+Name an argument as the ABI does. Use its position in quotes (`"0"`) when it has no name, and `order.receiver` for a field of a struct. On an array, every item must match.
+
+| Write | The argument must be | Works on |
+| --- | --- | --- |
+| `$wallet` | The person's connected wallet. | `address`, `bytes32`, Solana signer accounts |
+| `$<label>` | That contract, on the same chain. It needs an address on every chain of this one. | `address` |
+| `$package` | Any contract of this package on the same chain. | `address` |
+| `$nonzero` | Anything but zero, `false` or empty. | Any EVM argument except a whole struct |
+| `1`, `true`, `"0x..."` | Exactly this value. Quote addresses, hex and numbers above 9223372036854775807. | Any EVM argument |
+| `1..=5000` | A whole number in this range, both ends included. | EVM integers |
+| `{ max: 1000 }` | At most this amount, in base units. Quote numbers above 18446744073709551615. | EVM unsigned integers |
+| `{ within: 30m }` | A deadline in unix seconds that has not passed and is at most this far ahead (`s`, `m`, `h` or `d`). | EVM unsigned integers |
+| `{ same_as: order.token }` | The value of another argument of the same call. | An EVM argument of the same type |
+| `"0x01$any(32)$wallet"` | Exactly these bytes, with the wallet's 20 bytes at `$wallet` and any `n` bytes at `$any(n)`. | `bytes` |
+| `[1, 2]`, `[$router, $wallet]` | Any one of these. | As each value |
+| `{ token_owner: $wallet }` | A token account that belongs to the person. | Solana accounts |
+
+Solana instructions take only `$wallet` and `{ token_owner: $wallet }`, both on accounts.
+
+### What if a rule cannot say it?
+
+Write the check in Rust: implement `aomi_sdk::guard::Guard`, list it in `package!` and name it with `guard`. It judges every EVM call to the contract, also of a function that `functions` does not list, and every Solana transaction with an instruction that `functions` lists.
+
+### Can `calls` cover contracts found by a `claim` rule?
+
+No. A rule belongs to an address, and a claimed contract's address is not in the file. The build accepts `calls` on such a label and generates its call types, but nothing is checked and the agent isn't told about the functions. Give the contract `addresses` to guard it.
+
+## Portfolio
+
+```yaml
+portfolio:
+  watch:
+    router:
+      Deposited: { holder: receiver }
+```
+
+When to read a person's positions again.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `portfolio.watch` | no | By contract label and event name, which argument of the event says whose position changed. |
+
+Exactly one of `position`, `holder` and `range`, each an argument of the event.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `portfolio.watch.<label>.<event>.holder` | no | The argument that holds the wallet whose position changed. |
+| `portfolio.watch.<label>.<event>.position` | no | The argument that holds the position's id, such as `tokenId`. |
+| `portfolio.watch.<label>.<event>.range` | no | The two arguments that hold the lower and upper end of the price range that changed. |
+
+This section only says when to read again. The positions come from a reader in the package's Rust code.
+
+## Permissions
+
+```yaml
+permissions:
+  transactions: [evm]
+  http:
+    - api.example.com
+    - { host: slow.example.com, rate: 4/1s }
+  limits: { timeout_s: 60 }
+  secrets:
+    - name: api-key
+      owner: builder
+      hosts: [api.example.com]
+      header: x-api-key
+```
+
+What a package's code may reach and ask for.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.http` | no | The hosts its code may call over HTTPS, by exact name. Write `{ host, rate, ... }` to slow requests to one down. |
+| `permissions.limits` | no | Higher limits for each tool call. A value above its maximum is refused. |
+| `permissions.readers` | no | The exact HTTP requests each position reader may send, by reader name. With at least one entry, a reader left out sends none, like one with `[]`; an empty map limits nothing. Agents' own code can run readers only with it. |
+| `permissions.secrets` | no | The keys its requests need. Aomi adds each to requests to its `hosts`; the code sees the value only with `reveal`. |
+| `permissions.signatures` | no | The messages its tools may ask a person to sign. Any other is refused. |
+| `permissions.transactions` | no | The kinds of transaction its tools may prepare: `evm`, `svm`. |
+
+A host with a limit on how fast it is called.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.http[].host` | yes | The exact host name. |
+| `permissions.http[].rate` | yes | How many requests per time, `<n>/<duration>`, such as `4/1400ms`. Shared by every call of the package. |
+| `permissions.http[].burst` | no | How many requests may go at once. The number in `rate` when left out. |
+| `permissions.http[].max_wait` | no | How long a request waits its turn before it fails, such as `2s`. 4 seconds when left out, at most 10. |
+| `permissions.http[].skip_with` | no | The name of a secret that lifts the limit when it has a value, such as a paid key. |
+| `permissions.http[].weights` | no | What a request costs, by the start of its path. 1 when none matches. |
+
+One request a reader may send. Every query and body field of the request must be named, once; a repeated field is refused.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.readers.<reader>[].host` | yes | One of `permissions.http`. |
+| `permissions.readers.<reader>[].method` | yes | `GET` or `POST`. |
+| `permissions.readers.<reader>[].path` | yes | The exact path. A segment may be `{account}`, the account that is read, or `{any}`, one identifier. |
+| `permissions.readers.<reader>[].as_of` | no | Where the reply says when the venue computed it: `{ ms: <pointer> }` or `{ s: <pointer> }`, a JSON pointer to a Unix time. |
+| `permissions.readers.<reader>[].body` | no | The top-level fields a POST's JSON body may have, written as in `query`. At least one lists its allowed values. |
+| `permissions.readers.<reader>[].query` | no | The query fields it may have, by name, each `account`, `any` or a list of allowed values. |
+
+One kind of message a package may ask a person to sign.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.signatures[].kind` | yes | The kind of message: `evm-typed-data`, `evm-message` or `svm-message`. |
+| `permissions.signatures[].domains` | no | For typed data: the domains it may be for. |
+| `permissions.signatures[].primary_types` | no | For typed data: the message types allowed. |
+
+A typed-data domain. With `chain_id` it needs `verifying_contract`; without one it matches only messages that name no chain.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.signatures[].domains[].chain_id` | no | The domain's EVM chain id. |
+| `permissions.signatures[].domains[].name` | no | The domain's name. |
+| `permissions.signatures[].domains[].verifying_contract` | no | The contract that checks the signature. |
+| `permissions.signatures[].domains[].version` | no | The domain's version. |
+
+## Wallet
+
+```yaml
+wallet:
+  agent: true
+  default: ask
+  ask_only: true
+  make_on: [connect]
+  note: Trades on your Example account.
+```
+
+A wallet the package's service manages for each person, made only when they connect. It always starts in Ask.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `wallet.agent` | yes | Always `true`. |
+| `wallet.ask_only` | yes | Whether the wallet can never sign instantly. When `false`, the person may allow it. |
+| `wallet.default` | yes | Always `ask`: a new wallet asks before it signs. |
+| `wallet.make_on` | yes | The tools that may make the wallet, by short name. At least one. |
+| `wallet.note` | yes | What the wallet is for, shown to the person. At most 256 bytes. |
+| `wallet.deposit` | no | The tool whose transactions fund the account from the person's own wallet. Verified releases only. |
+| `wallet.hosts` | no | Which of the `permissions.http` hosts the service handler may call. None when left out. |
+| `wallet.portfolio` | no | Whether the package can find the accounts a person already has at the service. |
+
+How a person funds a managed wallet's account.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `wallet.deposit.chain` | yes | The EVM chain id the deposit is sent on. |
+| `wallet.deposit.tool` | yes | The deposit tool's short name. |
+
+Most packages leave this out: people sign with their own wallet.
+
+## Limits
+
+Limits for each tool call.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.limits.chain_reads` | no | Chain reads: 32 when left out, at most 128. |
+| `permissions.limits.http_requests` | no | HTTP requests: 16 when left out, at most 64. |
+| `permissions.limits.memory_mib` | no | Memory in MiB: 64 when left out, at most 256. |
+| `permissions.limits.timeout_s` | no | Seconds a call may take: 30 when left out, at most 120. |
+
+## Secrets
+
+A key the package's requests need, used in exactly one way: `header`, `query`, `hmac` or `reveal`.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `permissions.secrets[].name` | yes | The slot's name, used when setting its value. |
+| `permissions.secrets[].owner` | yes | Whose key it is: `builder` for yours, `person` for each user's own. |
+| `permissions.secrets[].description` | no | Help text shown in Build and the Library where the value is entered. |
+| `permissions.secrets[].encoding` | no | With `hmac`: how the key is written, `utf8` or `base64`. |
+| `permissions.secrets[].format` | no | With `header`: the text around the value, such as `Bearer {}`. |
+| `permissions.secrets[].header` | no | The request header that carries the value. |
+| `permissions.secrets[].hmac` | no | Whether the code may sign with the value, without seeing it. |
+| `permissions.secrets[].hosts` | no | The hosts that receive the value, each also in `permissions.http`. |
+| `permissions.secrets[].query` | no | The query parameter that carries the value. |
+| `permissions.secrets[].required` | no | Whether a tool call fails when no value is set. |
+| `permissions.secrets[].reveal` | no | Whether the code may read the value itself. `builder` keys only. |
+
+## Skills
+
+Instructions the model loads when they fit the request.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `package.skills[].description` | yes | When to load it, for the model: what a person would be asking for. |
+| `package.skills[].id` | yes | The skill's name in this package, each once. Not empty. |
+| `package.skills[].path` | yes | Path of its `.md` file, relative to the package folder. |
+
+## Parts
+
+One version of a protocol inside a package.
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `parts.<part>.name` | yes | The version's name, which also tells the model when to load its skill. Not empty. |
+| `parts.<part>.calls` | no | What the agent may send on this version's contracts, as in the top-level `calls`. |
+| `parts.<part>.contracts` | no | This version's contracts, as in the top-level `contracts`. At least one. |
+| `parts.<part>.portfolio` | no | The events to watch on this version's contracts. |
+| `parts.<part>.skill` | no | Path of the `.md` skill for this version. |
+| `parts.<part>.tokens` | no | This version's tokens, as in the top-level `tokens`. |

@@ -14,7 +14,7 @@ use crate::{Error, ErrorCode};
 mod bindings {
     wasmtime::component::bindgen!({
         inline: "package aomi:host;
-            world guards { export aomi:%package/guard@2.3.0; }",
+            world guards { export aomi:%package/guard@2.6.0; }",
         path: "wit",
         world: "aomi:host/guards",
         additional_derives: [PartialEq],
@@ -66,7 +66,7 @@ impl Guards {
     }
 
     /// Compiles component `wasm` and reads its guards' names. An error for a
-    /// component that exports none (built before `aomi:package` 2.3).
+    /// component that exports none (built before `aomi:package` 2.6).
     pub fn load(&self, wasm: &[u8]) -> Result<GuardModule, Error> {
         let mismatch = |e: wasmtime::Error| Error::new(ErrorCode::ContractMismatch, e.to_string());
         let component = Component::new(&self.engine, wasm).map_err(mismatch)?;

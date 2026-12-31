@@ -77,14 +77,13 @@ fn schema_matches_types() {
         [
             "calls",
             "contracts",
-            "imports",
-            "modules",
             "package",
             "parts",
             "permissions",
             "portfolio",
             "tokens",
-            "uses"
+            "uses",
+            "wallet"
         ]
     );
     let contract = &schema["definitions"]["ContractYaml"];
@@ -96,4 +95,35 @@ fn schema_matches_types() {
     for key in ["address", "write", "check", "verify", "approval_spender"] {
         assert!(contract["properties"].get(key).is_none(), "{key}");
     }
+}
+
+/// Editors and the generated reference show these texts, so no property goes
+/// without one, a `$ref` one included.
+#[test]
+fn every_property_is_described() {
+    fn missing(at: &str, schema: &Value, out: &mut Vec<String>) {
+        match schema {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let at = format!("{at}/{key}");
+                    if key == "properties" {
+                        let properties = value.as_object().into_iter().flatten();
+                        out.extend(
+                            properties
+                                .filter(|(_, p)| {
+                                    p["description"].as_str().is_none_or(str::is_empty)
+                                })
+                                .map(|(name, _)| format!("{at}/{name}")),
+                        );
+                    }
+                    missing(&at, value, out);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| missing(at, item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    missing("", &PackageManifest::schema(), &mut out);
+    assert_eq!(out, Vec::<String>::new());
 }

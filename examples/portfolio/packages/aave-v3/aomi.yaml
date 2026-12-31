@@ -7,11 +7,14 @@ package:
   name: aave-v3
   display_name: Aave V3
   description: Reads Aave V3 lending accounts.
-  version: 0.2.0
+  version: 0.3.0
   engine: ^2.0
   chains: [ethereum, base, arbitrum]
   tags: [lending]
 contracts:
+  markets:
+    name: Aave V3 markets
+    claim: { api: rust }
   pool:
     name: Aave V3 Pool (Core)
     abi: abi/pool.json

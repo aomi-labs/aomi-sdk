@@ -29,8 +29,6 @@ pub(crate) const OLD_MANIFEST: &str = "aomi.toml";
 /// What a folder or bundle with only an `aomi.toml` is told.
 pub(crate) const MIGRATE: &str = "aomi.toml is the 1.x manifest; convert the project or package with `aomi-build-core migrate <dir>` (aomi build migrate)";
 pub(crate) const COMPONENT: &str = "package.wasm";
-/// The checker's cap on one TypeScript source.
-pub const MODULE_CAP: usize = 24 << 10;
 /// The names `[package] engine` had before versioning, each read in stored
 /// releases only as `engine = "^<N>.0"`: `world` (SDK 8 before versioning)
 /// and `contract` (before SDK 8).
@@ -72,12 +70,15 @@ pub struct PackageManifest {
     pub json: Value,
 }
 
-/// One `[package] skills` entry: a markdown file in the bundle.
+/// Instructions the model loads when they fit the request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Skill {
+    /// The skill's name in this package, each once. Not empty.
     pub id: String,
+    /// Path of its `.md` file, relative to the package folder.
     pub path: String,
+    /// When to load it, for the model: what a person would be asking for.
     pub description: String,
 }
 
@@ -191,11 +192,8 @@ impl PackageManifest {
         if !extras.uses.is_empty() {
             manifest.json["uses"] = json!(extras.uses);
         }
-        if !extras.modules.is_empty() {
-            manifest.json["modules"] = json!(extras.modules);
-        }
-        if !extras.imports.is_empty() {
-            manifest.json["imports"] = json!(extras.imports);
+        for (key, value) in &extras.typescript {
+            manifest.json[key] = value.clone();
         }
         manifest.extras = extras;
         Ok(manifest)
@@ -208,8 +206,10 @@ impl PackageManifest {
         let mut rest = json.clone();
         let parts = rest.as_object_mut().and_then(|m| m.remove("parts"));
         let uses = rest.as_object_mut().and_then(|m| m.remove("uses"));
-        let modules = rest.as_object_mut().and_then(|m| m.remove("modules"));
-        let imports = rest.as_object_mut().and_then(|m| m.remove("imports"));
+        let typescript: Map<String, Value> = ["modules", "imports"]
+            .into_iter()
+            .filter_map(|key| rest.as_object_mut()?.remove_entry(key))
+            .collect();
         let (tokens, portfolio) = match rest.as_object_mut() {
             Some(map) => (map.remove("tokens"), map.remove("portfolio")),
             None => (None, None),
@@ -240,16 +240,10 @@ impl PackageManifest {
                 serde_json::from_value(uses.clone()).map_err(|e| bad("uses", e))?;
             manifest.json["uses"] = uses;
         }
-        if let Some(modules) = modules {
-            manifest.extras.modules =
-                serde_json::from_value(modules.clone()).map_err(|e| bad("modules", e))?;
-            manifest.json["modules"] = modules;
+        for (key, value) in &typescript {
+            manifest.json[key] = value.clone();
         }
-        if let Some(imports) = imports {
-            manifest.extras.imports =
-                serde_json::from_value(imports.clone()).map_err(|e| bad("imports", e))?;
-            manifest.json["imports"] = imports;
-        }
+        manifest.extras.typescript = typescript;
         Ok(manifest)
     }
 
@@ -405,12 +399,21 @@ impl PackageManifest {
         Ok(self.descriptor(&members)?.map(|d| d.bytes(&members)))
     }
 
-    /// The icon, skill, guards, module, contract and token icon paths.
+    /// The icon, skill, guards, contract and token icon paths, and the
+    /// TypeScript files of a release that has them.
     fn assets(&self) -> impl Iterator<Item = &str> {
         let mut paths: Vec<&str> = (self.icon.as_deref().into_iter())
             .chain(self.skills.iter().map(|skill| skill.path.as_str()))
             .chain(self.guards.as_deref())
-            .chain(self.extras.modules.values().map(String::as_str))
+            .chain(
+                (self
+                    .extras
+                    .typescript
+                    .get("modules")
+                    .and_then(Value::as_object))
+                .into_iter()
+                .flat_map(|modules| modules.values().filter_map(Value::as_str)),
+            )
             .chain(self.contracts.values().filter_map(|c| c.icon.as_deref()))
             .chain(self.contracts.values().filter_map(|c| match &c.token {
                 Some(crate::contracts::TokenEntry::Own(t)) => t.icon.as_deref(),
@@ -423,8 +426,14 @@ impl PackageManifest {
     }
 
     /// What a release packed or published now must say: `engine`, not an
-    /// old key, and a `version`. Only stored releases read without them.
+    /// old key, and a `version`, and no TypeScript. Only stored releases read
+    /// otherwise.
     pub(crate) fn new_release(&self) -> Result<(), ReleaseRejection> {
+        if !self.extras.typescript.is_empty() {
+            return Err(invalid(
+                "remove `modules` and `imports`; TypeScript belongs in a workflow, not in a package",
+            ));
+        }
         match self.old_engine_key {
             Some("contract") => {
                 return Err(invalid(
@@ -480,7 +489,7 @@ impl PackageManifest {
             check_path(path).map_err(invalid)?;
             if [MANIFEST, COMPONENT, DESCRIPTOR, PROVENANCE].contains(&path) {
                 return Err(invalid(format!(
-                    "an icon, skill, module or guards file cannot be {path}"
+                    "an icon, skill or guards file cannot be {path}"
                 )));
             }
         }
@@ -531,15 +540,6 @@ impl PackageManifest {
         for skill in &self.skills {
             std::str::from_utf8(&members[&skill.path])
                 .map_err(|_| invalid(format!("skill {} is not UTF-8 text", skill.path)))?;
-        }
-        for (name, path) in &self.extras.modules {
-            let text = std::str::from_utf8(&members[path])
-                .map_err(|_| invalid(format!("module {name} is not UTF-8 text")))?;
-            if text.trim().is_empty() || text.len() > MODULE_CAP {
-                return Err(invalid(format!(
-                    "module {name} must be 1 to {MODULE_CAP} bytes"
-                )));
-            }
         }
         if let Some(path) = &self.guards {
             crate::guards::PackageGuards::parse(&members[path], catalogue)
@@ -1231,6 +1231,49 @@ contracts:
             assert!(e.contains("claim.confirm: isVault must take"), "{e}");
         }
 
+        /// `same_as` copies rules, not an interface: the contract without the
+        /// function is the one named.
+        #[test]
+        fn same_as_needs_the_functions_in_both_interfaces() {
+            let rest = format!(
+                "contracts:\n  core: {{ addresses: {{ base: {ADDR} }} }}\n  prime: {{ addresses: {{ base: \"0x0000000000000000000000000000000000000002\" }} }}\ncalls:\n  core: {{ functions: {{ supply: {{ to: $wallet }} }} }}\n  prime: {{ same_as: core }}\n"
+            );
+            let pool = abi(&[("supply", &["address to"], &[])], &[]);
+            let other = abi(&[("deposit", &["address to"], &[])], &[]);
+            let files = |prime: &Vec<u8>| {
+                [
+                    ("abi/core.json", pool.clone()),
+                    ("abi/prime.json", prime.clone()),
+                ]
+            };
+            compiled(&rest, &files(&pool)).unwrap();
+            let e = compiled(&rest, &files(&other)).unwrap_err();
+            assert_eq!(
+                e,
+                "[contracts.prime] write supply is not a function in the ABI"
+            );
+        }
+
+        /// `calls` on a claimed contract compile but guard nothing and reach
+        /// no agent, as the reference says.
+        #[test]
+        fn calls_on_a_claimed_contract_guard_nothing() {
+            let m = manifest(
+                "  chains: [base]\n",
+                "contracts:\n  vault: { claim: { api: rust } }\ncalls:\n  vault: { functions: { supply: { to: $wallet } } }\n",
+            )
+            .unwrap();
+            let vault = abi(&[("supply", &["address to"], &[])], &[]);
+            let members = BTreeMap::from([("abi/vault.json".to_owned(), vault)]);
+            let descriptor = m.descriptor(&members).unwrap().unwrap();
+            let guards = descriptor
+                .guards("alice/example", &members, &crate::LocalCatalogue)
+                .unwrap();
+            assert!(guards.writes.is_empty());
+            let base = [aomi_sandbox::Chain::Evm(8453)];
+            assert_eq!(descriptor.guidance("alice/example", &base), "");
+        }
+
         #[test]
         fn the_answer_comes_from_a_contract_at_a_fixed_address() {
             let rest = "contracts:\n  registry:\n    claim: { api: rust }\n  atoken:\n    claim: { parent: registry }\npermissions:\n  http: [api.example.com]\n";
@@ -1540,6 +1583,48 @@ contracts:
             ));
             let same = pack("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913").envelope();
             assert_eq!(same.hash(), approved.hash());
+        }
+
+        #[test]
+        fn enabling_managed_wallets_or_instant_requires_new_approval() {
+            let envelope = |ask_only: Option<bool>| {
+                let dir = tempfile::tempdir().unwrap();
+                let mut manifest = String::from(
+                    "package:\n  name: exchange\n  display_name: Exchange\n  description: Test.\n  version: 1.0.0\n  engine: ^2.2\n",
+                );
+                if let Some(ask_only) = ask_only {
+                    manifest.push_str(&format!("wallet:\n  agent: true\n  default: ask\n  ask_only: {ask_only}\n  make_on: [connect]\n  note: Signs an approved order\n"));
+                }
+                std::fs::write(dir.path().join("aomi.yaml"), manifest).unwrap();
+                crate::Bundle::pack(
+                    dir.path(),
+                    None,
+                    &crate::LocalCatalogue,
+                    &crate::BuiltBy::spec(),
+                )
+                .unwrap()
+                .envelope()
+            };
+            let old = envelope(None);
+            let ask = envelope(Some(true));
+            let either = envelope(Some(false));
+            assert!(old.json().get("wallet").is_none());
+            assert_ne!(old.hash(), ask.hash());
+            assert_ne!(ask.hash(), either.hash());
+            let verified = |release: &crate::guards::Envelope,
+                            approved: &crate::guards::Envelope| {
+                let hash = format!("sha256:{}", approved.hash());
+                crate::guards::Envelope::verified(
+                    (&release.hash(), &release.json()),
+                    (Some(&hash), Some(&approved.json())),
+                )
+            };
+            assert!(!verified(&ask, &old));
+            assert!(!verified(&either, &ask));
+            // Even a narrower wallet requires a fresh review when its code changes.
+            assert!(!verified(&ask, &either));
+            assert!(verified(&ask, &ask));
+            assert!(verified(&old, &ask));
         }
 
         /// A14: a token-only label works in a spender list; a rate names

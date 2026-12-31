@@ -24,7 +24,7 @@ cargo build -p sandbox-abuse-guest --target wasm32-wasip2 --release --features d
 ```
 
 `svm-reader/` (package `sandbox-svm-reader-guest`) is a position reader built with aomi-sdk's
-`svm` feature alone (no EVM). Rebuild it after changing the SDK's reader glue or `wit/`:
+`svm` feature alone (no EVM), with a perp that names its market and facts about a position (contract 2.5). Rebuild it after changing the SDK's reader glue or `wit/`:
 
 ```sh
 cargo build -p sandbox-svm-reader-guest --target wasm32-wasip2 --release
@@ -37,6 +37,17 @@ request the test picks, so it can try what its grants refuse. It reports venue h
 ```sh
 cargo build -p sandbox-venue-reader-guest --target wasm32-wasip2 --release
 # copy target/wasm32-wasip2/release/sandbox_venue_reader_guest.wasm to sandbox/tests/fixtures/venue_reader.wasm
+```
+
+The committed `venue_reader.wasm` is a contract 2.2 build and also proves that a 2.2 component
+still loads. Keep a 2.2 build when you rebuild it for a newer contract.
+
+`wallet/` (package `sandbox-wallet-guest`) declares a managed wallet and tries its imports from a
+tool, a reader and the service handler (contract 2.3).
+
+```sh
+cargo build -p sandbox-wallet-guest --target wasm32-wasip2 --release
+# copy target/wasm32-wasip2/release/sandbox_wallet_guest.wasm to sandbox/tests/fixtures/wallet.wasm
 ```
 
 `guards/` (package `sandbox-guards-guest`) holds guards: one that checks a swap, and ones that try

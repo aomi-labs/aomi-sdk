@@ -173,7 +173,7 @@ impl PackageGuards {
     /// What `[contracts]` compiles to, alone or beside a `guards.json`, must be
     /// this build's format, each row's guard id under the package id: rows
     /// compiled before fail closed until the release is published again. A
-    /// release stored before 2.3 has an `evaluators` list, which names
+    /// release stored before contract 2.6 has an `evaluators` list, which names
     /// nothing any more.
     pub fn stored(
         mut value: serde_json::Value,
@@ -257,7 +257,7 @@ mod tests {
     use super::*;
 
     /// Rows `[contracts]` compiled beside a `guards.json` are held to this
-    /// build's format, as they are alone; a release stored before 2.3 still
+    /// build's format, as they are alone; a release stored before contract 2.6 still
     /// reads.
     #[test]
     fn rows_beside_a_guards_json_must_be_this_builds() {

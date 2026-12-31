@@ -1,7 +1,7 @@
 # aomi-sdk
 
 The guest SDK for Aomi packages. A package is a WebAssembly component for the
-`aomi:package@2.3.0` world (major 2, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
+`aomi:package@2.6.0` world (major 2, `aomi_sdk::WORLD`; WIT in [`wit/`](wit), the
 contract and its version rules in [`wit/CONTRACT.md`](wit/CONTRACT.md)), built for
 `wasm32-wasip2`. A package's `aomi.yaml` names its own `version` and the `engine` range of
 `aomi:package` versions it works with. The backend runs each call on a fresh sandboxed
@@ -55,6 +55,21 @@ with `aomi build migrate`. See the two examples:
 - [`examples/keyed-header`](examples/keyed-header): a builder key the host
   injects as the `x-api-key` header; the package checks `secrets::has` and
   returns the reply's evidence `record()`.
+
+## Service accounts
+
+A wallet declaration identifies the tools allowed to request setup. Each
+key starts in Ask. The host chooses the owner and key generation.
+`Ctx::managed_wallet` accepts a service account reference and public options.
+Its binding includes opaque public attributes and a sequence. Only a
+reviewed release may register a `Service` alongside its tools in `package!`.
+The handler is absent from tool discovery. The signing host separately
+invokes it to verify a proposal, reconstruct a review, and resolve receipts.
+The service request import never returns signing material. List the exact
+service endpoints in `wallet.hosts`. They must be a subset of `permissions.http`.
+Omitting the list denies service transport, even when a tool can read public
+data. Changing the release requires operator approval. Set `wallet.portfolio` to expose
+read-only account discovery without requiring an active delegation.
 
 ## The surface
 
@@ -219,6 +234,26 @@ their recorded replies, its exact outcome (`data`, `prepared` for a stage outcom
 file runs natively under `cargo test` and as the compiled component in the real
 sandbox (`aomi build test`, which also checks staged transactions against the
 package's `[contracts]` rows).
+
+`aomi-build-core record` writes a case from one live call, instead of by hand:
+
+```sh
+aomi-build-core record packages/evm-lend position-live --tool position --args '{}' \
+  --evm-wallet 0x… --rpc base=https://…
+```
+
+A package with a secret slot gets its value from an environment variable, and
+the case holds `test-<slot>` instead:
+
+```sh
+aomi-build-core record sdk/examples/keyed-header price-live --tool price \
+  --args '{"ids":["<mint>"]}' --secret JUPITER_API_KEY=MY_API_KEY
+```
+
+A case keeps a reply's body and its common headers, so read the file before
+committing it. A call is refused when it simulates, reads staged state, needs a
+continuation, sends a new time or signature on each run or depends on another
+reply header: write those by hand.
 
 With feature `testing` in the package's dev-dependencies, a case is one line:
 

@@ -14,6 +14,51 @@ use crate::{
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/mock-package");
 
+#[test]
+fn managed_wallet_permission_is_checked_even_if_the_guest_catches_a_refusal() {
+    use super::{Fixture, Host, Manifest, Mock};
+    use crate::Purpose;
+    let fixture = Fixture::parse(include_str!(
+        "../../../testdata/mock-package/fixtures/quote.json"
+    ))
+    .unwrap();
+    let manifest = Manifest::read(std::path::Path::new(DIR)).unwrap();
+    let host = Mock::new(&fixture, manifest);
+    let _ = host.managed_wallet(Purpose::Lookup, "testnet", None, "{}".into());
+    assert_eq!(
+        host.state.borrow().failure.as_ref().unwrap().code,
+        "sign_not_declared"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("aomi.yaml");
+    let policy = "wallet:\n  agent: true\n  default: ask\n  ask_only: false\n  make_on: [connect]\n  note: Signs an approved order\n";
+    std::fs::write(&path, policy.replace("connect", "invalid name")).unwrap();
+    assert!(Manifest::read(dir.path()).is_err());
+    std::fs::write(path, policy).unwrap();
+    let manifest = Manifest::read(dir.path()).unwrap();
+    let host = Mock::new(&fixture, manifest);
+    assert!(
+        host.managed_wallet(Purpose::Lookup, "testnet", None, "{}".into())
+            .unwrap()
+            .is_none()
+    );
+    assert!(host.state.borrow().failure.is_none());
+    let host = std::rc::Rc::new(host);
+    crate::testing::host::with_host(host.clone(), || {
+        let _ = crate::service_request("{}");
+    });
+    assert_eq!(
+        host.state.borrow_mut().failure.take().unwrap().code,
+        "sign_not_declared"
+    );
+    let _ = host.managed_wallet(Purpose::Reserve, "testnet", None, "{}".into());
+    assert_eq!(
+        host.state.borrow().failure.as_ref().unwrap().code,
+        "sign_not_declared"
+    );
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 struct QuoteArgs {
     amount: String,

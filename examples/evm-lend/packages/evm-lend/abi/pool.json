@@ -84,5 +84,17 @@
         "type": "uint256"
       }
     ]
+  },
+  {
+    "type": "function",
+    "name": "getReservesList",
+    "stateMutability": "view",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address[]"
+      }
+    ]
   }
 ]

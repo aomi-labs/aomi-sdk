@@ -10,6 +10,7 @@ aomi-sandbox = { path = "../../sandbox" }
 aomi-sdk = { version = "8", features = ["evm"] }
 async-trait = "0.1"
 erc4626 = { path = "packages/erc4626" }
+evm-lend = { path = "../evm-lend/packages/evm-lend" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { version = "1.47.0", features = ["macros", "rt"] }

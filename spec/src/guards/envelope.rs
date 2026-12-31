@@ -22,6 +22,13 @@ pub struct Envelope {
     pub secrets: Vec<Slot>,
     pub transactions: Vec<Family>,
     pub signatures: Vec<Signature>,
+    /// Managed signing is a separate capability. Preserve the hash of
+    /// releases that predate it, including already approved envelopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wallet: Option<aomi_sandbox::WalletPolicy>,
+    /// An operator approves the exact bundle implementing this wallet policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_release: Option<String>,
     /// sha256 (hex) of the guards file.
     pub guards: Option<String>,
     /// Left out of the JSON for a release without `[contracts]`, so it hashes
@@ -129,6 +136,8 @@ impl Envelope {
             secrets: set(secrets),
             transactions: set(transactions),
             signatures: set(signatures),
+            wallet: None,
+            service_release: None,
             guards: guards.map(|bytes| hex::encode(Sha256::digest(bytes))),
             contracts: contracts.map(|contracts| Contracts {
                 // Hashed in the old bare spelling, so stored approvals still match.
@@ -232,7 +241,8 @@ impl Envelope {
     /// signature kind is approved; each slot has an approved slot of the same
     /// name, owner and use whose hosts cover its own; each signature's domains
     /// and primary types are within an approved one of its kind; the guards
-    /// file, the `[contracts]` boundary and the derived hash are the same, and
+    /// file, the `[contracts]` boundary, the derived hash and any wallet with
+    /// its service release (whose digest covers the policy) are the same, and
     /// each reader's requests are approved ones.
     pub fn within(&self, approved: &Self) -> bool {
         let subset = |ours: &[String], theirs: &[String]| ours.iter().all(|x| theirs.contains(x));
@@ -256,9 +266,14 @@ impl Envelope {
         let readers = self.readers.iter().all(|(name, grants)| {
             (approved.readers.get(name)).is_some_and(|a| grants.iter().all(|g| a.contains(g)))
         });
+        let wallet = self.wallet.is_none()
+            || (self.service_release.is_some()
+                && self.service_release == approved.service_release
+                && self.wallet == approved.wallet);
         subset(&self.hosts, &approved.hosts)
             && readers
             && (approved.readers.is_empty() || !self.readers.is_empty())
+            && wallet
             && slots
             && self
                 .transactions
@@ -387,5 +402,68 @@ mod tests {
         assert!(row(&legacy, None).is_err(), "declared guards, none bound");
         let lying = (hash(&approved), widened.json());
         assert!(Envelope::bound((&lying.0, &lying.1), Some(&wide), None).is_err());
+    }
+
+    /// The two additions of contract 2.3 in one envelope: neither approval
+    /// covers a change to the other.
+    #[test]
+    fn a_wallet_and_reader_grants_are_approved_together() {
+        let grant = |path: &str| -> HttpGrant {
+            serde_json::from_value(json!({
+                "host": "api.venue.test", "method": "GET", "path": path,
+            }))
+            .unwrap()
+        };
+        let with = |wallet: bool, release: &str, paths: &[&str]| {
+            let mut envelope = Envelope::new(["api.venue.test".to_owned()], [], [], [], None, None);
+            if wallet {
+                envelope.wallet = Some(aomi_sandbox::WalletPolicy {
+                    agent: true,
+                    default: aomi_sandbox::InitialWalletMode::Ask,
+                    ask_only: true,
+                    make_on: vec!["connect".into()],
+                    hosts: vec![],
+                    portfolio: false,
+                    note: "Enable access".into(),
+                    deposit: None,
+                });
+                envelope.service_release = Some(release.into());
+            }
+            if paths.is_empty() {
+                return envelope;
+            }
+            let grants = paths.iter().map(|path| grant(path)).collect();
+            envelope.with_readers(&BTreeMap::from([("accounts".to_owned(), grants)]))
+        };
+        let verified = |release: &Envelope, approved: &Envelope| {
+            let hash = |e: &Envelope| format!("sha256:{}", e.hash());
+            Envelope::verified(
+                (&hash(release), &release.json()),
+                (Some(&hash(approved)), Some(&approved.json())),
+            )
+        };
+        let approved = with(true, "one", &["/a", "/b"]);
+        assert!(verified(&approved, &approved));
+        // Fewer grants under the same reviewed release are narrower.
+        assert!(verified(&with(true, "one", &["/a"]), &approved));
+        // Reads alone need no wallet approval, whatever the release.
+        assert!(verified(&with(false, "", &["/a"]), &approved));
+        let mut hosts = with(true, "one", &["/a", "/b"]);
+        (hosts.wallet.as_mut().unwrap().hosts).push("quotes.example".into());
+        for wider in [
+            with(true, "one", &["/a", "/c"]),
+            with(true, "one", &[]),
+            with(true, "two", &["/a", "/b"]),
+            hosts,
+        ] {
+            assert!(!verified(&wider, &approved));
+        }
+        let reads = with(false, "", &["/a", "/b"]);
+        assert!(!verified(&approved, &reads), "a wallet needs approval");
+        // Neither field appears in an envelope that does not use it.
+        let plain = with(false, "", &[]).json();
+        for key in ["wallet", "service_release", "readers"] {
+            assert!(plain.get(key).is_none(), "{key}");
+        }
     }
 }

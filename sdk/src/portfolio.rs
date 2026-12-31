@@ -35,16 +35,17 @@ use crate::bindings::aomi::package::types::{ReadContext, ReaderDef};
 use crate::export::{Export, IsReader};
 use crate::{Result, err};
 
-use crate::bindings::aomi::package::quotes::Quote;
-pub use crate::bindings::aomi::package::quotes::{PerpQuote, RangeState};
+pub use crate::bindings::aomi::package::facts::{Amount, Backing, Depth, Fact, Rate};
+pub use crate::bindings::aomi::package::quotes::RangeState;
 /// What a venue says in its own terms, reported beside the positions a read
-/// returns: `Holding::report` and `Account::report`.
+/// returns: `Holding::report` and `Account::report`. A perp position takes
+/// its holding through [`Perp::holding`].
 pub mod venue {
     use crate::{Result, err};
 
     pub use crate::bindings::aomi::package::venue::{Account, Holding, Instrument, Side};
 
-    fn refused(accepted: bool, what: &str) -> Result<()> {
+    pub(super) fn refused(accepted: bool, what: &str) -> Result<()> {
         if accepted {
             return Ok(());
         }
@@ -141,6 +142,15 @@ impl ReadCtx {
         }
     }
 
+    /// How much the host wants from this read. A native build is asked for
+    /// positions.
+    pub fn depth(&self) -> Depth {
+        #[cfg(target_arch = "wasm32")]
+        return crate::bindings::aomi::package::facts::wanted();
+        #[cfg(not(target_arch = "wasm32"))]
+        Depth::Position
+    }
+
     /// EVM reads at this context's block (latest when unpinned).
     pub fn evm(&self) -> Result<crate::chain::Evm> {
         let view = match self.block {
@@ -149,6 +159,24 @@ impl ReadCtx {
         };
         Ok(crate::chain::evm(self.chain_id()?).at(view))
     }
+}
+
+/// States `fact` about the position with this contract and id, returned by
+/// this read or, past [`Depth::Position`], asked about. On native builds
+/// nothing checks or keeps it.
+pub fn state(contract: impl AssetId, id: Option<&str>, fact: Fact) -> Result<()> {
+    let contract = contract.id();
+    #[cfg(target_arch = "wasm32")]
+    let accepted = crate::bindings::aomi::package::facts::set(&contract, id, &fact);
+    #[cfg(not(target_arch = "wasm32"))]
+    let accepted = {
+        let _ = (contract, id, fact);
+        true
+    };
+    if accepted {
+        return Ok(());
+    }
+    Err(err("invalid_fact", "position fact refused"))
 }
 
 /// One of the four item shapes a reader takes ([`Item`] in the WIT).
@@ -365,6 +393,12 @@ macro_rules! kinds {
                 self
             }
 
+            /// Something more about it ([`state`]). Name its id first.
+            pub fn fact(self, fact: Fact) -> Result<Self> {
+                state(self.0.contract.as_str(), self.0.id.as_deref(), fact)?;
+                Ok(self)
+            }
+
             pub fn is_empty(&self) -> bool {
                 self.0.legs.is_empty()
             }
@@ -394,7 +428,7 @@ kinds! {
     Staked => Staked;
     /// Something to claim: `Claim::new(queue).id(request).claimable(asset, n)`.
     Claim => Claim;
-    /// A perp: `Perp::new(market).id(key).long(asset, size).collateral(asset, margin)`.
+    /// A perp: `Perp::new(market).id(key).collateral(asset, margin).holding(holding)?`.
     Perp => Perp;
     /// Pays on an outcome: `Contingent::new(market).id(outcome).outcome(token, shares)`.
     Contingent => Contingent;
@@ -441,22 +475,6 @@ impl PoolShare {
     }
 }
 
-// Bind a quote to the immutable identity of the finished position. On native
-// builds the reader can still be tested without a component host.
-fn quoted(p: Position, quote: Quote) -> Result<Position> {
-    let id =
-        p.id.as_deref()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| err("invalid_quote", "a quoted position needs an id"))?;
-    #[cfg(target_arch = "wasm32")]
-    if !crate::bindings::aomi::package::quotes::set(&p.contract, id, quote) {
-        return Err(err("invalid_quote", "position quote refused"));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = (id, quote);
-    Ok(p)
-}
-
 impl Concentrated {
     pub fn range(mut self, lower: i32, upper: i32, liquidity: u128) -> Self {
         self.0.range = Some(TickRange {
@@ -474,7 +492,19 @@ impl Concentrated {
     }
     /// Finish a range with the pool's current tick or active bin.
     pub fn at(self, state: RangeState) -> Result<Position> {
-        quoted(self.0, Quote::Range(state))
+        let p = self.0;
+        let id = (p.id.as_deref().filter(|s| !s.is_empty()))
+            .ok_or_else(|| err("invalid_quote", "a quoted position needs an id"))?;
+        #[cfg(target_arch = "wasm32")]
+        {
+            use crate::bindings::aomi::package::quotes::{Quote, set};
+            if !set(&p.contract, id, Quote::Range(state)) {
+                return Err(err("invalid_quote", "position quote refused"));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (id, state);
+        Ok(p)
     }
 }
 
@@ -531,15 +561,20 @@ impl Claim {
 }
 
 impl Perp {
-    /// Finish a USD-settled position with the venue's quote, in microdollars.
-    pub fn quoted(self, quote: PerpQuote) -> Result<Position> {
-        quoted(self.0, Quote::Perp(quote))
-    }
-    pub fn long(self, asset: impl AssetId, size: impl ToString) -> Self {
-        self.leg(LegRole::Long, asset, size)
-    }
-    pub fn short(self, asset: impl AssetId, size: impl ToString) -> Self {
-        self.leg(LegRole::Short, asset, size)
+    /// Finish with the market the position is in, as the venue names it. The
+    /// position needs an id. On native builds nothing checks or keeps it.
+    pub fn holding(self, holding: venue::Holding) -> Result<Position> {
+        let id = self.0.id.as_deref().unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        let accepted =
+            crate::bindings::aomi::package::venue::hold_position(&self.0.contract, id, &holding);
+        #[cfg(not(target_arch = "wasm32"))]
+        let accepted = {
+            let _ = holding;
+            !id.is_empty()
+        };
+        venue::refused(accepted, "position holding")?;
+        Ok(self.0)
     }
     pub fn collateral(self, asset: impl AssetId, amount: impl ToString) -> Self {
         self.leg(LegRole::Collateral, asset, amount)

@@ -46,6 +46,8 @@ pub enum SignatureKind {
 pub struct PackageConfig {
     pub package: PackageInfo,
     #[serde(default)]
+    pub wallet: Option<WalletPolicy>,
+    #[serde(default)]
     pub secrets: Vec<SecretSlot>,
     #[serde(default)]
     pub network: Network,
@@ -61,6 +63,75 @@ pub struct PackageConfig {
     /// `[tools.<name>]`, by the tool's short name.
     #[serde(default)]
     pub tools: BTreeMap<String, ToolConfig>,
+}
+
+/// A wallet the package's service manages for each person, made only when they
+/// connect. It always starts in Ask.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WalletPolicy {
+    /// Always `true`.
+    pub agent: bool,
+    /// Always `ask`: a new wallet asks before it signs.
+    pub default: InitialWalletMode,
+    /// Whether the wallet can never sign instantly. When `false`, the person
+    /// may allow it.
+    pub ask_only: bool,
+    /// Whether the package can find the accounts a person already has at the
+    /// service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub portfolio: bool,
+    /// Which of the `permissions.http` hosts the service handler may call. None
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// The tools that may make the wallet, by short name. At least one.
+    pub make_on: Vec<String>,
+    /// What the wallet is for, shown to the person. At most 256 bytes.
+    pub note: String,
+    /// The tool whose transactions fund the account from the person's own
+    /// wallet. Verified releases only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deposit: Option<OwnerDeposit>,
+}
+
+/// How a person funds a managed wallet's account.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDeposit {
+    /// The deposit tool's short name.
+    pub tool: String,
+    /// The EVM chain id the deposit is sent on.
+    pub chain: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum InitialWalletMode {
+    Ask,
+}
+
+impl WalletPolicy {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !self.agent
+            || self.make_on.is_empty()
+            || self.make_on.iter().any(|name| {
+                name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            })
+            || self.note.trim().is_empty()
+            || self.note.len() > 256
+        {
+            return Err(Error::new(
+                ErrorCode::ContractMismatch,
+                "wallet requires agent, explicit setup tools and a short note",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// What `describe()` does not say about a tool.
@@ -86,29 +157,37 @@ pub struct PackageInfo {
     pub name: String,
 }
 
-/// One `[[secrets]]` slot. Exactly one use: `header` (with optional `format`),
+/// A key the package's requests need, used in exactly one way: `header`,
 /// `query`, `hmac` or `reveal`.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SecretSlot {
+    /// The slot's name, used when setting its value.
     pub name: String,
-    /// Help text shown in Build and the Library when configuring this secret.
+    /// Help text shown in Build and the Library where the value is entered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub description: Option<String>,
+    /// Whose key it is: `builder` for yours, `person` for each user's own.
     pub owner: SecretOwner,
+    /// Whether a tool call fails when no value is set.
     #[serde(default)]
     pub required: bool,
-    /// The hosts this slot is injected into.
+    /// The hosts that receive the value, each also in `permissions.http`.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// The request header that carries the value.
     pub header: Option<String>,
-    /// `Bearer {}`-style template for `header`.
+    /// With `header`: the text around the value, such as `Bearer {}`.
     pub format: Option<String>,
+    /// The query parameter that carries the value.
     pub query: Option<String>,
+    /// Whether the code may sign with the value, without seeing it.
     #[serde(default)]
     pub hmac: bool,
+    /// With `hmac`: how the key is written, `utf8` or `base64`.
     #[serde(default)]
     pub encoding: SecretEncoding,
+    /// Whether the code may read the value itself. `builder` keys only.
     #[serde(default)]
     pub reveal: bool,
 }
@@ -156,24 +235,30 @@ pub struct Capabilities {
     pub signatures: Vec<SignatureCapability>,
 }
 
+/// One kind of message a package may ask a person to sign.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SignatureCapability {
+    /// The kind of message: `evm-typed-data`, `evm-message` or `svm-message`.
     pub kind: SignatureKind,
+    /// For typed data: the domains it may be for.
     #[serde(default)]
     pub domains: Vec<SignatureDomain>,
+    /// For typed data: the message types allowed.
     #[serde(default)]
     pub primary_types: Vec<String>,
 }
 
-/// A typed-data domain a package may ask to sign. One with a `chain_id`
-/// names its `verifying_contract`; one without is chain-independent (Circle
-/// Gateway's `GatewayWallet`) and matches only a domain with no `chainId`
-/// and exactly its `name`, `version` and `verifying_contract`.
+/// A typed-data domain. With `chain_id` it needs `verifying_contract`; without
+/// one it matches only messages that name no chain.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SignatureDomain {
+    /// The domain's EVM chain id.
     pub chain_id: Option<u64>,
+    /// The contract that checks the signature.
     pub verifying_contract: Option<String>,
+    /// The domain's name.
     pub name: Option<String>,
+    /// The domain's version.
     pub version: Option<String>,
 }
 
@@ -191,12 +276,16 @@ impl SignatureDomain {
     }
 }
 
-/// `[limits]` as written; [`crate::Limits::new`] clamps it.
+/// Limits for each tool call.
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
 pub struct LimitsConfig {
+    /// Seconds a call may take: 30 when left out, at most 120.
     pub timeout_s: Option<u64>,
+    /// Memory in MiB: 64 when left out, at most 256.
     pub memory_mib: Option<u64>,
+    /// HTTP requests: 16 when left out, at most 64.
     pub http_requests: Option<u32>,
+    /// Chain reads: 32 when left out, at most 128.
     pub chain_reads: Option<u32>,
 }
 
@@ -260,26 +349,73 @@ pub fn permission_sections(
 }
 
 impl PackageConfig {
-    /// The host-enforced part of an `aomi.yaml`: `package.name` and
-    /// `permissions`. The full file is checked by `aomi-spec`.
+    /// Host permissions for both native fixtures and WASM calls.
+    pub fn permission_fields(
+        node: &crate::yaml::Node,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let permissions = node
+            .get("permissions")
+            .map(crate::yaml::Node::json)
+            .unwrap_or_default();
+        let mut root = permission_sections(&permissions);
+        if let Some(wallet) = node.get("wallet") {
+            root.insert("wallet".into(), wallet.json());
+        }
+        root
+    }
+
+    /// The package name and host permissions. The full file is checked by aomi-spec.
     pub fn from_aomi_yaml(text: &str) -> Result<Self, String> {
         let node = crate::yaml::load(text)?;
         let name = node
             .get("package")
             .and_then(|p| p.get("name"))
             .map(crate::yaml::Node::json);
-        let permissions = node
-            .get("permissions")
-            .map(crate::yaml::Node::json)
-            .unwrap_or_default();
-        let mut root = permission_sections(&permissions);
+        let mut root = Self::permission_fields(&node);
         root.insert("package".into(), serde_json::json!({ "name": name }));
         serde_json::from_value(serde_json::Value::Object(root)).map_err(|e| e.to_string())
+    }
+
+    /// A service never inherits the guest's secrets or general HTTP access.
+    /// Only a portfolio read can make ordinary requests to service hosts.
+    #[cfg(any(feature = "runtime", test))]
+    pub(crate) fn for_service(&self, portfolio: bool) -> Result<Self, Error> {
+        let policy = self
+            .wallet
+            .as_ref()
+            .filter(|w| !portfolio || w.portfolio)
+            .ok_or_else(|| Error::new(ErrorCode::SignNotDeclared, "undeclared service"))?;
+        let mut service = self.clone();
+        service.secrets.clear();
+        service.readers.clear();
+        if portfolio {
+            service
+                .network
+                .hosts
+                .retain(|host| policy.hosts.contains(host));
+            service
+                .network
+                .pace
+                .retain(|p| policy.hosts.contains(&p.host));
+        } else {
+            service.network = Network::default();
+        }
+        Ok(service)
     }
 
     /// Checks what the host relies on. Failures are `contract_mismatch`.
     pub fn validate(&self) -> Result<(), Error> {
         let fail = |message: String| Err(Error::new(ErrorCode::ContractMismatch, message));
+        if let Some(policy) = &self.wallet {
+            policy.validate()?;
+            for host in &policy.hosts {
+                if !self.network.hosts.contains(host) {
+                    return fail(format!(
+                        "wallet.hosts requires an exact permissions.http entry for {host:?}"
+                    ));
+                }
+            }
+        }
         let name = &self.package.name;
         if name.is_empty()
             || !name
@@ -530,6 +666,35 @@ timeout_s = 45
     }
 
     #[test]
+    fn service_egress_is_an_explicit_subset_and_preserves_rate_limits() {
+        let mut config: PackageConfig = toml::from_str(CIRCLE).unwrap();
+        assert!(config.for_service(true).is_err());
+        let approved = "gateway-api.circle.com";
+        config.wallet = Some(WalletPolicy {
+            agent: true,
+            default: InitialWalletMode::Ask,
+            ask_only: false,
+            portfolio: true,
+            hosts: vec![],
+            make_on: vec!["connect".into()],
+            note: "Authorize a service account".into(),
+            deposit: None,
+        });
+        config.network.hosts.push("quotes.example".into());
+        let empty = config.for_service(true).unwrap();
+        assert!(empty.network.hosts.is_empty() && empty.network.pace.is_empty());
+        config.wallet.as_mut().unwrap().hosts.push(approved.into());
+        let read = config.for_service(true).unwrap();
+        assert_eq!(read.network.hosts, [approved]);
+        assert!(read.pace(approved).is_some());
+        assert!(read.secrets.is_empty());
+        assert!(config.for_service(false).unwrap().network.hosts.is_empty());
+        assert!(config.network.hosts.iter().any(|h| h == "quotes.example"));
+        config.wallet.as_mut().unwrap().portfolio = false;
+        assert!(config.for_service(true).is_err());
+    }
+
+    #[test]
     fn refuses_a_duration_that_overflows() {
         assert!(parse_duration("18446744073709551615m").is_err());
         assert_eq!(parse_duration("2m"), Ok(Duration::from_secs(120)));
@@ -545,5 +710,40 @@ timeout_s = 45
         let error = config.validate().unwrap_err();
         assert_eq!(error.code, ErrorCode::ContractMismatch);
         assert!(error.message.contains("evil.example"), "{error}");
+    }
+
+    #[test]
+    fn managed_keys_always_start_in_ask_and_require_connect() {
+        let source = "package:\n  name: exchange\nwallet:\n  agent: true\n  default: ask\n  ask_only: false\n  make_on: [connect]\n  note: Signs an approved order\n";
+        let config = PackageConfig::from_aomi_yaml(source).unwrap();
+        config.validate().unwrap();
+        assert!(!config.wallet.as_ref().unwrap().ask_only);
+        let mut config = config;
+        assert!(config.wallet.as_ref().unwrap().hosts.is_empty());
+        config
+            .wallet
+            .as_mut()
+            .unwrap()
+            .hosts
+            .push("service.example".into());
+        config.network.hosts = vec!["quotes.example".into()];
+        assert!(config.validate().is_err());
+        config.network.hosts.push("service.example".into());
+        config.validate().unwrap();
+        assert!(
+            PackageConfig::from_aomi_yaml(&source.replace("default: ask", "default: instant"))
+                .is_err()
+        );
+        for invalid in [
+            source.replace("[connect]", "[]"),
+            source.replace("agent: true", "agent: false"),
+        ] {
+            assert!(
+                PackageConfig::from_aomi_yaml(&invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
     }
 }
