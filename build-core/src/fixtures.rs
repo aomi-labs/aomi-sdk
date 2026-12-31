@@ -24,17 +24,18 @@ use aomi_sandbox::bindings::aomi::package::types::{
     ChainFamily, ContinuationData, PreparedReply, SignReply, SignRequest, StageKind, Wallet,
     WalletKind,
 };
+use aomi_sandbox::guard::GuardModule;
 use aomi_sandbox::trace::Summary;
 use aomi_sandbox::{
-    Binding, CallContext, CallOutput, Capabilities, Chain, Error, ErrorCode, HostServices, Outcome,
-    PackageConfig, PackageModule, Purpose, ReadReply, Sandbox, SecretOwner, SimRequest, SimResult,
-    View,
+    Binding, CallContext, CallOutput, Capabilities, Chain, Error, ErrorCode, HostServices,
+    HttpRecord, Outcome, PackageConfig, PackageModule, Purpose, ReadReply, Sandbox, SecretOwner,
+    SimRequest, SimResult, View,
 };
 use aomi_sdk::fixture::{
     self, AgentChain, Exchanges, Fixture, Observed, Replies, Seen, hex, unhex, verdict,
 };
 use aomi_spec::guards::PackageGuards;
-use aomi_spec::{Bundle, EvaluatorIds, Release};
+use aomi_spec::{Bundle, LocalCatalogue, Release};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -48,12 +49,10 @@ use crate::record::Live;
 fn host_checks() -> Value {
     json!({
         "publish": [
-            "evaluator deployments compared with Aomi's built-in rows",
             "blocking [contracts] checks on transfers and approvals of catalogue tokens",
-            "verify coverage: whether builtin/evm|svm/<protocol> covers each verify write",
         ],
         "stage": [
-            "Aomi's built-in rows and evaluators: verify writes, guards.json evaluators and tables, calls no [contracts] write declares",
+            "Aomi's built-in rows, guards.json tables, calls no [contracts] write declares",
             "approval token standards from the host catalogue and other verified packages; approvals of any catalogue ERC-20 (approval_spender = true)",
             "Solana token-account owners (token_owner checks)",
             "signature chain scope, signer and continuation",
@@ -66,7 +65,7 @@ fn host_checks() -> Value {
 /// `only`) on its component: `wasm`, else `folder/package.wasm`. The package
 /// is packed and checked as `check` does first.
 pub async fn run(folder: &Path, wasm: Option<&Path>, only: &[String]) -> Result<Value, Refusal> {
-    let bundle = Bundle::pack(folder, wasm, &EvaluatorIds, &crate::built_by())?;
+    let bundle = Bundle::pack(folder, wasm, &LocalCatalogue, &crate::built_by())?;
     run_bundle(folder, &bundle, only).await
 }
 
@@ -77,7 +76,7 @@ pub async fn run_bundle(folder: &Path, bundle: &Bundle, only: &[String]) -> Resu
         .await?;
     let cases = cases(folder, only)?;
     let name = bundle.manifest().config.package.name.clone();
-    let package = Package::of(&sandbox, bundle, &checked.release)?;
+    let package = Package::of(&sandbox, bundle, &checked.release, checked.judges)?;
     if package.is_none() && !cases.is_empty() {
         return Err(Refusal::new(
             "fixture_invalid",
@@ -170,6 +169,7 @@ pub(crate) struct Package {
     config: PackageConfig,
     pace_key: String,
     guards: Option<PackageGuards>,
+    judges: Option<GuardModule>,
 }
 
 impl Package {
@@ -178,6 +178,7 @@ impl Package {
         sandbox: &Sandbox,
         bundle: &Bundle,
         release: &Release,
+        judges: Option<GuardModule>,
     ) -> Result<Option<Self>, Refusal> {
         let Some(wasm) = bundle.wasm() else {
             return Ok(None);
@@ -191,6 +192,7 @@ impl Package {
             pace_key: format!("local/{}", config.package.name),
             config,
             guards: release.guards.clone(),
+            judges,
         }))
     }
 
@@ -217,11 +219,13 @@ impl Package {
             traced.as_ref(),
             &replies.lock().unwrap(),
             &exchanges.lock().unwrap(),
-            records,
+            records.len(),
         )?;
         Ok(match &observed {
             Observed::Prepared(prepared) => Legs {
                 guards: self.guards.as_ref(),
+                judges: self.judges.as_ref(),
+                records: &records,
                 evm_wallet: fixture.evm_wallet.as_deref(),
                 svm_wallet: fixture.svm_wallet.as_deref(),
                 svm_cluster: fixture.svm_cluster.as_deref(),
@@ -238,7 +242,7 @@ impl Package {
         chains: Vec<AgentChain>,
         upstream: Upstream,
         services: Arc<dyn HostServices>,
-    ) -> Result<(Observed, usize, Option<Summary>), String> {
+    ) -> Result<(Observed, Vec<HttpRecord>, Option<Summary>), String> {
         let mut config = self.config.clone();
         let unlisted = &fixture.unlisted;
         config.network.hosts.retain(|host| !unlisted.contains(host));
@@ -325,24 +329,24 @@ fn context(fixture: &Fixture, chains: Vec<AgentChain>) -> CallContext {
 }
 
 /// What the call produced, in the form a fixture's `expect` is written in,
-/// its HTTP record count and the trace summary it set.
+/// its HTTP records and the trace summary it set.
 fn observe(
     output: Result<CallOutput, Error>,
     capabilities: &Capabilities,
-) -> Result<(Observed, usize, Option<Summary>), String> {
+) -> Result<(Observed, Vec<HttpRecord>, Option<Summary>), String> {
     let refused = |e: Error| Observed::Refused {
         code: e.code.as_str().to_owned(),
         message: e.message,
     };
     let out = match output {
         Ok(out) => out,
-        Err(e) => return Ok((refused(e), 0, None)),
+        Err(e) => return Ok((refused(e), Vec::new(), None)),
     };
     let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|e| e.to_string());
     if let Ok(outcome) = &out.result
         && let Err(e) = outcome.check_capabilities(capabilities)
     {
-        return Ok((refused(e), out.records.len(), None));
+        return Ok((refused(e), out.records, None));
     }
     let observed = match &out.result {
         Ok(Outcome::Data(reply)) => Observed::Data(parse(&reply.value)?),
@@ -353,7 +357,7 @@ fn observe(
             message: e.message.clone(),
         },
     };
-    Ok((observed, out.records.len(), out.trace))
+    Ok((observed, out.records, out.trace))
 }
 
 fn json_text(text: &str) -> Result<Value, String> {
@@ -743,6 +747,7 @@ mod tests {
             config,
             pace_key: "local/describe-http".into(),
             guards: None,
+            judges: None,
         };
         let case = json!({
             "tool":"get", "args":{"urls":[]}, "expect":{"data":[]},

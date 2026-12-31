@@ -41,7 +41,7 @@ pub struct AomiYaml {
     #[serde(default)]
     pub parts: IndexMap<String, Part>,
     /// The contracts the package works with, each under a label (`[a-z0-9-]`,
-    /// not `wallet` or `nonzero`) that the rest of the file uses.
+    /// not `wallet`, `nonzero` or `package`) that the rest of the file uses.
     #[serde(default)]
     pub contracts: IndexMap<String, ContractYaml>,
     /// The tokens the package touches, each under a label: that of its
@@ -307,8 +307,8 @@ pub struct Calls {
     /// payable in the ABI.
     #[serde(default)]
     pub payable: Vec<String>,
-    /// The id of one of Aomi's built-in guards, for checks that arguments alone
-    /// cannot make.
+    /// A Rust guard of this package, by its `NAME`, for what the rules
+    /// cannot say. It judges every EVM call to the contract, listed or not.
     #[serde(default)]
     pub guard: Option<String>,
     /// A few words for a function, at most 48 characters, such as
@@ -717,12 +717,10 @@ fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras
     }
 
     for label in file.calls.keys() {
-        let at = |e: String| format!("calls.{label}.{e}");
         let entry = contracts
             .get_mut(label)
             .and_then(Value::as_object_mut)
             .ok_or_else(|| format!("calls.{label}: {label} is not a contracts label"))?;
-        let family = family_of(entry, &file.contracts[label]);
         let calls = Calls::of(&file.calls, label)?;
         let functions = calls.functions.iter().flatten();
         let names: Vec<&String> = functions.clone().map(|(name, _)| name).collect();
@@ -758,12 +756,7 @@ fn compile(mut file: AomiYaml, permissions_json: Value) -> Result<(Value, Extras
             );
         }
         if let Some(guard) = &calls.guard {
-            if guard.contains('/') {
-                return Err(at(format!(
-                    "guard: write the builtin id alone, not {guard}"
-                )));
-            }
-            entry.insert("verify".into(), json!(format!("builtin/{family}/{guard}")));
+            entry.insert("verify".into(), json!(guard));
         }
     }
 
@@ -934,22 +927,6 @@ impl From<&TokenDefinition> for TokenJson {
             tags: d.tags.clone(),
             alias: d.alias.clone(),
         }
-    }
-}
-
-/// `evm` or `svm` for a contract's calls: its first address's chain, else
-/// its interface key.
-fn family_of(entry: &Map<String, Value>, c: &ContractYaml) -> &'static str {
-    if let Some(chain) = (entry.get("address"))
-        .and_then(Value::as_object)
-        .and_then(|a| a.keys().next())
-        && let Some((_, family, _)) = crate::vocabulary::CHAINS.iter().find(|(n, ..)| n == chain)
-    {
-        return crate::vocabulary::word(*family);
-    }
-    match c.idl.is_some() || c.claim.as_ref().is_some_and(|c| c.account.is_some()) {
-        true => "svm",
-        false => "evm",
     }
 }
 

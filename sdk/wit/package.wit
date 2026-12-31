@@ -1,7 +1,7 @@
 // aomi:package — the frozen contract between a sandboxed package and the Aomi backend.
 // Contract version 2. Design: CONTRACT.md in this folder. Every host check named below
 // fails the call with one named error line (CONTRACT.md §9) unless it says otherwise.
-package aomi:%package@2.5.0;
+package aomi:%package@2.7.0;
 
 interface types {
   /// A JSON document as UTF-8 text. The host parses it and refuses invalid JSON.
@@ -690,6 +690,130 @@ interface trace {
   set: func(summary: summary);
 }
 
+/// A package's own checks of a call to its contracts: what the call must be
+/// so the money goes where the person expects. `aomi.yaml` names one for a
+/// contract with `calls.<label>.guard`. The host runs it when an agent
+/// prepares a call and again right before the call is signed.
+///
+/// A guard is a pure function of `call`. It has no wallet, no secrets, no
+/// network and no clock: calling any import but the ones Rust's std needs to
+/// start ends the check, and the call then waits for the person.
+interface guard {
+  use types.{json, tool-error};
+
+  record evm-call {
+    chain-id: u64,
+    to: string,
+    /// Wei as a decimal string.
+    value: string,
+    data: list<u8>,
+  }
+
+  record account {
+    /// None for a lookup-table entry the host could not read.
+    address: option<string>,
+    /// Who owns it, for a token account the host saw.
+    owner: option<string>,
+    signer: bool,
+    writable: bool,
+  }
+
+  record instruction {
+    program: string,
+    data: list<u8>,
+    accounts: list<account>,
+  }
+
+  record svm-transaction {
+    cluster: string,
+    instructions: list<instruction>,
+    /// The instructions that name this guard, by position.
+    at: list<u32>,
+  }
+
+  variant operation {
+    evm(evm-call),
+    svm(svm-transaction),
+  }
+
+  /// The reply of the package's own HTTP request the call came from.
+  record quote {
+    host: string,
+    body: json,
+    /// The unsigned Solana transactions for this wallet found in `body`, in
+    /// order, with their lookup tables read.
+    transactions: list<list<instruction>>,
+  }
+
+  record call {
+    operation: operation,
+    /// Who signs: the EVM sender or the Solana fee payer.
+    wallet: string,
+    /// Every wallet of the same person, on every chain, `wallet` included.
+    wallets: list<string>,
+    quote: option<quote>,
+    /// Unix seconds, from the host.
+    now: u64,
+  }
+
+  enum severity { warn, block }
+
+  record finding {
+    severity: severity,
+    /// One plain sentence, for the agent and the person.
+    message: string,
+  }
+
+  record report {
+    findings: list<finding>,
+    /// What the guard could not make sure of, one sentence each. With any,
+    /// the call is only partly covered.
+    gaps: list<string>,
+    /// A few words for the person on what it made sure of: "Credited to
+    /// your wallet".
+    says: option<string>,
+    /// Solana: other instructions of the transaction whose recipient the
+    /// guard knows (a venue's fee), by position.
+    known: list<u32>,
+  }
+
+  /// The package's guards, by the names `aomi.yaml` uses.
+  names: func() -> list<string>;
+
+  check: func(guard: string, call: call) -> result<report, tool-error>;
+}
+
+/// Calls that carry other calls: a tool puts steps that other packages
+/// prepared into one call. `open` gives them back, so each is checked by its
+/// own package's rules. Pure functions, run like a guard: no HTTP, no chain
+/// reads, no clock. The same input always gives the same answer, and a call
+/// that cannot be read completely is an error, never a partial or an empty
+/// list.
+interface wrap {
+  use types.{tool-error};
+  use guard.{evm-call};
+
+  record opened {
+    /// Every call the wallet itself makes inside, in order. At least one.
+    steps: list<evm-call>,
+    /// Who brings these steps to the wallet, when that needs the wallet's
+    /// signed permission. None when the wallet's own transaction is enough.
+    delegate: option<string>,
+  }
+
+  /// The tools whose EVM calls the package opens, by short name. The host
+  /// fills their `steps` and `route` arguments (CONTRACT.md §2c).
+  tools: func() -> list<string>;
+
+  /// What `wallet` does in `call`, which `tool` prepared for it.
+  open: func(tool: string, call: evm-call, wallet: string) -> result<opened, tool-error>;
+
+  /// The same call with `context`, the host's finished permission for the
+  /// opened steps, in its place. Nothing else changes, and a call that
+  /// already has one takes another. An error when `delegate` is none.
+  seal: func(tool: string, call: evm-call, wallet: string, context: list<u8>) -> result<evm-call, tool-error>;
+}
+
 world %package {
   // HTTP. Host checks: HTTPS, host listed in [network], public IP, pacing; injects
   // declared secret slots; refuses redirects; records every reply (CONTRACT.md §6).
@@ -737,4 +861,13 @@ world %package {
 
   /// The read-only door for position readers.
   export reader;
+}
+
+/// The package as the SDK builds it. The host links `%package`; it asks for
+/// `guard` only when `aomi.yaml` names one and for `wrap` only where the
+/// component has it, so a component without them loads.
+world guarded-package {
+  include %package;
+  export guard;
+  export wrap;
 }

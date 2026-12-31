@@ -18,7 +18,7 @@ use aomi_sandbox::{
 use aomi_sdk::fixture::{
     self, AgentChain, EvmRead, Exchange, Expect, Fixture, Observed, Reply, Request, Seen, SvmRead,
 };
-use aomi_spec::{Bundle, CHAINS, EvaluatorIds};
+use aomi_spec::{Bundle, CHAINS, LocalCatalogue};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -122,12 +122,12 @@ impl Record {
         let args = serde_json::from_str(&self.args)
             .map_err(|e| refused(format!("--args is not JSON: {e}")))?;
         let wasm = compile::component(&self.folder, self.wasm, false, false, false)?;
-        let bundle = Bundle::pack(&self.folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
+        let bundle = Bundle::pack(&self.folder, wasm.as_deref(), &LocalCatalogue, &built_by())?;
         let sandbox = Sandbox::local_only().map_err(|e| Refusal::new("sandbox", e.to_string()))?;
         let checked = bundle
             .check(&sandbox, "local", &aomi_spec::TokenRegistry::default())
             .await?;
-        let package = Package::of(&sandbox, &bundle, &checked.release)?
+        let package = Package::of(&sandbox, &bundle, &checked.release, checked.judges)?
             .ok_or_else(|| refused("a text-only package has no tools".into()))?;
         let config = &bundle.manifest().config;
         if let Some((slot, _)) = (self.secret.iter()).find(|(slot, _)| config.slot(slot).is_none())

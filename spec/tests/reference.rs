@@ -145,14 +145,22 @@ Name an argument as the ABI does. Use its position in quotes (`"0"`) when it has
 | --- | --- | --- |
 | `$wallet` | The person's connected wallet. | `address`, `bytes32`, Solana signer accounts |
 | `$<label>` | That contract, on the same chain. It needs an address on every chain of this one. | `address` |
+| `$package` | Any contract of this package on the same chain. | `address` |
 | `$nonzero` | Anything but zero, `false` or empty. | Any EVM argument except a whole struct |
 | `1`, `true`, `"0x..."` | Exactly this value. Quote addresses, hex and numbers above 9223372036854775807. | Any EVM argument |
 | `1..=5000` | A whole number in this range, both ends included. | EVM integers |
+| `{ max: 1000 }` | At most this amount, in base units. Quote numbers above 18446744073709551615. | EVM unsigned integers |
+| `{ within: 30m }` | A deadline in unix seconds that has not passed and is at most this far ahead (`s`, `m`, `h` or `d`). | EVM unsigned integers |
+| `{ same_as: order.token }` | The value of another argument of the same call. | An EVM argument of the same type |
 | `"0x01$any(32)$wallet"` | Exactly these bytes, with the wallet's 20 bytes at `$wallet` and any `n` bytes at `$any(n)`. | `bytes` |
 | `[1, 2]`, `[$router, $wallet]` | Any one of these. | As each value |
 | `{ token_owner: $wallet }` | A token account that belongs to the person. | Solana accounts |
 
 Solana instructions take only `$wallet` and `{ token_owner: $wallet }`, both on accounts.
+
+### What if a rule cannot say it?
+
+Write the check in Rust: implement `aomi_sdk::guard::Guard`, list it in `package!` and name it with `guard`. It judges every EVM call to the contract, also of a function that `functions` does not list, and every Solana transaction with an instruction that `functions` lists.
 
 ### Can `calls` cover contracts found by a `claim` rule?
 
@@ -257,8 +265,11 @@ fn reference_is_complete_and_valid_mdx() {
         .flat_map(|s| s.tables.iter().map(|(_, name)| *name))
         .collect();
     let typed: BTreeSet<&str> = (schema["definitions"].as_object().unwrap().iter())
-        // `Expect`'s one-field type is in the table of guard words.
-        .filter(|(name, d)| d.get("properties").is_some() && *name != "TokenOwner")
+        // `Expect`'s one-field types are in the table of guard words.
+        .filter(|(name, d)| {
+            d.get("properties").is_some()
+                && !["TokenOwner", "Max", "Within", "SameAs"].contains(&name.as_str())
+        })
         .map(|(name, _)| name.as_str())
         .collect();
     assert_eq!(shown, typed);
@@ -331,12 +342,16 @@ fn every_guard_word_compiles() {
         ("address", "$wallet"),
         ("bytes32", "$wallet"),
         ("address", "$router"),
+        ("address", "$package"),
         ("string", "$nonzero"),
         ("uint256", "1"),
         ("bool", "true"),
         ("address", "\"0x0000000000000000000000000000000000000002\""),
         ("uint256", "\"9223372036854775808\""),
         ("uint256", "1..=5000"),
+        ("uint256", "{ max: 1000 }"),
+        ("uint256", "{ within: 30m }"),
+        ("uint256", "{ same_as: x }"),
         ("bytes", "\"0x01$any(32)$wallet\""),
         ("uint8", "[1, 2]"),
         ("address[]", "[$router, $wallet]"),

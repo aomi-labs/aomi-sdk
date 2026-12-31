@@ -91,7 +91,12 @@ fn both_example_packages_pass_in_the_sandbox() {
         );
         assert_eq!(names(&report, "pass"), cases);
         assert!(report.get("error").is_none());
-        assert!(report["host_checks"]["publish"].as_array().unwrap().len() >= 3);
+        assert!(
+            !report["host_checks"]["publish"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 
@@ -233,7 +238,7 @@ fn pipeline_tests_the_persisted_bytes_and_preserves_them_on_failure() {
     let (report, ok) = build(&folder, &[]);
     assert!(ok, "{report}");
     let bytes = std::fs::read(&out).unwrap();
-    let bundle = aomi_spec::Bundle::from_tar(&bytes, &aomi_spec::EvaluatorIds).unwrap();
+    let bundle = aomi_spec::Bundle::from_tar(&bytes, &aomi_spec::LocalCatalogue).unwrap();
     assert_eq!(report["tests"]["digest"], bundle.digest());
     assert_eq!(report["digest"], bundle.digest());
     assert_eq!(report["tests"]["passed"], 3);

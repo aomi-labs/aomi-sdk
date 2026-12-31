@@ -4,13 +4,14 @@ The contract between a sandboxed Aomi package and the host that runs it. The WIT
 `package.wit` beside this file; where the two disagree, the WIT wins. The section numbers are
 stable: the WIT and the SDK cite them.
 
-Current version: **`aomi:package@2.5.0`** (major 2). The host serves the versions in
-`aomi_sandbox::SERVED`: `2.5.0`, including 2.0 to 2.4 imports (§15).
+Current version: **`aomi:package@2.7.0`** (major 2). The host serves the versions in
+`aomi_sandbox::SERVED`: `2.7.0`, including 2.0 to 2.6 imports (§15).
 
 ## 1. The contract in fifteen lines
 
-1. One world, `aomi:package@2.5.0`. Exports: `describe()` (at publish and load only),
-   `call-tool(name, args, ctx)`, and the `reader` interface for position readers (§2a).
+1. One world, `aomi:package@2.7.0`. Exports: `describe()` (at publish and load only),
+   `call-tool(name, args, ctx)`, the `reader` interface for position readers (§2a) and,
+   in `guarded-package`, the `guard` (§2b) and `wrap` (§2c) interfaces.
 2. `ctx` has eight typed fields: call id, thread id, account id (none for guests), agent id,
    wallets in scope, the agent's chains, `public`, and an optional continuation. No attribute
    bag, no secret values.
@@ -147,6 +148,74 @@ one read whatever it carries; a revert fails only its own entry. A batch of one 
 `eth_call`. Inside a multicall `msg.sender` is Multicall3, so a view that depends on the caller
 is read alone. Measured on the spike's fixtures: every wallet read in at most 3 counted reads
 (an Ethereum Aave market alone is 71 unbatched).
+
+### 2b. Guards
+
+A guard is the package's own check of a call to its contracts, for what the rules in
+`aomi.yaml` cannot say. The world `guarded-package` is `package` plus the exported interfaces
+`guard` and `wrap` (§2c); `package!` always builds it. A component built before 2.6 has no guards and still
+loads. `calls.<label>.guard` names the guard of a contract, and packing and publishing refuse a
+name the component does not export.
+
+`guard.names() -> list<string>`: the guards, by the names `aomi.yaml` uses.
+
+`guard.check(guard, call) -> result<report, tool-error>`. `call` is all a guard sees: the EVM
+call or the whole Solana transaction (`at` marks the instructions that name the guard), the
+signing wallet, the person's other wallets, the host's time, and the `quote`: the reply of the
+HTTP request the transaction rests on (`prepared-tx.evidence`), with the unsigned Solana
+transactions for this wallet found in it.
+
+It runs on every EVM call to the contract, also of a function `functions` does not list. Such a
+function counts as checked only where the guard sets `says`; without it the call waits for the
+person. On Solana it runs only when the transaction has an instruction the contract lists.
+
+`report` holds `findings` (`block`: an agent does not make this call on its own; `warn`: it is
+told), `gaps` (what the guard could not make sure of: the call counts as partly covered),
+`says` (a few words for the person on what it made sure of; set it only when the whole call is
+right) and `known` (Solana: the positions of other instructions whose recipient it knows). An
+error, or a guard that cannot run, means the call waits for the person.
+
+**A guard is a pure function of `call`.** It runs on its own engine, apart from tools, with every
+import cut: HTTP, chain reads, secrets and clocks trap, the environment is empty and the hash
+seed is fixed. It has 64 MiB of memory and about a tenth of a second of work (counted in
+instructions, so the same everywhere); a report has at most 64 findings, 64 gaps and 64 known
+positions, 300 characters a line and 80 for `says`. The host runs it when the transaction is
+prepared, so an agent can fix its mistake, and again right before signing.
+
+### 2c. Calls that carry other calls
+
+A tool can put steps that other packages prepared into one EVM call. Its package exports `wrap`, so
+the host can open that call and check each step with the rules of the package it belongs to. In the
+SDK: `aomi_sdk::wrap::Wrap`, listed in `package!`. A component built before 2.7 has no `wrap` and
+still loads.
+
+`wrap.tools() -> list<string>`: the tools whose calls the package opens. Nothing else marks them.
+For these tools the host fills two arguments, whatever the caller wrote there:
+
+- `steps`: the caller names prepared steps in order (`["call:1", "call:2"]`). The host replaces each
+  EVM name with the prepared call, `{ chain_id, to, value, data }` (`value` a decimal string, `data`
+  hex). Names of Solana instructions (`ix:1`) stay: the tool puts them in its own instruction list,
+  the host resolves them there and reads the list as it is, so Solana needs no `wrap`.
+- `route`: how this wallet can make such a call. The host decides it; the tool leaves it out of its
+  schema. `{ "general": { "manager": address } }`: the wallet is a contract, and `manager` carries
+  out its signed permissions. `{ "app": name }`: the helper of that app acts for the wallet.
+  `{ "solana": { "borrower": address } }`: the key that signs first. `{ "none": reason }`: not
+  possible; the tool returns the reason and stages nothing.
+
+`wrap.open(tool, call, wallet) -> result<opened, tool-error>`. `steps` are the calls `wallet` itself
+makes inside, all of them and in order. `delegate` is who brings them, when that needs the wallet's
+signed permission. The host makes that permission from the opened steps; the package never says what
+is signed.
+
+`wrap.seal(tool, call, wallet, context) -> result<evm-call, tool-error>` puts the finished permission
+in its place and redoes what depends on it. The tool stages its call with an empty permission, and
+such a call must fail on chain. A sealed call takes another permission in place of the first. The
+host refuses a sealed call that goes elsewhere, sends another value or opens to anything else.
+
+Both are pure functions with a guard's limits (§2b), and a call carries 1 to 64 steps. A call that
+cannot be read completely is an error, bytes left over included, never a partial list. An empty list
+is an error too, and the host refuses it: it does not mean that nothing is inside. A call its
+host did not open counts as unchecked.
 
 ## 3. Outcomes
 
@@ -300,7 +369,7 @@ is `spec/aomi.schema.json`, and `docs/aomi-yaml-reference.mdx` is every field of
 | `package` | yes | `name` (`[a-z0-9-]`, the tool prefix), `display_name`, `description`, `version` (semver, the same version is never published twice), `engine` (a Cargo range over `aomi:package` versions, `^2.0`); optional `chains`, `icon`, `tags`, `skills` (`{ id, path, description }`), `guards` (path of `guards.json`, until guards move into `calls`) |
 | `contracts` | no | per label (`[a-z0-9-]`): `name`, `abi` or `idl` (path; `abi/<label>.json` / `idl/<label>.json` when left out), `icon`, and either `addresses` (by chain name) or `claim` (exactly one of `address` (a `label.function` returning `address[]`, or addresses by chain), `parent` (+ `confirm`, a function of the parent taking an address and returning bool), `nft`, `account { program, type, owner }`, `api: rust`), whose `uses` (`publisher/package@range`) lets another package's reader read it |
 | `tokens` | no | per label: a reference (`publisher/package:name`; a bare `publisher/package` only for a contract label of the same name, matched by address) or a definition (`address` unless a contract of the same label has it, `symbol`, `name`, `decimals` (one number or one per chain; required, held to the chain when the release is approved), `underlying`, `price`: `market` \| `{ market: id }` \| `{ rate }` (needs `underlying`) \| `{ oracle }`, `icon`, `tags`, `alias`). Every token fact compiles into its label's `descriptor.json` entry (`token`), so the release's envelope binds it. A native coin is a label whose every address is `native` (below) |
-| `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a builtin id); or `same_as: <label>` alone, which takes all of these from another label under `calls` |
+| `calls` | no | per contract label: `functions` (function → rule; `{}` is no rule), `warn`, `titles`, `spender` (`true`, ERC-20 labels, or by standard), `payable`, `guard` (a Rust guard of the package, §2b); or `same_as: <label>` alone, which takes all of these from another label under `calls` |
 | `portfolio` | no | `watch`: contract label → event → exactly one of `position`, `holder`, `range: [a, b]`, each an argument of the event |
 | `permissions` | no | `http` (host names, or `{ host, rate, burst, weights, max_wait, skip_with }`), `secrets` (§6), `limits` (§9), `transactions` (`evm`, `svm`), `signatures` |
 | `parts` | no | named versions of a protocol: `name`, `skill`, `contracts`, `tokens`, `calls`, `portfolio`, read into the sections above; labels stay unique across parts |
@@ -456,8 +525,8 @@ impl Tool for Quote {
 aomi_sdk::package!(Quote);
 ```
 
-`aomi_sdk::package!` takes one flat list of tools and readers, told apart by the trait each
-implements (an entry that is both, or neither, does not compile); it also generates the
+`aomi_sdk::package!` takes one flat list of tools, readers and guards, told apart by the trait each
+implements (an entry that is two of them, or none, does not compile); it also generates the
 contract types of `generated/descriptor.json` (1.x's separate `contracts!()`), and marks the
 component with the SDK version, which packing records in `provenance.json`.
 
@@ -476,6 +545,34 @@ impl Portfolio for Vaults {
     }
 }
 aomi_sdk::package!(Quote, Vaults);
+```
+
+```rust
+use aomi_sdk::guard::{Call, Guard, Report};
+pub struct Router;                                   // `calls.router.guard: router`
+impl Guard for Router {
+    const NAME: &'static str = "router";
+    fn check(call: &Call, report: &mut Report) -> Result<()> {
+        let swap = call.evm()?.decode::<router::swapCall>()?;
+        report.wallet(call, swap.to, "The swap's recipient");
+        report.says("Paid to your wallet");
+        Ok(())
+    }
+}
+aomi_sdk::package!(Quote, Vaults, Router);
+```
+
+`GuardExt::report(&call)` runs one in a package's own tests.
+
+```rust
+use aomi_sdk::wrap::{EvmCall, Opened, Wrap};
+pub struct Batch;
+impl Wrap for Batch {
+    type Tool = RunTogether;                         // its `steps` and `route` come from the host
+    fn open(call: &EvmCall, wallet: &str) -> Result<Opened> { /* .. */ }
+    fn seal(call: &EvmCall, wallet: &str, context: &[u8]) -> Result<EvmCall> { /* .. */ }
+}
+aomi_sdk::package!(RunTogether, Batch);
 ```
 
 ## 11. Port check
@@ -501,7 +598,7 @@ Nothing listed for 1.0.0.
   publishing read the component's imports and refuse any outside `engine`
   (`engine_mismatch`) or outside what the host serves (`engine_unsupported`). A text-only
   package imports nothing; its `engine` must still admit a served major.
-- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.5.0"]`): an import is
+- The host serves the versions in `aomi_sandbox::SERVED` (today `["2.7.0"]`): an import is
   served when an entry of the same major is at or above it. The runtime checks each stored
   release the same way before loading it (`aomi_spec::version::check_stored`).
 - `provenance.json` records the rest: the packer's version, the SDK version and the imported
@@ -530,6 +627,10 @@ Nothing listed for 1.0.0.
 
 ## 16. Changelog
 
+- **2.7.0** (31 Dec 2026) adds the exported `wrap` interface: calls that carry other calls (§2c).
+  Existing 2.0 to 2.6 imports and the 2.6 `guard` export remain served unchanged.
+- **2.6.0** (31 Dec 2026) adds the exported `guard` interface and the world `guarded-package` (§2b).
+  Existing 2.0 to 2.5 imports remain served unchanged.
 - **2.5.0** (30 Dec 2026) adds the optional `facts` import (§2a). Existing 2.0 to 2.4 imports
   remain served unchanged.
 - **2.4.0** (28 Dec 2026) adds `venue.hold-position` (§2a). Existing 2.0 to 2.3 imports remain

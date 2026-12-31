@@ -13,7 +13,7 @@
 //!
 //! The checks that need Aomi's built-in guard rows take a
 //! [`guards::Catalogue`]: the server passes its own, a local build passes
-//! [`guards::EvaluatorIds`] (ids only, row checks left to publish).
+//! [`guards::LocalCatalogue`] (ids only, row checks left to publish).
 
 pub mod guards;
 pub mod tool_schema;
@@ -47,7 +47,7 @@ use std::fmt;
 pub use aomi_sandbox::SERVED;
 /// The `aomi:package` major this host runs: `contract` in `describe()`.
 pub use aomi_sandbox::WORLD;
-pub use guards::{Catalogue, EvaluatorIds};
+pub use guards::{Catalogue, LocalCatalogue};
 pub use semver;
 pub use vocabulary::{CHAINS, TAGS};
 

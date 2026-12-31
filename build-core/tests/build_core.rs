@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use aomi_sandbox::Sandbox;
-use aomi_spec::{BuiltBy, Bundle, EvaluatorIds, Provenance};
+use aomi_spec::{BuiltBy, Bundle, LocalCatalogue, Provenance};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -98,7 +98,7 @@ fn upload(members: &[(&str, &[u8])]) -> Vec<u8> {
 /// What the Manager answers an upload with, before it stores anything:
 /// `Bundle::from_tar`, then the release check in the sandbox.
 async fn manager_publish(tar: &[u8]) -> Value {
-    let checked = match Bundle::from_tar(tar, &EvaluatorIds) {
+    let checked = match Bundle::from_tar(tar, &LocalCatalogue) {
         Ok(bundle) => bundle
             .check(
                 &Sandbox::new().unwrap(),
@@ -275,7 +275,7 @@ fn pack_is_byte_identical_to_manager_repack() {
             ("icon.svg", &icon),
             ("provenance.json", &hello_provenance()),
         ]),
-        &EvaluatorIds,
+        &LocalCatalogue,
     )
     .unwrap();
     assert_eq!(bytes, repacked.bytes());
@@ -328,7 +328,7 @@ fn reads_existing_bundle() {
         fixture("hello_reader.wasm"),
     )
     .unwrap();
-    let release = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let release = Bundle::pack(package.path(), None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     let file = package.path().join("release.tar");
     std::fs::write(&file, release.bytes()).unwrap();
 
@@ -536,7 +536,7 @@ fn contracts_add_writes_contracts_stub() {
     ] {
         assert!(manifest.contains(line), "{line}\n{manifest}");
     }
-    let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(dir, None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     assert!(
         bundle.descriptor().unwrap().contracts["pool"]
             .writes
@@ -576,7 +576,7 @@ fn contracts_add_writes_contracts_stub() {
         }
     }
     std::fs::write(dir.join("aomi.yaml"), confirmed).unwrap();
-    let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(dir, None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     let descriptor = bundle.descriptor().unwrap();
     assert_eq!(descriptor.contracts["pool"].writes.len(), 6);
     assert_eq!(
@@ -594,7 +594,7 @@ fn contracts_add_writes_contracts_stub() {
     assert!(ok, "{added}");
     let manifest = std::fs::read_to_string(dir.join("aomi.yaml")).unwrap();
     assert!(!manifest.contains("chains:"), "{manifest}");
-    let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(dir, None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     assert_eq!(
         bundle.manifest().chains.as_deref().unwrap(),
         ["arbitrum", "base", "ethereum"]
@@ -697,7 +697,7 @@ fn a_text_only_package_packs_without_wasm() {
     let out = package.path().join("tokens.tar");
     let (packed, ok) = core(&["pack", path(package.path()), "--out", path(&out)]);
     assert!(ok, "{packed}");
-    let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &EvaluatorIds).unwrap();
+    let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &LocalCatalogue).unwrap();
     assert!(bundle.wasm().is_none());
     assert_eq!(bundle.manifest().skills.len(), 1);
 
@@ -801,7 +801,7 @@ fn lookup_reference_round_trips_through_contracts_add() {
         names,
         [json!("approve"), json!("balanceOf"), json!("Approval")]
     );
-    let bundle = Bundle::pack(dir, None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(dir, None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     let contracts = &bundle.descriptor().unwrap().contracts;
     assert_eq!(
         contracts["aave-pool-v3"].address["base"],
@@ -1278,7 +1278,7 @@ fn gen_types_match_descriptor() {
     let (built, ok) = core(&["build", "--dir", path(&package), "--out", path(&out)]);
     assert!(ok, "{built}");
     assert_eq!(std::fs::read(&descriptor_path).unwrap(), expected);
-    let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &EvaluatorIds).unwrap();
+    let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &LocalCatalogue).unwrap();
     let packed = bundle.member("descriptor.json").unwrap();
     let generated = std::fs::read(package.join("generated/descriptor.json")).unwrap();
     assert_eq!(generated, packed);
@@ -1421,7 +1421,7 @@ async fn public_build_loads_on_this_host() {
         "{checked}"
     );
 
-    let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &EvaluatorIds).unwrap();
+    let bundle = Bundle::from_tar(&std::fs::read(&out).unwrap(), &LocalCatalogue).unwrap();
     let sandbox = Sandbox::new().unwrap();
     let config = bundle.manifest().config.clone();
     let name = config.package.name.clone();
@@ -1530,7 +1530,7 @@ calls:
     let package = folder(&toml);
     std::fs::create_dir(package.path().join("abi")).unwrap();
     std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
-    let bundle = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+    let bundle = Bundle::pack(package.path(), None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
     let guards = bundle.guards("p8demo").unwrap().unwrap();
     let row = &guards.writes[0];
     let function = row.function.as_ref().unwrap();
@@ -1552,7 +1552,7 @@ calls:
         let values = function.abi_decode_input(&encoded).unwrap();
         checks
             .iter()
-            .filter(|check| !check.holds(&values, Some(wallet)))
+            .filter(|check| !check.holds(&values, Some(wallet), 0))
             .map(|check| check.name(function))
             .collect::<Vec<_>>()
     };
@@ -1597,13 +1597,93 @@ calls:
                 "contracts:\n",
                 &format!("contracts:\n  nonzero:\n    addresses: {{ base: \"{ROUTER}\" }}\n"),
             ),
-            "nonzero is reserved",
+            "not wallet, nonzero, package",
         ),
     ] {
         std::fs::write(package.path().join("aomi.yaml"), invalid).unwrap();
-        let Err(error) = Bundle::pack(package.path(), None, &EvaluatorIds, &BuiltBy::spec()) else {
+        let Err(error) = Bundle::pack(package.path(), None, &LocalCatalogue, &BuiltBy::spec())
+        else {
             panic!("expected {message}");
         };
+        assert!(format!("{error:#}").contains(message), "{error:#}");
+    }
+}
+
+#[test]
+fn limits_deadlines_and_other_arguments_compile_to_rows() {
+    const ROUTER: &str = "0x1111111111111111111111111111111111111111";
+    const VAULT: &str = "0x3333333333333333333333333333333333333333";
+    let abi = json!([{
+        "type": "function", "name": "swap", "stateMutability": "nonpayable", "outputs": [],
+        "inputs": [
+            { "name": "desc", "type": "tuple", "components": [{ "name": "token", "type": "address" }] },
+            { "name": "token", "type": "address" },
+            { "name": "to", "type": "address" },
+            { "name": "amount", "type": "uint256" },
+            { "name": "deadline", "type": "uint256" }
+        ]
+    }]);
+    let yaml = format!(
+        r#"{}contracts:
+  router:
+    addresses: {{ base: "{ROUTER}" }}
+  vault:
+    addresses: {{ base: "{VAULT}" }}
+calls:
+  router:
+    guard: route
+    functions:
+      swap: {{ token: {{ same_as: desc.token }}, to: [$package, $wallet], amount: {{ max: 1000 }}, deadline: {{ within: 30m }} }}
+"#,
+        hello()
+    );
+    let package = folder(&yaml);
+    std::fs::create_dir(package.path().join("abi")).unwrap();
+    std::fs::write(package.path().join("abi/router.json"), abi.to_string()).unwrap();
+    let pack = || {
+        Bundle::pack(package.path(), None, &LocalCatalogue, &BuiltBy::spec())
+            .and_then(|bundle| bundle.guards("p8demo"))
+    };
+    let guards = pack().unwrap().unwrap();
+    let row = &guards.writes[0];
+    assert_eq!(row.verify.as_deref(), Some("route"));
+    let expects: Vec<_> = (row.checks.iter().flatten())
+        .map(|check| (check.arg, check.expect.join(" | ")))
+        .collect();
+    let (router, vault) = (ROUTER, VAULT);
+    let mut wanted = vec![
+        (1, "$same 0.0".to_owned()),
+        (2, format!("{router} | {vault} | $wallet")),
+        (3, "$max 1000".to_owned()),
+        (4, "$within 1800".to_owned()),
+    ];
+    wanted.sort();
+    let mut expects = expects;
+    expects.sort();
+    assert_eq!(expects, wanted);
+
+    for (from, to, message) in [
+        ("max: 1000", "max: lots", "is not a whole number"),
+        ("within: 30m", "within: soon", "is not a time such as 30m"),
+        (
+            "same_as: desc.token",
+            "same_as: nope",
+            "is not one of its arguments",
+        ),
+        (
+            "same_as: desc.token",
+            "same_as: amount",
+            "is not of the same EVM type",
+        ),
+        (
+            "to: [$package, $wallet]",
+            "to: { max: 1 }",
+            "max needs an EVM uint",
+        ),
+        ("guard: route", "guard: builtin/evm/x", "a guard's name is"),
+    ] {
+        std::fs::write(package.path().join("aomi.yaml"), yaml.replace(from, to)).unwrap();
+        let error = pack().expect_err(message);
         assert!(format!("{error:#}").contains(message), "{error:#}");
     }
 }

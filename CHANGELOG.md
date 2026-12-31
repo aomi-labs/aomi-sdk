@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Contract `aomi:package@2.7.0` adds the exported `wrap` interface for calls that carry other calls:
+  a tool puts steps other packages prepared into one EVM call, and the host opens it to check each
+  step. Implement `aomi_sdk::wrap::Wrap` and list it in `package!` (CONTRACT.md §2c).
+  `aomi_sandbox::guard::GuardModule` has `wraps`, `open` and `seal`. Existing components work
+  unchanged.
+
+- Contract `aomi:package@2.6.0` adds the exported `guard` interface: a package checks calls to its
+  own contracts in Rust. Implement `aomi_sdk::guard::Guard`, list it in `package!` and name it with
+  `calls.<label>.guard` (CONTRACT.md §2b); existing components work unchanged. `aomi build check`
+  runs a package's guards over its fixtures. `Quote::holds` says whether a venue quoted a Solana
+  transaction, whatever network fee the host set.
+
+- `aomi.yaml` call rules take `{ max: 1000 }`, `{ within: 30m }`, `{ same_as: arg }` and
+  `$package` (any contract of this package on the chain). `package` is now a reserved label.
+- **Breaking:** `calls.<label>.guard` no longer names a guard built into Aomi, and `guards.json`
+  no longer lists `evaluators`; it holds tables only. `aomi_spec::guards::EvaluatorIds` is
+  `LocalCatalogue`; `is_evaluator`, `EVALUATORS`, `EvaluatorRef` and `DeploymentDescriptors` are
+  gone, and `Catalogue` answers about shared tokens only. `ArgCheck::holds` takes the time and
+  `ArgCheck::wanted` the function.
+
 - Contract `aomi:package@2.5.0` adds the `facts` import: a reader can state what
   a position earns, a pool's fee, when a claim was asked for, what a share is
   worth and who runs a vault. In the SDK: `Position` builders' `fact(..)`,

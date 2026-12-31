@@ -221,6 +221,19 @@
       ],
       "type": "object"
     },
+    "Amount": {
+      "anyOf": [
+        {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "A number, as text when it is larger than 64 bits."
+    },
     "AomiYaml": {
       "additionalProperties": false,
       "description": "A package: what it is, the contracts and tokens it uses, what the agent may\nsend and what its code may reach.",
@@ -236,7 +249,7 @@
           "additionalProperties": {
             "$ref": "#/definitions/ContractYaml"
           },
-          "description": "The contracts the package works with, each under a label (`[a-z0-9-]`,\nnot `wallet` or `nonzero`) that the rest of the file uses.",
+          "description": "The contracts the package works with, each under a label (`[a-z0-9-]`,\nnot `wallet`, `nonzero` or `package`) that the rest of the file uses.",
           "type": "object"
         },
         "package": {
@@ -397,7 +410,7 @@
         },
         "guard": {
           "default": null,
-          "description": "The id of one of Aomi's built-in guards, for checks that arguments alone\ncannot make.",
+          "description": "A Rust guard of this package, by its `NAME`, for what the rules\ncannot say. It judges every EVM call to the contract, listed or not.",
           "type": [
             "string",
             "null"
@@ -609,9 +622,18 @@
             }
           ],
           "description": "Solana: a token account whose owner is `$wallet` or `$<label>`."
+        },
+        {
+          "$ref": "#/definitions/Max"
+        },
+        {
+          "$ref": "#/definitions/Within"
+        },
+        {
+          "$ref": "#/definitions/SameAs"
         }
       ],
-      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$nonzero\"`, an exact value, a range\n`min..=max` on an integer, `0x` hex with `$wallet` or `$any(n)` (any\n`n` bytes) in it on `bytes`, or a list of these, any one of which will do."
+      "description": "What a checked argument must be: `\"$wallet\"`, `\"$<label>\"` (that\ncontract on the same chain), `\"$package\"` (any contract of this package\non it), `\"$nonzero\"`, an exact value, a range `min..=max` on an integer,\n`0x` hex with `$wallet` or `$any(n)` (any `n` bytes) in it on `bytes`, a\nlimit, or a list of these, any one of which will do."
     },
     "FieldRule": {
       "enum": [
@@ -745,6 +767,24 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Max": {
+      "additionalProperties": false,
+      "description": "`{ max: 1000 }`: an EVM amount of at most this, in base units.",
+      "properties": {
+        "max": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Amount"
+            }
+          ],
+          "description": "The largest amount allowed, in base units. Quote a number above\n18446744073709551615."
+        }
+      },
+      "required": [
+        "max"
+      ],
       "type": "object"
     },
     "ModelCost": {
@@ -1173,6 +1213,20 @@
     "RootPackage": {
       "description": "One `packages` entry: a package folder, relative to the root.",
       "type": "string"
+    },
+    "SameAs": {
+      "additionalProperties": false,
+      "description": "`{ same_as: desc.srcToken }`: the value of another argument of the call.",
+      "properties": {
+        "same_as": {
+          "description": "The other argument, by name or path, such as `order.token`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "same_as"
+      ],
+      "type": "object"
     },
     "SecretEncoding": {
       "enum": [
@@ -1738,6 +1792,20 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "Within": {
+      "additionalProperties": false,
+      "description": "`{ within: 30m }`: an EVM deadline, in unix seconds, that has not passed\nand is at most this far ahead (`s`, `m`, `h` or `d`).",
+      "properties": {
+        "within": {
+          "description": "How far ahead the deadline may be: a number and `s`, `m`, `h` or `d`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "within"
+      ],
       "type": "object"
     }
   },

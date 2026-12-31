@@ -291,14 +291,8 @@ pub fn migrate(
             calls.push(("payable".to_owned(), node(payable)));
         }
         if let Some(verify) = c.get("verify").and_then(Value::as_str) {
-            let id = verify
-                .strip_prefix("builtin/")
-                .and_then(|rest| rest.split_once('/'))
-                .map(|(_, id)| id)
-                .ok_or_else(|| {
-                    format!("contracts.{label}.verify: {verify} is not builtin/<family>/<id>")
-                })?;
-            calls.push(("guard".to_owned(), Node::Str(id.to_owned())));
+            let guard = verify.rsplit('/').next().unwrap_or(verify);
+            calls.push(("guard".to_owned(), Node::Str(guard.to_owned())));
         }
         calls.push(("functions".to_owned(), Node::Map(functions)));
         if let Some(warn) = c.get("warn") {

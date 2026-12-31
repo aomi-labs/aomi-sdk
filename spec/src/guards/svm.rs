@@ -26,8 +26,8 @@ pub struct SvmAction {
     /// Setup never reduces coverage.
     pub setup: bool,
     pub guard_id: String,
-    /// A `verify` instruction: the builtin evaluator (`svm/<protocol>`) it
-    /// adds to, and only where that evaluator's row matches the instruction.
+    /// The package's own Rust guard that judges the instruction beside the
+    /// account checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify: Option<String>,
 }

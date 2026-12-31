@@ -1,16 +1,13 @@
-//! A package's guard data (GUARDS §3): evaluators from Aomi's catalogue,
-//! with extra deployments that count only once the release is verified, and
-//! tables any package may ship. It is the package's `guards.json`, or what
-//! the registry compiles from its `[contracts]` section (D6): each write a row
-//! whose checks add to the catalogue's. [`PackageGuards::parse`] reads a
-//! `guards.json`, which names evaluators and tables only;
+//! A package's guard data (GUARDS §3): the tables of its `guards.json`, and
+//! what the registry compiles from its `[contracts]` section (D6): each write
+//! a row with its checks and the package's own Rust guard, if it names one.
+//! [`PackageGuards::parse`] reads a `guards.json`, which has tables only;
 //! [`PackageGuards::validate`] is the one check, run at build and publish.
 use std::collections::{BTreeMap, BTreeSet};
 
 use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
 
-pub use super::catalogue::is_evaluator;
 use super::svm::SvmAction;
 use super::table::TableRules;
 use super::{Catalogue, SupportedAction};
@@ -22,8 +19,6 @@ pub struct PackageGuards {
     /// `guards.json` has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
-    #[serde(default)]
-    pub evaluators: Vec<EvaluatorRef>,
     #[serde(default)]
     pub tables: Vec<GuardTable>,
     /// `[contracts]` EVM writes, each with its checks and native-value
@@ -59,18 +54,6 @@ pub enum TokenStandard {
     Erc20,
     Erc721,
     Erc1155,
-}
-
-/// A catalogue evaluator the package names, `evm/<protocol>` or
-/// `svm/<protocol>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvaluatorRef {
-    pub id: String,
-    /// EVM only: more deployments of the evaluator, each a built-in row with
-    /// another target and a pinned code hash.
-    #[serde(default)]
-    pub deployments: Vec<SupportedAction>,
 }
 
 /// Rules over the contracts, programs and typed-data domains a table
@@ -168,14 +151,11 @@ impl TypedDataDomain {
 }
 
 impl PackageGuards {
-    /// The format of compiled rows: publisher-qualified guard ids, and
-    /// `verify` on each row of a `verify` contract.
+    /// The format of compiled rows: publisher-qualified guard ids.
     pub const COMPILED: u32 = 1;
 
-    /// `guards.json` checked against the catalogue: known evaluator ids named
-    /// once, deployments a built-in evaluator accepts, unique table ids and
-    /// tables that resolve. Writes, instructions and spenders come only from
-    /// `[contracts]`.
+    /// `guards.json` checked: unique table ids and tables that resolve.
+    /// Writes, instructions and spenders come only from `[contracts]`.
     pub fn parse(bytes: &[u8], catalogue: &dyn Catalogue) -> anyhow::Result<Self> {
         let guards: Self = serde_json::from_slice(bytes)?;
         anyhow::ensure!(
@@ -183,7 +163,7 @@ impl PackageGuards {
                 && guards.writes.is_empty()
                 && guards.instructions.is_empty()
                 && guards.spenders.is_empty(),
-            "guards.json names evaluators and tables only"
+            "guards.json has tables only"
         );
         guards.validate(catalogue)?;
         Ok(guards)
@@ -192,14 +172,17 @@ impl PackageGuards {
     /// The stored guards of a release of `package` (`<publisher>/<name>`).
     /// What `[contracts]` compiles to, alone or beside a `guards.json`, must be
     /// this build's format, each row's guard id under the package id: rows
-    /// compiled before (C1's evaluator-wide `verify`, ids without the
-    /// publisher, rows without `verify`) cannot be told apart from rows that
-    /// check alone, so they fail closed until the release is published again.
+    /// compiled before fail closed until the release is published again. A
+    /// release stored before contract 2.6 has an `evaluators` list, which names
+    /// nothing any more.
     pub fn stored(
-        value: serde_json::Value,
+        mut value: serde_json::Value,
         envelope: &serde_json::Value,
         package: &str,
     ) -> anyhow::Result<Self> {
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("evaluators");
+        }
         let guards: Self = serde_json::from_value(value)?;
         let compiled = !envelope["contracts"].is_null() && envelope["guards"].is_null();
         let rows = !(guards.writes.is_empty() && guards.instructions.is_empty());
@@ -214,7 +197,6 @@ impl PackageGuards {
         anyhow::ensure!(
             !(compiled || rows)
                 || (guards.version == Some(Self::COMPILED)
-                    && (!compiled || guards.evaluators.is_empty())
                     && ids.all(|id| id.starts_with(&prefix))),
             "guards compiled from [contracts] by an older build; publish the release again"
         );
@@ -224,34 +206,6 @@ impl PackageGuards {
     pub fn validate(&self, catalogue: &dyn Catalogue) -> anyhow::Result<()> {
         catalogue.load()?;
         let mut ids = BTreeSet::new();
-        for evaluator in &self.evaluators {
-            anyhow::ensure!(
-                ids.insert(&evaluator.id),
-                "evaluator {} is named twice",
-                evaluator.id
-            );
-            anyhow::ensure!(
-                is_evaluator(&evaluator.id)?,
-                "evaluator {} is not in the catalogue",
-                evaluator.id
-            );
-            if evaluator.deployments.is_empty() {
-                continue;
-            }
-            anyhow::ensure!(
-                evaluator.id.starts_with("evm/")
-                    && evaluator
-                        .deployments
-                        .iter()
-                        .all(|row| evaluator.id == format!("evm/{}", row.protocol)),
-                "evaluator {}: deployments must be EVM rows of the same evaluator",
-                evaluator.id
-            );
-            SupportedAction::check_deployments(&evaluator.id, &evaluator.deployments)
-                .and_then(|()| catalogue.deployments(&evaluator.id, &evaluator.deployments))
-                .map_err(|e| anyhow::anyhow!("evaluator {}: {e}", evaluator.id))?;
-        }
-        let mut ids = BTreeSet::new();
         for table in &self.tables {
             anyhow::ensure!(
                 !table.id.is_empty() && ids.insert(&table.id),
@@ -260,30 +214,17 @@ impl PackageGuards {
             );
             TableRules::new(table).map_err(|e| anyhow::anyhow!("table {}: {e}", table.id))?;
         }
-        // A write carries its function and checks, and nothing the
-        // catalogue alone may say: recipient words or a deployment identity.
+        // A write carries its function and checks, and not the recipient
+        // words only the catalogue may say.
         anyhow::ensure!(
             self.writes.iter().all(|row| {
                 row.recipient_words.is_empty()
-                    && row.deployment_code_hash.is_none()
                     && row.checks.as_ref().zip(row.function.as_ref()).is_some_and(
                         |(checks, function)| checks.iter().all(|c| c.arg < function.inputs.len()),
                     )
             }),
             "a write needs its function and checks, and only those"
         );
-        let verifies = |verify: &Option<String>, family: &str| -> anyhow::Result<()> {
-            if let Some(id) = verify {
-                anyhow::ensure!(
-                    id.starts_with(family) && is_evaluator(id)?,
-                    "verify {id} is not a catalogue evaluator of the row's family"
-                );
-            }
-            Ok(())
-        };
-        for row in &self.writes {
-            verifies(&row.verify, "evm/")?;
-        }
         SupportedAction::check_rows(&self.writes)?;
         anyhow::ensure!(
             (self.spenders.iter()).all(|s| s.token.is_some() || s.standard == TokenStandard::Erc20),
@@ -303,9 +244,6 @@ impl PackageGuards {
                     }),
                 "an instruction checks signers and token owners only"
             );
-            for row in rows {
-                verifies(&row.verify, "svm/")?;
-            }
             SvmAction::check_rows(rows)?;
         }
         Ok(())
@@ -317,10 +255,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::guards::EvaluatorIds;
 
     /// Rows `[contracts]` compiled beside a `guards.json` are held to this
-    /// build's format, as they are alone; evaluators alone are not.
+    /// build's format, as they are alone; a release stored before contract 2.6 still
+    /// reads.
     #[test]
     fn rows_beside_a_guards_json_must_be_this_builds() {
         let envelope = json!({"contracts": {"descriptor": "d", "interfaces": {}, "chains": []}, "guards": "guards.json"});
@@ -330,58 +268,12 @@ mod tests {
             "selector": "12345678", "minWords": 1, "recipientWords": [],
             "skillId": "aomi/bridge", "guardId": "aomi/bridge/diamond",
         });
-        let evaluators = json!([{ "id": "evm/lifi" }]);
+        let old = json!([{ "id": "evm/lifi" }]);
         let stored = |guards| PackageGuards::stored(guards, &envelope, "aomi/bridge");
-        assert!(stored(json!({"evaluators": evaluators})).is_ok());
-        assert!(
-            stored(json!({"version": 1, "evaluators": evaluators, "writes": [row.clone()]}))
-                .is_ok()
-        );
-        assert!(stored(json!({"evaluators": evaluators, "writes": [row]})).is_err());
-    }
-
-    fn deployment(hash: Option<&str>) -> serde_json::Value {
-        let mut row = json!({
-            "protocol": "aave", "action": "supply", "chainId": 8453,
-            "target": "0x1111111111111111111111111111111111111111",
-            "selector": "617ba037", "minWords": 4, "recipientWords": [],
-            "skillId": "aave", "guardId": "evm/aave/supply",
-        });
-        if let Some(hash) = hash {
-            row["deploymentCodeHash"] = json!(hash);
-        }
-        row
-    }
-
-    fn parse(rows: Vec<serde_json::Value>) -> anyhow::Result<PackageGuards> {
-        let file = json!({ "evaluators": [{ "id": "evm/aave", "deployments": rows }] });
-        PackageGuards::parse(file.to_string().as_bytes(), &EvaluatorIds)
-    }
-
-    /// F2 should-fix 1: a deployment's own faults fail a local check too;
-    /// only the comparison with built-in rows waits for publish.
-    #[test]
-    fn deployments_are_checked_without_the_catalogue() {
-        let hash = format!("0x{}", "ab".repeat(32));
-        parse(vec![deployment(Some(&hash))]).unwrap();
-        let refused = |rows| format!("{:#}", parse(rows).err().unwrap());
-        assert!(refused(vec![deployment(None)]).contains("guard_deployment_identity_required"));
-        let zero = format!("0x{}", "00".repeat(32));
-        assert!(
-            refused(vec![deployment(Some(&zero))]).contains("guard_deployment_code_hash_invalid")
-        );
-        let twice = vec![deployment(Some(&hash)), deployment(Some(&hash))];
-        assert!(refused(twice).contains("guard_registry_duplicate"));
-        let mut bad = deployment(Some(&hash));
-        bad["target"] = json!("0x12");
-        assert!(!refused(vec![bad]).is_empty());
-        let many = (0..129u64)
-            .map(|i| {
-                let mut row = deployment(Some(&hash));
-                row["target"] = json!(format!("0x{i:040x}"));
-                row
-            })
-            .collect();
-        assert!(refused(many).contains("guard_deployment_descriptors_invalid"));
+        assert!(stored(json!({"evaluators": old})).is_ok());
+        assert!(stored(json!({"version": 1, "evaluators": old, "writes": [row.clone()]})).is_ok());
+        assert!(stored(json!({"evaluators": old, "writes": [row]})).is_err());
+        let file = json!({ "evaluators": old }).to_string();
+        assert!(PackageGuards::parse(file.as_bytes(), &crate::LocalCatalogue).is_err());
     }
 }

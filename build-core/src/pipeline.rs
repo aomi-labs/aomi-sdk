@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use aomi_sandbox::Sandbox;
-use aomi_spec::{Bundle, EvaluatorIds};
+use aomi_spec::{Bundle, LocalCatalogue};
 use serde_json::{Value, json};
 
 use crate::{Refusal, built_by, compile, draft, fixtures};
@@ -70,7 +70,7 @@ impl Build {
             hosted,
         )?;
         *phase = "pack";
-        let bundle = Bundle::pack(&folder, wasm.as_deref(), &EvaluatorIds, &built_by())?;
+        let bundle = Bundle::pack(&folder, wasm.as_deref(), &LocalCatalogue, &built_by())?;
         *phase = "check";
         let tests = if self.pack_only {
             let sandbox =

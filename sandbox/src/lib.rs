@@ -1,4 +1,4 @@
-//! Runs Aomi packages: WASM components built against `aomi:package@2.5.0`
+//! Runs Aomi packages: WASM components built against `aomi:package@2.7.0`
 //! (`wit/package.wit`). Each call gets a fresh pooled instance with the contract's
 //! limits; every import of the world is linked here, and the backend supplies
 //! secret values, chain reads and simulations through [`HostServices`].
@@ -12,6 +12,8 @@ mod error;
 // Only the runtime matches requests; the rules alone are parsed everywhere.
 #[cfg_attr(not(feature = "runtime"), allow(dead_code))]
 mod grant;
+#[cfg(feature = "runtime")]
+pub mod guard;
 #[cfg(feature = "runtime")]
 mod host;
 #[cfg(feature = "runtime")]
@@ -40,7 +42,7 @@ pub const WORLD: u32 = 2;
 /// package's `[package] engine` must admit one of them, and every
 /// `aomi:package` interface its component imports must be served: the same
 /// major, at or below the served version.
-pub const SERVED: &[&str] = &["2.5.0"];
+pub const SERVED: &[&str] = &["2.7.0"];
 
 #[cfg(feature = "runtime")]
 pub use http::HttpRecord;

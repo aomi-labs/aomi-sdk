@@ -11,6 +11,7 @@ use crate::guards::{
 };
 use crate::tool_schema::{normalize_tool_schema, tool_schema_provider_error, with_wallet_arg};
 use aomi_sandbox::bindings::aomi::package::types::{ToolAudience as WitAudience, ToolDef};
+use aomi_sandbox::guard::{GuardModule, Guards};
 use aomi_sandbox::{ErrorCode, PackageModule, Sandbox};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -191,11 +192,12 @@ pub enum ToolAudience {
     Direct,
 }
 
-/// A bundle that passed the release check: the row and the loaded module,
-/// `None` for a text-only package.
+/// A bundle that passed the release check: the row, the loaded module
+/// (`None` for a text-only package) and the Rust guards its contracts name.
 pub struct CheckedRelease {
     pub release: Release,
     pub module: Option<PackageModule>,
+    pub judges: Option<GuardModule>,
 }
 
 pub(crate) fn read_member(file: &Path, path: &str) -> Result<Vec<u8>, ReleaseRejection> {
@@ -409,11 +411,9 @@ impl Bundle {
     }
 
     /// What the bundle's `[contracts]` entries compile to, under the package
-    /// id `<publisher>/<name>`, with its `guards.json` evaluators and tables
-    /// beside them when it has one: a package can name evaluators `[contracts]`
-    /// cannot declare (a Solana program's) and still add writes. Building
-    /// and publishing check this; opening a stored bundle does not, so a new
-    /// rule never locks an old release.
+    /// id `<publisher>/<name>`, with the tables of its `guards.json` beside
+    /// them when it has one. Building and publishing check this; opening a
+    /// stored bundle does not, so a new rule never locks an old release.
     pub fn guards(&self, publisher: &str) -> Result<Option<PackageGuards>, ReleaseRejection> {
         let invalid = |e: String| ReleaseRejection::new(RejectionCode::ManifestInvalid, e);
         let id = self.id(publisher);
@@ -426,7 +426,6 @@ impl Bundle {
                 let named = PackageGuards::parse(&self.members[path], self.catalogue)
                     .map_err(|e| invalid(format!("{path}: {e:#}")))?;
                 Ok(Some(PackageGuards {
-                    evaluators: named.evaluators,
                     tables: named.tables,
                     ..compiled.unwrap_or_default()
                 }))
@@ -597,6 +596,7 @@ impl Bundle {
         }
         let stored = self.release_manifest(&tools);
         let guards = self.guards(publisher)?;
+        let judges = self.judges()?;
         let envelope = self.bound_envelope(guards.as_ref());
         let release = Release {
             package: self.manifest.config.package.name.clone(),
@@ -618,7 +618,11 @@ impl Bundle {
                 ..self.metadata()
             },
         };
-        Ok(CheckedRelease { release, module })
+        Ok(CheckedRelease {
+            release,
+            module,
+            judges,
+        })
     }
 
     /// Reconstructs the manifest persisted alongside the checked tool definitions.
@@ -655,6 +659,42 @@ impl Bundle {
             true => Err(stale_descriptor()),
             false => Ok(!compiled.is_empty()),
         }
+    }
+
+    /// The Rust guards its contracts name, compiled; `None` when none does.
+    /// A name the component does not export is refused.
+    fn judges(&self) -> Result<Option<GuardModule>, ReleaseRejection> {
+        let named: Vec<(&String, &String)> = (self.descriptor.iter())
+            .flat_map(|descriptor| &descriptor.contracts)
+            .filter_map(|(label, contract)| Some((label, contract.verify.as_ref()?)))
+            .collect();
+        if named.is_empty() {
+            return Ok(None);
+        }
+        let judges = (self.wasm())
+            .map(|wasm| {
+                Guards::new(None)
+                    .map_err(|e| e.to_string())?
+                    .load(wasm)
+                    .map_err(|e| e.message)
+            })
+            .transpose()
+            .map_err(|e| {
+                ReleaseRejection::new(RejectionCode::ManifestInvalid, format!("guards: {e}"))
+            })?;
+        let exported = judges.as_ref().map_or(&[][..], GuardModule::names);
+        for (label, guard) in named {
+            if !exported.contains(guard) {
+                return Err(ReleaseRejection::new(
+                    RejectionCode::ManifestInvalid,
+                    format!(
+                        "calls.{label}.guard: the package has no guard {guard} (it has: {}); write one with aomi_sdk::guard::Guard and list it in package!",
+                        exported.join(", ")
+                    ),
+                ));
+            }
+        }
+        Ok(judges)
     }
 
     /// Compiles `wasm` within [`COMPILE_LIMIT`], links it and runs
@@ -822,32 +862,7 @@ fn too_large(size: usize) -> ReleaseRejection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guards::{EvaluatorIds, SupportedAction};
-
-    /// A catalogue whose builtin evaluators cover no row: every `verify`
-    /// write is unmatched.
-    struct Uncovered;
-
-    impl Catalogue for Uncovered {
-        fn load(&self) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn deployments(&self, _: &str, _: &[SupportedAction]) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn shared_transfer(&self, _: u64, _: &str, _: &str) -> bool {
-            false
-        }
-        fn has_row(&self, _: u64, _: &str, _: &str) -> bool {
-            false
-        }
-        fn verifies(&self, _: &str, _: u64, _: &str, _: &str) -> bool {
-            false
-        }
-        fn verifies_ix(&self, _: &str, _: &str, _: &[u8]) -> bool {
-            false
-        }
-    }
+    use crate::guards::LocalCatalogue;
 
     fn def(schema: &str) -> ToolDef {
         ToolDef {
@@ -877,42 +892,44 @@ mod tests {
         }
         let descriptor = manifest.descriptor(&members).unwrap().unwrap();
         members.insert(DESCRIPTOR.to_owned(), descriptor.bytes(&members));
-        Bundle::open(encode(&members).unwrap(), &Uncovered).unwrap()
+        Bundle::open(encode(&members).unwrap(), &LocalCatalogue).unwrap()
     }
 
-    /// What a release must meet when built does not stop a stored one from
-    /// opening: an Aave whose `verify` names writes the builtin does not
-    /// check opens, and fails when built or published, `guards.json` beside
-    /// it or not.
+    /// A stored release whose contracts name a guard its component lacks
+    /// opens, and is refused when built or published.
     #[test]
-    fn verify_is_checked_at_build_not_open() {
+    fn a_named_guard_must_be_exported() {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
-        let yaml = std::fs::read_to_string(folder.join("aomi.yaml"))
-            .unwrap()
-            .replace(
-                "    spender: true\n",
-                "    spender: true\n    guard: uniswap\n",
-            );
-        let mixed = yaml.replace("  engine: ", "  guards: guards.json\n  engine: ");
-        let file = [("guards.json", r#"{"evaluators": [{"id": "evm/aave"}]}"#)];
-        for bundle in [stored_aave(&yaml, &[]), stored_aave(&mixed, &file)] {
-            let refused = bundle.guards("aomi").err().unwrap().message;
-            assert!(refused.starts_with("verify does not check "), "{refused}");
-        }
+        let yaml = std::fs::read_to_string(folder.join("aomi.yaml")).unwrap();
+        assert!(stored_aave(&yaml, &[]).judges().unwrap().is_none());
+        let named = yaml.replace(
+            "    spender: true\n",
+            "    spender: true\n    guard: pool\n",
+        );
+        let bundle = stored_aave(&named, &[]);
+        let rows = bundle.guards("aomi").unwrap().unwrap().writes;
+        assert!(rows.iter().any(|row| row.verify.as_deref() == Some("pool")));
+        let refused = bundle.judges().err().unwrap().message;
+        assert!(
+            refused.contains("the package has no guard pool"),
+            "{refused}"
+        );
     }
 
-    /// A `guards.json` beside `[contracts]` adds its evaluators to what the
-    /// contracts compile to; it no longer drops their writes.
+    /// The tables of a `guards.json` sit beside what the contracts compile to.
     #[test]
-    fn guards_json_keeps_the_contracts_writes_beside_its_evaluators() {
+    fn guards_json_keeps_the_contracts_writes_beside_its_tables() {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
         let yaml = std::fs::read_to_string(folder.join("aomi.yaml")).unwrap();
         let mixed = yaml.replace("  engine: ", "  guards: guards.json\n  engine: ");
-        let file = [("guards.json", r#"{"evaluators": [{"id": "svm/jupiter"}]}"#)];
+        let table = r#"{"tables": [{"id": "pool", "evm": {"contracts": {"POOL": "0x1111111111111111111111111111111111111111"}}}]}"#;
         let alone = stored_aave(&yaml, &[]).guards("aomi").unwrap().unwrap();
-        let both = stored_aave(&mixed, &file).guards("aomi").unwrap().unwrap();
+        let both = stored_aave(&mixed, &[("guards.json", table)])
+            .guards("aomi")
+            .unwrap()
+            .unwrap();
         assert!(!alone.writes.is_empty());
-        assert_eq!(both.evaluators[0].id, "svm/jupiter");
+        assert_eq!(both.tables[0].id, "pool");
         assert_eq!(
             (both.version, both.writes, both.spenders),
             (alone.version, alone.writes, alone.spenders)
@@ -927,7 +944,7 @@ mod tests {
         let files = [(MANIFEST, YAML), ("main.ts", "export const a = 1;")];
         let members = files.map(|(path, text)| (path.to_owned(), text.as_bytes().to_vec()));
         let bytes = encode(&BTreeMap::from(members)).unwrap();
-        let bundle = Bundle::open(bytes.clone(), &Uncovered).unwrap();
+        let bundle = Bundle::open(bytes.clone(), &LocalCatalogue).unwrap();
         assert_eq!(bundle.digest(), sha256(&bytes));
         let row = &bundle.manifest().json;
         assert_eq!(row["modules"], json!({ "main": "main.ts" }));
@@ -938,7 +955,7 @@ mod tests {
         for (path, text) in files {
             std::fs::write(dir.path().join(path), text).unwrap();
         }
-        let refused = Bundle::pack(dir.path(), None, &Uncovered, &BuiltBy::spec());
+        let refused = Bundle::pack(dir.path(), None, &LocalCatalogue, &BuiltBy::spec());
         let message = refused.err().unwrap().message;
         assert!(
             message.contains("TypeScript belongs in a workflow"),
@@ -951,7 +968,7 @@ mod tests {
     #[test]
     fn a_missing_asset_is_refused() {
         let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave"));
-        let mut members = Bundle::pack(folder, None, &EvaluatorIds, &BuiltBy::spec())
+        let mut members = Bundle::pack(folder, None, &LocalCatalogue, &BuiltBy::spec())
             .unwrap()
             .members;
         let yaml = String::from_utf8(members[MANIFEST].clone()).unwrap().replace(
@@ -964,7 +981,7 @@ mod tests {
                 &format!("  {key}: abi/spare.json\n  engine: "),
             );
             members.insert(MANIFEST.to_owned(), yaml.into_bytes());
-            let refused = Bundle::open(encode(&members).unwrap(), &EvaluatorIds)
+            let refused = Bundle::open(encode(&members).unwrap(), &LocalCatalogue)
                 .err()
                 .unwrap();
             assert_eq!(refused.message, "abi/spare.json is not in the bundle");
@@ -997,7 +1014,7 @@ mod tests {
     fn the_row_keeps_the_manifest_and_metadata() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave");
         let bundle =
-            Bundle::pack(Path::new(folder), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+            Bundle::pack(Path::new(folder), None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
         let stored = PackageManifest::stored(&bundle.manifest().json).unwrap();
         assert_eq!(stored.json, bundle.manifest().json);
         assert_eq!(stored.skills, bundle.manifest().skills);
@@ -1011,7 +1028,7 @@ mod tests {
     fn release_projection_includes_only_described_tool_fields() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aave");
         let bundle =
-            Bundle::pack(Path::new(folder), None, &EvaluatorIds, &BuiltBy::spec()).unwrap();
+            Bundle::pack(Path::new(folder), None, &LocalCatalogue, &BuiltBy::spec()).unwrap();
         let mut tool = Tool::new(&def(r#"{"type":"object","properties":{}}"#)).unwrap();
         tool.writes = Some(false);
         tool.icon = Some("icon.svg".into());
@@ -1100,7 +1117,7 @@ mod tests {
         let mut members = hello_members("  version: 1.0.0\n  engine: ^2.0\n", None);
         let yaml = members.remove(MANIFEST).unwrap();
         members.insert("aomi.toml".into(), yaml);
-        let refused = Bundle::open(encode(&members).unwrap(), &EvaluatorIds)
+        let refused = Bundle::open(encode(&members).unwrap(), &LocalCatalogue)
             .err()
             .unwrap();
         assert_eq!(refused.code, RejectionCode::ManifestInvalid);
@@ -1110,7 +1127,7 @@ mod tests {
             refused.message
         );
         let dir = unpacked(&encode(&members).unwrap());
-        let refused = Bundle::pack(dir.path(), None, &EvaluatorIds, &BuiltBy::spec())
+        let refused = Bundle::pack(dir.path(), None, &LocalCatalogue, &BuiltBy::spec())
             .err()
             .unwrap();
         assert!(
@@ -1199,10 +1216,10 @@ mod tests {
             build_core: "8.0.0".into(),
             build_core_rev: Some("abc123".into()),
         };
-        let first = Bundle::pack(dir.path(), None, &EvaluatorIds, &built_by).unwrap();
+        let first = Bundle::pack(dir.path(), None, &LocalCatalogue, &built_by).unwrap();
         // A folder file of that name is not packed: it is generated.
         std::fs::write(dir.path().join(PROVENANCE), b"{}").unwrap();
-        let second = Bundle::pack(dir.path(), None, &EvaluatorIds, &built_by).unwrap();
+        let second = Bundle::pack(dir.path(), None, &LocalCatalogue, &built_by).unwrap();
         assert_eq!(first.digest(), second.digest());
         let provenance = first.provenance().unwrap();
         assert_eq!(
@@ -1226,22 +1243,22 @@ mod tests {
 
         // An engine the component's imports fall outside is refused at pack.
         let narrow = encode(&hello_members("  version: 1.0.0\n  engine: ^2.1\n", None)).unwrap();
-        let refused = Bundle::pack(unpacked(&narrow).path(), None, &EvaluatorIds, &built_by)
+        let refused = Bundle::pack(unpacked(&narrow).path(), None, &LocalCatalogue, &built_by)
             .err()
             .unwrap();
         assert_eq!(refused.code, RejectionCode::EngineMismatch);
         let next = encode(&hello_members("  version: 1.0.0\n  engine: ^3.0\n", None)).unwrap();
-        let refused = Bundle::pack(unpacked(&next).path(), None, &EvaluatorIds, &built_by)
+        let refused = Bundle::pack(unpacked(&next).path(), None, &LocalCatalogue, &built_by)
             .err()
             .unwrap();
         assert_eq!(refused.code, RejectionCode::EngineUnsupported);
         // ...and a stored bundle saying so does not open.
-        let refused = Bundle::open(next, &EvaluatorIds).err().unwrap();
+        let refused = Bundle::open(next, &LocalCatalogue).err().unwrap();
         assert_eq!(
             (refused.code, refused.message.as_str()),
             (
                 RejectionCode::EngineUnsupported,
-                "engine ^3.0: this host serves aomi:package 2.5.0"
+                "engine ^3.0: this host serves aomi:package 2.7.0"
             )
         );
     }
@@ -1255,7 +1272,7 @@ mod tests {
             let bytes = encode(&hello_members(keys, provenance.as_deref())).unwrap();
             let sandbox = &sandbox;
             async move {
-                let bundle = Bundle::open(bytes, &EvaluatorIds)?;
+                let bundle = Bundle::open(bytes, &LocalCatalogue)?;
                 bundle
                     .check(sandbox, "local", &TokenRegistry::default())
                     .await
