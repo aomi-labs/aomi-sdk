@@ -1457,7 +1457,7 @@ fn doctor_suggests_only_written_chain_and_wallet_migrations() {
     let manifest = "package:\n  name: reader\n  display_name: Reader\n  description: Reads chains\n  version: 1.0.0\n  engine: ^2\n  icon: icon.svg\n  chains: [svm]\npermissions:\n  transactions: [svm]\n";
     std::fs::write(package.join("aomi.yaml"), manifest).unwrap();
     std::fs::write(package.join("icon.svg"), fixture("icon.svg")).unwrap();
-    let root = "project:\n  publisher: alice\npackages: [reader]\nagents:\n  - name: demo\n    display_name: Demo\n    model_cost: builder\n    audience: public\n    wallet_rules: { families: [svm] }\n    chains: [evm, solana]\n";
+    let root = "project:\n  publisher: alice\npackages: [reader]\nagents:\n  - name: demo\n    display_name: Demo\n    model_cost: builder\n    models: [\"anthropic:claude-sonnet-5-5\"]\n    audience: public\n    wallet_rules: { families: [svm] }\n    chains: [evm, solana]\n";
     std::fs::write(dir.path().join("aomi.yaml"), root).unwrap();
     let (report, _) = core(&["doctor", path(dir.path())]);
     assert_eq!(report["ok"], true, "{report}");
@@ -1617,7 +1617,7 @@ fn a_1x_project_root_is_refused_and_migrates_with_its_packages() {
     let root = dir.path();
     std::fs::write(
         root.join("aomi.toml"),
-        "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/hello\"\n\n[[agents]]\nname = \"desk\"\ndisplay_name = \"Desk\"\nvoice = \"agents/desk.md\"\npackages = [\"alice/hello-reader@^1\"]\nmodel_cost = \"builder\"\naudience = \"public\"\n\n[agents.wallet_rules]\ndefault = \"ask\"\n",
+        "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/hello\"\n\n[[agents]]\nname = \"desk\"\ndisplay_name = \"Desk\"\nvoice = \"agents/desk.md\"\npackages = [\"alice/hello-reader@^1\"]\nmodel_cost = \"builder\"\nmodels = [\"anthropic:claude-sonnet-5-5\"]\naudience = \"public\"\n\n[agents.wallet_rules]\ndefault = \"ask\"\n",
     )
     .unwrap();
     std::fs::create_dir_all(root.join("agents")).unwrap();

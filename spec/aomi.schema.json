@@ -104,6 +104,14 @@
           "type": "array",
           "uniqueItems": true
         },
+        "daily_limit_usd": {
+          "description": "Requested per-user daily budget in USD for builder payment, greater\nthan zero and at most 10000. Stored only, not enforced.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "defaults": {
           "description": "Packages that start on in the agent's chats and that a person can turn\noff, written as in `packages`.",
           "items": {
@@ -137,6 +145,16 @@
             }
           ],
           "description": "Who pays for the model: `builder` or `person`, the one chatting."
+        },
+        "models": {
+          "description": "Allowed catalog route ids in order, first is the default. Required for\nbuilder payment. Omit for person payment to use platform selection.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "name": {
           "description": "The agent's id under your publisher, lowercase `[a-z0-9-]`.",

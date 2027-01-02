@@ -90,6 +90,14 @@ pub struct AgentConfig {
     pub extends: Option<String>,
     /// Who pays for the model: `builder` or `person`, the one chatting.
     pub model_cost: ModelCost,
+    /// Allowed catalog route ids in order, first is the default. Required for
+    /// builder payment. Omit for person payment to use platform selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+    /// Requested per-user daily budget in USD for builder payment, greater
+    /// than zero and at most 10000. Stored only, not enforced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_limit_usd: Option<f64>,
     /// Who may use the agent: `public` for anyone, `signed-in` for people with
     /// an account, `partner` for requests with the agent's access key or a user
     /// token its partner signed.
@@ -392,6 +400,37 @@ impl AgentConfig {
     ) -> Result<Self, ReleaseRejection> {
         let name = self.name.clone();
         let fail = |message: String| invalid(format!("agent {name}: {message}"));
+        if self.model_cost == ModelCost::Builder && self.models.is_none() {
+            return Err(fail(
+                "model_cost builder requires models, with the default first".into(),
+            ));
+        }
+        if let Some(models) = &self.models {
+            if models.is_empty() {
+                return Err(fail(
+                    "models must contain at least one catalog route id".into(),
+                ));
+            }
+            for (index, id) in models.iter().enumerate() {
+                if !matches!(id.split_once(':'), Some((provider, model)) if !provider.is_empty() && !model.is_empty())
+                    || id.contains('*')
+                    || id.contains(char::is_whitespace)
+                    || models[..index].contains(id)
+                {
+                    return Err(fail(format!(
+                        "models must contain distinct provider:model route ids, got {id:?}"
+                    )));
+                }
+            }
+        }
+        if self.daily_limit_usd.is_some_and(|limit| {
+            self.model_cost != ModelCost::Builder || !(limit > 0.0 && limit <= 10_000.0)
+        }) {
+            return Err(fail(
+                "daily_limit_usd requires model_cost builder and a value above 0 and at most 10000"
+                    .into(),
+            ));
+        }
         if !is_name(&self.name) {
             return Err(fail("name is not [a-z0-9-]".into()));
         }
@@ -754,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_root_is_project_packages_and_agents_with_strict_keys() {
-        let yaml = "project:\n  publisher: alice\npackages: [packages/a, packages/b]\nagents:\n  - name: desk\n    display_name: Desk\n    model_cost: builder\n    audience: public\n    packages: [\"alice/a@^1\"]\n    wallet_rules: { default: ask, agent: true }\n";
+        let yaml = "project:\n  publisher: alice\npackages: [packages/a, packages/b]\nagents:\n  - name: desk\n    display_name: Desk\n    model_cost: builder\n    models: [\"anthropic:claude-sonnet-5-5\"]\n    audience: public\n    packages: [\"alice/a@^1\"]\n    wallet_rules: { default: ask, agent: true }\n";
         let root = RootManifest::parse(yaml).unwrap();
         assert_eq!(root.project.publisher, "alice");
         let paths: Vec<&str> = root.packages.iter().map(|p| p.path.as_str()).collect();
@@ -792,7 +831,7 @@ mod tests {
 
     #[test]
     fn the_converter_keeps_the_project() {
-        let toml = "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/a\"\n\n[[agents]]\nname = \"desk\"\ndisplay_name = \"Desk\"\nchains = [\"evm\", \"solana\"]\npackages = [\"alice/a@^1.2\", \"tag:lending\"]\nmodel_cost = \"builder\"\naudience = \"public\"\n\n[agents.wallet_rules]\ndefault = \"ask\"\nfamilies = [\"svm\"]\n\n[agents.telegram]\nshow_tool_calls = true\n";
+        let toml = "[project]\npublisher = \"alice\"\n\n[[packages]]\npath = \"packages/a\"\n\n[[agents]]\nname = \"desk\"\ndisplay_name = \"Desk\"\nchains = [\"evm\", \"solana\"]\npackages = [\"alice/a@^1.2\", \"tag:lending\"]\nmodel_cost = \"builder\"\nmodels = [\"anthropic:claude-sonnet-5-5\"]\naudience = \"public\"\n\n[agents.wallet_rules]\ndefault = \"ask\"\nfamilies = [\"svm\"]\n\n[agents.telegram]\nshow_tool_calls = true\n";
         let migration = crate::migrate::migrate_root(toml).unwrap();
         let after = RootManifest::parse(&migration.yaml).unwrap();
         assert_eq!(after, migration.before);
@@ -864,7 +903,7 @@ mod tests {
 
     fn root(agent: &str) -> String {
         format!(
-            "[project]\npublisher = \"alice\"\n\n[[agents]]\nname = \"a\"\ndisplay_name = \"A\"\nchains = [\"evm\"]\nmodel_cost = \"builder\"\naudience = \"public\"\n{agent}\n"
+            "[project]\npublisher = \"alice\"\n\n[[agents]]\nname = \"a\"\ndisplay_name = \"A\"\nchains = [\"evm\"]\nmodel_cost = \"builder\"\nmodels = [\"anthropic:claude-sonnet-5-5\"]\naudience = \"public\"\n{agent}\n"
         )
     }
 
@@ -875,6 +914,47 @@ mod tests {
     fn refused(fields: &str) -> (RejectionCode, String) {
         let refusal = agent(fields).unwrap_err();
         (refusal.code, refusal.message)
+    }
+
+    #[test]
+    fn model_policy() {
+        let resolve = |cost: &str, fields: &str| {
+            let source = root(fields)
+                .replace("builder", cost)
+                .replace("models = [\"anthropic:claude-sonnet-5-5\"]", "");
+            parse_v1(&source)?.agent("a", &BTreeMap::new(), &crate::CHAINS)
+        };
+        assert!(resolve("person", "").unwrap().models.is_none());
+        assert!(
+            resolve("builder", "")
+                .unwrap_err()
+                .message
+                .contains("models")
+        );
+        for cost in ["person", "builder"] {
+            for list in ["[]", "['*']", "['p:*']", "['p:m', 'p:m']"] {
+                assert!(resolve(cost, &format!("models = {list}")).is_err());
+            }
+            assert_eq!(
+                resolve(cost, "models = ['p:z','p:a']")
+                    .unwrap()
+                    .models
+                    .unwrap(),
+                ["p:z", "p:a"]
+            );
+        }
+        assert!(resolve("person", "daily_limit_usd = 5").is_err());
+        for limit in [0.0, -1.0, 10001.0, f64::NAN, f64::INFINITY] {
+            let mut root = parse_v1(&root("")).unwrap();
+            root.agents[0].daily_limit_usd = Some(limit);
+            assert!(root.agent("a", &BTreeMap::new(), &crate::CHAINS).is_err());
+        }
+        let config = agent("daily_limit_usd = 5").unwrap();
+        assert_eq!(config.daily_limit_usd, Some(5.0));
+        assert_eq!(
+            serde_json::from_value::<AgentConfig>(serde_json::to_value(&config).unwrap()).unwrap(),
+            config
+        );
     }
 
     #[test]

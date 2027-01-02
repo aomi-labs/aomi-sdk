@@ -19,6 +19,7 @@ agents:
     exclude: ["tag:perps", "tag:prediction"]
     # You pay for the model; "person" makes each person bring a model key or credits.
     model_cost: builder
+    models: ["anthropic:claude-sonnet-5-5"]
     audience: public
     # Sites that may embed this agent with the widget.
     allowed_origins: ["https://example.com"]
