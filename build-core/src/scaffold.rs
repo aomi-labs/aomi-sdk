@@ -178,10 +178,18 @@ pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Refusal::io(&lib, e)),
         Err(_) => {
             if !folder.join("Cargo.toml").exists() {
-                write(
-                    &folder.join("Cargo.toml"),
-                    &cargo_manifest(&package, &sdk_requirement()),
-                )?;
+                let cargo = cargo_manifest(&package, &sdk_requirement());
+                let doc = aomi_spec::yaml::load(&text)
+                    .map_err(|e| Refusal::new("manifest_invalid", e.to_string()))?;
+                let cargo = match doc.get("contracts") {
+                    Some(Node::Map(entries))
+                        if entries.iter().any(|(_, c)| c.get("abi").is_some()) =>
+                    {
+                        enable_evm(&cargo)?
+                    }
+                    _ => cargo,
+                };
+                write(&folder.join("Cargo.toml"), &cargo)?;
             }
             format!("//! {package}: TODO: what its tools do.\n{stub}\naomi_sdk::package!({ty});\n")
         }
@@ -217,6 +225,30 @@ pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
     };
     write(&lib, &source)?;
     Ok(json!({ "tool": name, "path": "src/lib.rs" }))
+}
+
+/// Only ABI bindings require a feature. IDLs generate address constants.
+pub(crate) fn enable_evm(cargo: &str) -> Result<String, Refusal> {
+    use toml_edit::{Array, DocumentMut, Item};
+    let mut doc = cargo
+        .parse::<DocumentMut>()
+        .map_err(|e| Refusal::new("manifest_invalid", format!("Cargo.toml: {e}")))?;
+    let Some(sdk) = doc
+        .get_mut("dependencies")
+        .and_then(|deps| deps.get_mut("aomi-sdk"))
+        .and_then(Item::as_table_like_mut)
+    else {
+        return Ok(cargo.to_owned());
+    };
+    let features = sdk
+        .entry("features")
+        .or_insert(toml_edit::value(Array::new()))
+        .as_array_mut()
+        .ok_or_else(|| Refusal::new("manifest_invalid", "aomi-sdk features must be an array"))?;
+    if !features.iter().any(|f| f.as_str() == Some("evm")) {
+        features.push("evm");
+    }
+    Ok(doc.to_string())
 }
 
 const CARGO: &str = r#"[package]

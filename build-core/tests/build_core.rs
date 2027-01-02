@@ -1202,6 +1202,50 @@ fn new_package_and_agent_join_the_project() {
 }
 
 #[test]
+fn tool_and_abi_enable_evm_in_either_order() {
+    for tool_first in [true, false] {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path();
+        assert!(core(&["init", path(dir), "--publisher", "alice", "--name", "kit"]).1);
+        let package = dir.join("packages/kit");
+        let tool = || core(&["tool", "add", "price", "--package", path(&package)]);
+        if tool_first {
+            assert!(tool().1);
+        }
+        let abi = dir.join("abi.json");
+        std::fs::write(&abi, r#"["function approve(address,uint256)"]"#).unwrap();
+        for label in ["first", "second"] {
+            let (added, ok) = core(&[
+                "contracts",
+                "add",
+                label,
+                "--file",
+                path(&abi),
+                "--address",
+                "ethereum=0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2",
+                "--package",
+                path(&package),
+            ]);
+            assert!(ok, "{added}");
+            if !tool_first && label == "first" {
+                assert!(!package.join("Cargo.toml").exists());
+                assert!(tool().1);
+            }
+            let cargo: toml::Table = std::fs::read_to_string(package.join("Cargo.toml"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let sdk = &cargo["dependencies"]["aomi-sdk"];
+            assert_eq!(sdk["rev"].as_str(), Some(env!("AOMI_SDK_GIT_REV")));
+            assert_eq!(
+                sdk["features"].as_array().unwrap(),
+                &[toml::Value::from("evm")]
+            );
+        }
+    }
+}
+
+#[test]
 fn tool_add_writes_a_listed_stub() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

@@ -168,6 +168,14 @@ impl Interface {
             + &stub(label, &writes, &proposals);
         PackageManifest::parse(&text).map_err(|e| Refusal::new("manifest_invalid", e.message))?;
 
+        let cargo = package.join("Cargo.toml");
+        if family == Family::Evm && cargo.is_file() {
+            let original = std::fs::read_to_string(&cargo).map_err(|e| Refusal::io(&cargo, e))?;
+            let updated = crate::scaffold::enable_evm(&original)?;
+            if updated != original {
+                std::fs::write(&cargo, updated).map_err(|e| Refusal::io(&cargo, e))?;
+            }
+        }
         let path = format!("{dir}/{label}.json");
         let file = package.join(&path);
         let json = serde_json::to_string_pretty(json).expect("a JSON value serializes") + "\n";
