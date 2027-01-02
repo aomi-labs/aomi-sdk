@@ -58,9 +58,11 @@ One agent.
 | `name` | yes | The agent's id under your publisher, lowercase `[a-z0-9-]`. |
 | `allowed_origins` | no | Websites that may embed the agent, each `https://host` with an optional port and no path. Empty means none, except that anyone may embed a `public` agent. Aomi's own chat always may. |
 | `chains` | no | Chain names or family wildcards (`evm:*`, `svm:*`) the agent works on. Left out, it is every chain of its packages. Not an empty list. |
+| `daily_limit_usd` | no | Requested per-user daily budget in USD for builder payment, greater than zero and at most 10000. Stored only, not enforced. |
 | `defaults` | no | Packages that start on in the agent's chats and that a person can turn off, written as in `packages`. |
 | `exclude` | no | Packages to leave out of what `packages`, `defaults` and `extends` bring in: `publisher/name` or `tag:<tag>`, without a range. It always wins. |
 | `extends` | no | Start from another agent's packages and defaults: `publisher/name`, or `publisher/name@<number>` for one published config. Without a number, its live one when you publish. |
+| `models` | no | Allowed catalog route ids in order, first is the default. Required for builder payment. Omit for person payment to use platform selection. |
 | `packages` | no | The packages the agent always has: `publisher/name`, with an optional `@range`, or `tag:<tag>` for every package with that tag. |
 | `read_only` | no | Whether the agent only reads. It then never prepares, signs or places anything, and cannot list a package that does. |
 | `shortcuts` | no | Chat commands that run one tool directly, without the model. |
