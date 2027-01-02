@@ -178,10 +178,18 @@ pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Refusal::io(&lib, e)),
         Err(_) => {
             if !folder.join("Cargo.toml").exists() {
-                write(
-                    &folder.join("Cargo.toml"),
-                    &cargo_manifest(&package, &sdk_requirement()),
-                )?;
+                let cargo = cargo_manifest(&package, &sdk_requirement());
+                let doc = aomi_spec::yaml::load(&text)
+                    .map_err(|e| Refusal::new("manifest_invalid", e.to_string()))?;
+                let cargo = match doc.get("contracts") {
+                    Some(Node::Map(entries))
+                        if entries.iter().any(|(_, c)| c.get("abi").is_some()) =>
+                    {
+                        enable_evm(&cargo)?
+                    }
+                    _ => cargo,
+                };
+                write(&folder.join("Cargo.toml"), &cargo)?;
             }
             format!("//! {package}: TODO: what its tools do.\n{stub}\naomi_sdk::package!({ty});\n")
         }
@@ -217,6 +225,65 @@ pub fn tool_add(folder: &Path, name: &str) -> Result<Value, Refusal> {
     };
     write(&lib, &source)?;
     Ok(json!({ "tool": name, "path": "src/lib.rs" }))
+}
+
+/// Only ABI bindings require a feature. IDLs generate address constants.
+pub(crate) fn enable_evm(cargo: &str) -> Result<String, Refusal> {
+    use toml_edit::{Array, DocumentMut};
+    let mut doc = cargo
+        .parse::<DocumentMut>()
+        .map_err(|e| Refusal::new("manifest_invalid", format!("Cargo.toml: {e}")))?;
+    let unsupported = || {
+        Refusal::new(
+            "manifest_invalid",
+            r#"Cargo.toml: add "evm" to the features of your aomi-sdk dependency, then retry with a direct [dependencies] entry named aomi-sdk"#,
+        )
+    };
+    let sdk = doc
+        .get_mut("dependencies")
+        .and_then(|deps| deps.get_mut("aomi-sdk"))
+        .ok_or_else(unsupported)?;
+    if let Some(version) = sdk.as_str() {
+        let mut table = toml_edit::InlineTable::new();
+        table.insert("version", version.into());
+        *sdk = toml_edit::value(table);
+    }
+    let features = sdk
+        .as_table_like_mut()
+        .ok_or_else(unsupported)?
+        .entry("features")
+        .or_insert(toml_edit::value(Array::new()))
+        .as_array_mut()
+        .ok_or_else(unsupported)?;
+    if features.iter().any(|f| f.as_str() == Some("evm")) {
+        return Ok(cargo.to_owned());
+    }
+    features.push("evm");
+    let updated = doc.to_string();
+    Ok(if cargo.contains("\r\n") {
+        updated.replace('\n', "\r\n")
+    } else {
+        updated
+    })
+}
+
+#[test]
+fn sdk_dependency_forms() {
+    let string = "[dependencies]\r\naomi-sdk = \"8\"\r\n";
+    let updated = enable_evm(string).unwrap();
+    assert!(!updated.replace("\r\n", "").contains('\n'));
+    let doc: toml::Table = updated.parse().unwrap();
+    let sdk = &doc["dependencies"]["aomi-sdk"];
+    assert_eq!(sdk["version"].as_str(), Some("8"));
+    assert_eq!(sdk["features"][0].as_str(), Some("evm"));
+    let ready = "[dependencies]\r\naomi-sdk = {version='8', features=['svm','evm']} # keep";
+    assert_eq!(enable_evm(ready).unwrap(), ready);
+    for custom in [
+        "[dependencies]\nother = {package='aomi-sdk', version='8'}",
+        "[target.'cfg(unix)'.dependencies]\naomi-sdk = '8'",
+    ] {
+        assert!(enable_evm(custom).unwrap_err().message.contains("evm"));
+    }
 }
 
 const CARGO: &str = r#"[package]

@@ -8,6 +8,10 @@ Commands: `check`, `test`, `pack`, `manifest`, `init`, `new package|agent`, `too
 `contracts add`, `gen`, `doctor`. Every command prints one JSON object on stdout; a refusal prints
 `{"error":{"code","message"}}` and exits 1.
 
+In generated Rust packages, adding an ABI enables the `aomi-sdk` feature `evm` whether
+`tool add` or `contracts add` runs first. Solana IDLs generate address constants without
+requiring the `svm` feature.
+
 **Versions and provenance** (`sdk/wit/CONTRACT.md` §8, §14). Every package's `aomi.yaml` says
 `version = "1.4.0"` (semver) and `engine = "^1.0"` (the `aomi:package` versions it works with);
 `init` and `new package` write `version = "0.1.0"` and `engine = "^1.0"`. `pack`, `check` and
